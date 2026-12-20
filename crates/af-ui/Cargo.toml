@@ -1,0 +1,24 @@
+[package]
+name = "af-ui"
+version = "0.3.0"
+edition = "2024"
+description = "The autofocus web page: Leptos CSR built to WASM by Trunk, embedded in the service"
+publish = false
+
+# Its own workspace: the service's host builds and tests never compile it.
+[workspace]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+af-api = { path = "../af-api" }
+console_error_panic_hook = "0.1"
+futures = "0.3"
+gloo-net = { version = "0.6", default-features = false, features = ["http", "websocket"] }
+gloo-timers = { version = "0.3", features = ["futures"] }
+leptos = { version = "0.8.23", features = ["csr"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["DomRect", "Element", "HtmlElement", "Location", "PointerEvent", "Window"] }

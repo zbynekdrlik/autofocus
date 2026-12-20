@@ -1,0 +1,138 @@
+//! Frames from vcapture's frame tap (zbynekdrlik/vstack#114).
+
+use crate::eye::{Eye, Picture, Sight};
+use crate::runner::Frames;
+use af_api::config::{Config, HEIGHT, WIDTH};
+use af_core::sharpness::Region;
+use frame_tap::{TapError, TapFrame, TapReader};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// No new frame for this long means that the camera sends no picture.
+const NO_PICTURE: Duration = Duration::from_secs(2);
+
+/// After a change the zoom counts as moving for this long: it is read twice a second.
+const ZOOMING: Duration = Duration::from_millis(1200);
+/// A reading this old no longer counts, the zoom may have moved since.
+const OLD: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    millimetres: f64,
+    read: Instant,
+    changed: Option<Instant>,
+}
+
+/// The focal length of the lens, read by one thread and used by another.
+#[derive(Debug, Clone, Default)]
+pub struct FocalLength(Arc<Mutex<Option<Reading>>>);
+
+impl FocalLength {
+    fn lock(&self) -> MutexGuard<'_, Option<Reading>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Take a reading. A missing one is never a zoom change, but it makes the last one older.
+    pub fn set(&self, millimetres: Option<f64>) {
+        let Some(millimetres) = millimetres else {
+            return;
+        };
+        let now = Instant::now();
+        let mut reading = self.lock();
+        let changed = match *reading {
+            Some(old) if old.millimetres == millimetres => old.changed,
+            Some(_) => Some(now),
+            None => None,
+        };
+        *reading = Some(Reading {
+            millimetres,
+            read: now,
+            changed,
+        });
+    }
+
+    /// The focal length and whether the zoom is moving, if it was read lately.
+    fn get(&self) -> Option<(f64, bool)> {
+        let reading = (*self.lock())?;
+        let zooming = reading.changed.is_some_and(|c| c.elapsed() < ZOOMING);
+        (reading.read.elapsed() < OLD).then_some((reading.millimetres, zooming))
+    }
+}
+
+pub struct Tap {
+    reader: TapReader,
+    eye: Eye,
+    focal_length: FocalLength,
+    last_picture: u64,
+}
+
+impl Tap {
+    pub fn open(socket: &Path, focal_length: FocalLength) -> Result<Self, String> {
+        let reader = TapReader::connect(socket).map_err(|e| e.to_string())?;
+        let size = (reader.width(), reader.height());
+        if size != (WIDTH, HEIGHT) {
+            return Err(format!("the picture is {size:?}, not {WIDTH}x{HEIGHT}"));
+        }
+        Ok(Self {
+            reader,
+            eye: Eye::new()?,
+            focal_length,
+            last_picture: 0,
+        })
+    }
+}
+
+/// One frame, and whether it was overwritten while it was read.
+struct Shared<'a> {
+    frame: TapFrame<'a>,
+    late: bool,
+}
+
+impl Picture for Shared<'_> {
+    fn copy(&mut self, r: Region, luma: &mut Vec<u8>) -> Result<(), String> {
+        luma.resize(r.width * r.height, 0);
+        let copied = self.frame.copy_rect(r.x, r.y, r.width, r.height, luma);
+        self.late |= matches!(copied, Err(TapError::Overwritten));
+        copied.map_err(|e| e.to_string())
+    }
+}
+
+impl Frames for Tap {
+    fn next(&mut self, config: &Config) -> Result<(u64, Sight), String> {
+        let asked = Instant::now();
+        let mut why = "no picture from the camera";
+        loop {
+            let left = NO_PICTURE.saturating_sub(asked.elapsed());
+            if left.is_zero() {
+                return Err(why.into());
+            }
+            let frame = self.reader.next(left).map_err(|e| e.to_string())?;
+            let Some(frame) = frame else {
+                return Err("no picture from the camera".into());
+            };
+            let info = *frame.info();
+            // A camera with 25 or 30 pictures a second: the same picture again says nothing new.
+            if info.content_hash != 0 && info.content_hash == self.last_picture {
+                why = "the picture does not change";
+                continue;
+            }
+            self.last_picture = info.content_hash;
+            let now = info.capture_mono_ns / 1_000_000;
+            let mut picture = Shared { frame, late: false };
+            match self.eye.look(now, &mut picture, config) {
+                Ok(mut measured) => {
+                    if let Sight::Measured(frame) = &mut measured {
+                        let zoom = self.focal_length.get();
+                        frame.size = frame.size.zip(zoom).map(|(size, (mm, _))| size / mm);
+                        frame.zooming = zoom.is_some_and(|(_, moving)| moving);
+                    }
+                    return Ok((now, measured));
+                }
+                // Too slow for this frame, the next one is there already.
+                Err(_) if picture.late => why = "this box is too busy to read the frames in time",
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}

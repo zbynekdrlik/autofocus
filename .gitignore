@@ -1,0 +1,13 @@
+/target
+/.mcp.json
+.env
+*.env.local
+credentials.json
+*.pem
+*.key
+TARGETS.md
+crates/af-ui/dist
+crates/af-ui/target
+node_modules
+test-results
+playwright-report

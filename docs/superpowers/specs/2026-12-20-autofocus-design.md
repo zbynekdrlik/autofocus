@@ -1,0 +1,77 @@
+# Autofocus for the long-lens sermon camera: design
+
+Decided by the owner on 20.12.2026 (#1): runs on the camera box (N100/N150), in Rust, can be switched on and off. strih-snv is only a fallback, for finding the face.
+
+## Goal
+
+Keep the preacher sharp while they move a little towards and away from the camera. The picture must look better than with nobody touching the focus, and the correction must not draw attention.
+
+Not a goal: changing focus between people, following somebody across the stage, controlling exposure.
+
+## Parts
+
+    grabber -> vcapture -> frame tap (vstack#114) -> autofocus -> shading relay (shading#74) -> camera
+
+- `af-core`: sharpness, peak search, controller. No input or output, so it is tested with recorded data and a simulated lens.
+- `af-service`: axum service on the box. Reads the tap, sends focus through the relay, and follows dcontroller's rig-service contract 2 (status, settings, on/off). It starts switched off. Web control follows the house stack.
+  - While the lens rests, its position is read once a second. If it is not where autofocus left it, the operator moved it, and autofocus goes on from there.
+  - If the relay, the camera or the frames fail, autofocus stops moving the lens, says so in the status, and starts again from the lens's real position.
+
+## How it decides
+
+The first version rested, searched with three positions when sharpness dropped, and rested again. The tests with a person on 20.12.2026 showed that this is too slow and too busy. Since then (`af-core/src/guide.rs`):
+
+1. **The face gives the region.** It is found about four times a second. Somebody who passes by (1.35 times bigger or smaller) is not taken.
+2. **The size of the face gives the distance.** Measured on cam5: the sharp position moves by -0.095 when the face gets twice as big. The focus follows without a search.
+3. **The rest is estimated.** For each possible offset the last two seconds are asked how well it explains the sharpness that was seen at the lens positions that were taken. The moves that follow the person are the measurement. Only when they do not tell enough, the lens makes small test moves.
+4. **Lost for a second:** the positions around the last sharp one are tried, nearest first, until one is sharp.
+
+5. **Calm before sharp to the last percent** (owner, 20.12.2026: the focus pulsed): turning round has to be worth 0.45 half widths, going on the same way only 0.2. A person who stands still sees about 6 moves a minute instead of 97.
+6. **No face for 1.5 seconds and the place is blurred:** the lens looks at the last sharp position, the usual ones of the last quarter of an hour and the ones beside, until a face is found. If the place is sharp (a person who turned round), it stays. If nobody is found it waits longer each time. After the operator moved the focus it does not look around before it has seen a face.
+
+Sharpness is fine detail in percent of coarse detail, so that a turned head and the light cancel out, and it is compared between near and far faces as `sharpness * size^1.5`.
+
+Without the face size (a fixed area, or no focal length from the relay) the first version still steers (`controller.rs`).
+
+Safety: focus never leaves a fixed travel around the position where autofocus was switched on. A focus change made by the operator is respected and becomes the new starting point. Without a face the lens rests.
+
+## Approaches
+
+- **Hold and probe (chosen):** visible movement only when needed.
+- Constant small wobble: reacts sooner, but the lens never rests and it may be visible.
+- The camera's own `doAutoFocus`: one shot over the camera's own decision; hunts visibly and cannot be bounded. Not tried.
+- Everything on strih-snv: about 150 ms more delay per measurement.
+
+## Existing software (searched on 20.12.2026)
+
+No project was found that drives a Blackmagic lens from an HDMI picture; the GitHub hits for "autofocus" are small demos or other topics. The professional reference is the autofocus of libcamera for Raspberry Pi (`src/ipa/rpi/controller/rpi/af.cpp`), whose contrast part was read:
+
+| libcamera | Here |
+|---|---|
+| Parabola through three measurements | Same, on `1/S`, which fits the cam5 data |
+| Waits between a lens step and its measurement | Same, from the measured delay |
+| A change of brightness or colour is a scene change: wait until it is steady, then scan | Taken over for brightness: an iris or ISO change by shading never looks like lost focus |
+| Reports "failed" when the final contrast is poor | To do, with the status of the service |
+| Limits the speed of the lens | Bounded step now; a smooth move to do if jumps are visible on air |
+| Scans the whole range, starts from a 25 % loss | Not taken: a visible sweep is not acceptable on air, so a small search starts from an 8 % loss |
+| Phase detection | Not possible from an HDMI picture |
+
+The code is ours, written from the idea; nothing was copied.
+
+## Result on the recorded walks
+
+`af-core/tests/real_walks.rs` replays the faces of three real walks (9 minutes). The first version gives there what it gave on cam5 (about 177 moves a minute, searching 55 % of the time), so the replay can be trusted for comparisons. Share of time with at least 70 % of the best sharpness:
+
+| | Sharp | Longest blur | Moves a minute |
+|---|---|---|---|
+| first version with the face size | 85 % | about 1.5 s | 177 |
+| now | 92 % | 1 s | 28 |
+| now, with wrong assumptions about lens, face or delay | 82-98 % | 2 s | 21-38 |
+
+Not yet tried on a camera.
+
+## Open
+
+- Zooming: the lens is not parfocal. The sharp position has to follow the focal length by a curve of this lens, which has to be measured first.
+- Follow a person from behind and from the side, not only a face.
+- Nothing of the new estimator was tried on a camera yet.

@@ -1,0 +1,64 @@
+//! The real frame tap: vcapture's end publishes the portrait, the service reads it.
+
+use af_api::config::{Config, HEIGHT, WIDTH};
+use af_service::eye::Sight;
+use af_service::runner::Frames;
+use af_service::tap::{FocalLength, Tap};
+use frame_tap::{Offer, Publisher, SourceFrame};
+use std::time::Duration;
+
+static PORTRAIT: &[u8] = include_bytes!("../../af-face/tests/astronaut_320x180.gray");
+
+#[test]
+fn it_measures_the_face_from_the_frame_tap() {
+    let socket = std::env::temp_dir().join(format!("af-tap-{}.sock", std::process::id()));
+    let mut publisher = Publisher::bind(&socket, WIDTH as u32, HEIGHT as u32, None).unwrap();
+    let yuyv: Vec<u8> = (0..WIDTH * HEIGHT)
+        .flat_map(|i| [PORTRAIT[i / WIDTH / 6 * 320 + i % WIDTH / 6], 128])
+        .collect();
+    let zoom = FocalLength::default();
+    let mut tap = Tap::open(&socket, zoom.clone()).unwrap();
+    while !publisher.attached() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut publish = |n: u32, hash: u64| {
+        let offer = publisher.offer(&SourceFrame {
+            yuyv: &yuyv,
+            stride: WIDTH * 2,
+            v4l2_sequence: n,
+            capture_mono_ns: u64::from(n) * 1_000_000_000,
+            repeat: false,
+            content_hash: hash,
+        });
+        assert!(matches!(offer, Offer::Published(_)), "{offer:?}");
+    };
+    let config = Config::default();
+
+    publish(5, 1);
+    let (at, frame) = tap.next(&config).unwrap();
+    let Sight::Measured(frame) = frame else {
+        panic!("no face: {frame:?}");
+    };
+    assert_eq!(at, 5000);
+    assert!(
+        frame.sharpness > 1.0 && frame.brightness > 50.0,
+        "{frame:?}"
+    );
+    assert_eq!(frame.size, None, "no size without the focal length");
+
+    zoom.set(Some(200.0));
+    publish(6, 2);
+    let Sight::Measured(frame) = tap.next(&config).unwrap().1 else {
+        panic!("no face");
+    };
+    let size = frame.size.unwrap();
+    assert!((0.5..1.8).contains(&size), "{size}");
+
+    // The same picture again, then nothing.
+    publish(7, 2);
+    assert!(tap.next(&config).is_err());
+
+    drop(publisher);
+    assert!(tap.next(&config).is_err());
+    assert!(Tap::open(&socket, zoom).is_err());
+}

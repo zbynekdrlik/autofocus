@@ -1,0 +1,130 @@
+//! Chooses who steers: with the face size the [`Guide`], otherwise the [`Controller`], which has
+//! to search.
+
+use af_core::controller::{Activity, Config, Controller, Frame};
+use af_core::guide::{self, Guide};
+
+pub struct Pilot {
+    guide: Guide,
+    controller: Controller,
+    /// The guide steers.
+    guided: bool,
+    /// The largest travel is measured from here: where it was switched on, or where the operator
+    /// put the focus last. Nothing else moves it, or the limit would creep along.
+    anchor: f64,
+    max_travel: f64,
+}
+
+impl Pilot {
+    pub fn new(config: Config) -> Self {
+        let guide = guide::Config {
+            probe: config.probe,
+            max_travel: config.max_travel,
+            ..guide::Config::default()
+        };
+        Self {
+            guide: Guide::new(guide),
+            controller: Controller::new(config),
+            guided: false,
+            anchor: 0.0,
+            max_travel: config.max_travel,
+        }
+    }
+
+    /// Switched on at this focus position, which may be out of focus.
+    pub fn switched_on(&mut self, focus: f64) {
+        self.anchor = focus;
+        self.take_over(focus);
+    }
+
+    /// The operator chose this focus position.
+    pub fn operator(&mut self, focus: f64) {
+        self.anchor = focus;
+        self.keep(focus);
+    }
+
+    /// Go on after a break with the lens at this position.
+    pub fn again(&mut self, focus: f64) {
+        if (focus - self.anchor).abs() > self.max_travel {
+            // Autofocus never goes there, so the operator did.
+            self.anchor = focus;
+        }
+        // Nobody chose this picture, so it may be out of focus. The controller finds out by itself
+        // when it gets blurred, the guide has to be told not to trust it.
+        self.guide.take_over(focus);
+        self.controller.enable(focus);
+        self.hold_anchor();
+    }
+
+    fn take_over(&mut self, focus: f64) {
+        self.guide.take_over(focus);
+        self.controller.take_over(focus);
+        self.hold_anchor();
+    }
+
+    fn keep(&mut self, focus: f64) {
+        self.guide.enable(focus);
+        self.controller.enable(focus);
+        self.hold_anchor();
+    }
+
+    fn hold_anchor(&mut self) {
+        self.guide.set_anchor(self.anchor);
+        self.controller.set_anchor(self.anchor);
+    }
+
+    pub fn disable(&mut self) {
+        self.guide.disable();
+        self.controller.disable();
+    }
+
+    /// There is nothing to measure. Returns where the lens should go, if anywhere.
+    pub fn pause(&mut self, now: u64) -> Option<f64> {
+        if self.guided {
+            self.guide.pause(now)
+        } else {
+            self.controller.pause()
+        }
+    }
+
+    /// There is still nothing to measure. `detail` is the sharpness of the place where the person
+    /// was. Returns where the lens should look.
+    pub fn look_around(&mut self, now: u64, detail: Option<f64>) -> Option<f64> {
+        if self.guided {
+            self.guide.look_around(now, detail)
+        } else {
+            None
+        }
+    }
+
+    /// There is something to measure again, with the lens at this position.
+    pub fn resume(&mut self, focus: f64) {
+        // The guide remembers the person, the controller has to look again.
+        if !self.guided {
+            self.take_over(focus);
+        }
+    }
+
+    pub fn activity(&self) -> Activity {
+        if self.guided {
+            self.guide.activity()
+        } else {
+            self.controller.activity()
+        }
+    }
+
+    /// Take one frame with the lens at `focus`. Returns where the lens should go, if anywhere.
+    pub fn on_frame(&mut self, now: u64, frame: Frame, focus: f64) -> Option<f64> {
+        let guided = frame.size.is_some();
+        if guided != self.guided {
+            tracing::info!(guided, "steering changed");
+            self.guided = guided;
+            self.take_over(focus);
+        }
+        if guided {
+            self.guide.on_frame(now, frame)
+        } else {
+            self.controller.on_frame(now, frame)
+        }
+    }
+}

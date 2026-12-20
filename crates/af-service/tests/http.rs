@@ -1,0 +1,313 @@
+//! The HTTP side, and the relay client against a relay that speaks the agreed route.
+
+use af_api::config::Config;
+use af_api::{Activity, Report};
+use af_service::api::{Service, Wanted, router};
+use af_service::engine::Lens;
+use af_service::relay::{Assist, Relay};
+use af_service::store::Store;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::connect_info::MockConnectInfo;
+use axum::http::{Request, StatusCode};
+use axum::routing::get;
+use rig_service::{Machine, PowerState};
+use serde_json::{Value, json};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tower::ServiceExt;
+
+/// A directory of one test, removed at its end.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(test: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("af-service-{}-{test}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn service(dir: &Dir) -> Arc<Service> {
+    let store = Store::new(&dir.0);
+    let wanted = Wanted {
+        state: store.state().unwrap(),
+        config: store.config().unwrap(),
+    };
+    let machine = Machine {
+        name: "cam5".into(),
+        addresses: vec!["192.0.2.5".into()],
+    };
+    Service::new(store, machine, "run-1".into(), wanted)
+}
+
+struct Answer {
+    code: StatusCode,
+    etag: Option<String>,
+    body: Value,
+}
+
+async fn call(
+    service: &Arc<Service>,
+    method: &str,
+    path: &str,
+    etag: Option<&str>,
+    body: &str,
+) -> Answer {
+    let app = router(service.clone()).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))));
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(etag) = etag {
+        request = request.header("if-match", etag);
+    }
+    let response = app
+        .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let code = response.status();
+    let etag = response
+        .headers()
+        .get("etag")
+        .map(|v| v.to_str().unwrap().to_owned());
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    Answer {
+        code,
+        etag,
+        body: serde_json::from_slice(&bytes).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn the_status_follows_the_contract() {
+    let dir = Dir::new("status");
+    let service = service(&dir);
+    let status = call(&service, "GET", "/api/status", None, "").await.body;
+    assert_eq!(
+        status,
+        json!({
+            "app": "autofocus",
+            "version": env!("CARGO_PKG_VERSION"),
+            "run_id": "run-1",
+            "health": "ok",
+            "problems": [],
+            "contract": 2,
+            "machine": {"name": "cam5", "addresses": ["192.0.2.5"]},
+            "state": "off",
+            "switchable": true,
+            "autofocus": {"activity": "off", "focus": null, "sharpness": null, "moves": 0, "problem": null},
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_problem_makes_the_service_bad_only_while_it_is_on() {
+    let dir = Dir::new("problem");
+    let service = service(&dir);
+    service.publish(Report {
+        activity: Activity::Waiting,
+        focus: None,
+        sharpness: None,
+        moves: 0,
+        problem: Some("camera gone".into()),
+    });
+    let off = call(&service, "GET", "/api/status", None, "").await.body;
+    assert_eq!(
+        (&off["health"], &off["problems"]),
+        (&json!("ok"), &json!([]))
+    );
+    let on = call(&service, "PUT", "/api/state", None, r#"{"state":"on"}"#).await;
+    assert_eq!(on.code, StatusCode::ACCEPTED);
+    assert_eq!(on.body["state"], "on");
+    assert_eq!(on.body["health"], "bad");
+    assert_eq!(on.body["problems"], json!(["camera gone"]));
+}
+
+#[tokio::test]
+async fn the_switch_reaches_the_engine_and_survives_a_restart() {
+    let dir = Dir::new("switch");
+    let first = service(&dir);
+    let mut wanted = first.wanted();
+    call(&first, "PUT", "/api/state", None, r#"{"state":"on"}"#).await;
+    assert!(wanted.has_changed().unwrap());
+    assert_eq!(wanted.borrow_and_update().state, PowerState::On);
+    assert_eq!(service(&dir).wanted().borrow().state, PowerState::On);
+
+    let bad = call(&first, "PUT", "/api/state", None, r#"{"state":"maybe"}"#).await;
+    assert_eq!(bad.code, StatusCode::BAD_REQUEST);
+    assert!(bad.body["error"].as_str().unwrap().starts_with("state"));
+    assert_eq!(wanted.borrow().state, PowerState::On);
+}
+
+#[tokio::test]
+async fn settings_change_only_against_the_version_that_was_read() {
+    let dir = Dir::new("config");
+    let first = service(&dir);
+    let read = call(&first, "GET", "/api/config", None, "").await;
+    let mut config = read.body.clone();
+    config["area"]["x"] = json!(100);
+    let text = config.to_string();
+
+    for etag in [None, Some("\"old\"")] {
+        let refused = call(&first, "PUT", "/api/config", etag, &text).await;
+        assert_eq!(refused.code, StatusCode::PRECONDITION_FAILED);
+    }
+    assert_eq!(first.wanted().borrow().config, Config::default());
+
+    let applied = call(&first, "PUT", "/api/config", read.etag.as_deref(), &text).await;
+    assert_eq!((applied.code, &applied.body), (StatusCode::OK, &config));
+    assert_ne!(applied.etag, read.etag);
+    assert_eq!(service(&dir).wanted().borrow().config.area.x, 100);
+
+    let again = call(&first, "PUT", "/api/config", read.etag.as_deref(), &text).await;
+    assert_eq!(again.code, StatusCode::PRECONDITION_FAILED);
+}
+
+#[tokio::test]
+async fn wrong_settings_are_refused_with_the_field() {
+    let dir = Dir::new("wrong");
+    let service = service(&dir);
+    let read = call(&service, "GET", "/api/config", None, "").await;
+    for (body, want) in [
+        (r#"{"probe": 5}"#, "probe"),
+        (r#"{"zoom": 5}"#, "config unknown field `zoom`"),
+        ("nonsense", "config"),
+    ] {
+        let refused = call(&service, "PUT", "/api/config", read.etag.as_deref(), body).await;
+        assert_eq!(refused.code, StatusCode::BAD_REQUEST, "{body}");
+        let error = refused.body["error"].as_str().unwrap().to_owned();
+        assert!(error.starts_with(want), "{body}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn only_off_is_applied_when_it_cannot_be_saved() {
+    let dir = Dir::new("unsaved");
+    let service = Service::new(
+        Store::new(dir.0.join("missing")),
+        Machine {
+            name: "cam5".into(),
+            addresses: vec![],
+        },
+        "run-1".into(),
+        Wanted {
+            state: PowerState::Off,
+            config: Config::default(),
+        },
+    );
+    let answer = call(&service, "PUT", "/api/state", None, r#"{"state":"on"}"#).await;
+    assert_eq!(answer.code, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(service.wanted().borrow().state, PowerState::Off);
+
+    // But off always works, and the status tells that it will not last.
+    service.want(Wanted {
+        state: PowerState::On,
+        config: Config::default(),
+    });
+    let answer = call(&service, "PUT", "/api/state", None, r#"{"state":"off"}"#).await;
+    assert_eq!(answer.code, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(service.wanted().borrow().state, PowerState::Off);
+    let status = call(&service, "GET", "/api/status", None, "").await.body;
+    assert_eq!(
+        (&status["state"], &status["health"]),
+        (&json!("off"), &json!("warn"))
+    );
+    assert!(
+        status["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("cannot save")
+    );
+}
+
+#[tokio::test]
+async fn the_schema_names_every_setting() {
+    let dir = Dir::new("schema");
+    let schema = call(&service(&dir), "GET", "/api/schema", None, "")
+        .await
+        .body;
+    let keys = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    let config = json!(Config::default());
+    assert_eq!(keys(&schema["properties"]), keys(&config));
+    assert_eq!(
+        keys(&schema["properties"]["area"]["properties"]),
+        keys(&config["area"])
+    );
+}
+
+#[test]
+fn damaged_files_are_errors_and_not_defaults() {
+    let dir = Dir::new("damaged");
+    let store = Store::new(&dir.0);
+    std::fs::write(dir.0.join("config.json"), r#"{"probe": 9}"#).unwrap();
+    std::fs::write(dir.0.join("state.json"), "on").unwrap();
+    assert!(store.config().unwrap_err().contains("probe"));
+    assert!(store.state().unwrap_err().contains("state.json"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_relay_client_speaks_the_agreed_route() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = sent.clone();
+    let route = get(|| async { r#"{"normalised":0.865,"cameraMs":4}"# }).put(
+        move |body: String| async move {
+            let value: Value = serde_json::from_str(&body).unwrap();
+            let refused = value["normalised"] == 0.0;
+            log.lock().unwrap().push(value);
+            if refused {
+                (StatusCode::SERVICE_UNAVAILABLE, "no camera")
+            } else {
+                (StatusCode::OK, r#"{"superseded":false}"#)
+            }
+        },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let answers = [
+        r#"{"displays":{"LCD":true,"HDMI":false},"unread":[]}"#,
+        r#"{"displays":{"HDMI":false},"unread":["LCD"],"focalLength":null}"#,
+        r#"{"displays":{"LCD":false,"HDMI":false},"unread":[],"focalLength":162}"#,
+    ];
+    let asked = Arc::new(Mutex::new(0));
+    let assist = get(move || async move {
+        let mut n = asked.lock().unwrap();
+        *n += 1;
+        answers[*n - 1]
+    });
+    let app = Router::new()
+        .route("/api/focus", route)
+        .route("/api/focus-assist", assist);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    tokio::task::spawn_blocking(move || {
+        let relay = Relay::new(&format!("http://{address}/"));
+        assert_eq!(relay.position(), Ok(0.865));
+        assert_eq!(relay.move_to(0.87), Ok(()));
+        // The camera loses a command that comes sooner than 45 ms after another one.
+        let before = std::time::Instant::now();
+        assert!(relay.move_to(0.0).unwrap_err().contains("503"));
+        assert!(before.elapsed().as_millis() >= 55);
+        let assist = |peaking, focal_length| {
+            Ok(Assist {
+                peaking,
+                focal_length,
+            })
+        };
+        assert_eq!(relay.assist(), assist(Some(true), None));
+        assert_eq!(relay.assist(), assist(None, None));
+        assert_eq!(relay.assist(), assist(Some(false), Some(162.0)));
+        let nobody = Relay::new("http://127.0.0.1:1");
+        assert!(nobody.position().is_err());
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [json!({"normalised": 0.87}), json!({"normalised": 0.0})]
+    );
+}

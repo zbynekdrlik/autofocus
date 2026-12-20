@@ -1,0 +1,288 @@
+//! The HTTP side: dcontroller's rig-service contract, version 2.
+
+use crate::store::Store;
+use af_api::Report;
+use af_api::config::Config;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, put};
+use axum::{Json, Router};
+use rig_service::{Machine, PowerState, state_from_json};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::sync::watch;
+
+/// What the operator wants. The engine follows every change of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wanted {
+    pub state: PowerState,
+    pub config: Config,
+}
+
+/// Shared by the HTTP side and the engine.
+pub struct Service {
+    store: Store,
+    machine: Machine,
+    run_id: String,
+    wanted: watch::Sender<Wanted>,
+    report: watch::Sender<Report>,
+    /// What does not work beside the engine, by its source.
+    notes: watch::Sender<BTreeMap<&'static str, String>>,
+    /// One change at a time.
+    changing: Mutex<()>,
+}
+
+impl Service {
+    /// `wanted` is what was saved, `run_id` names this run of the service.
+    pub fn new(store: Store, machine: Machine, run_id: String, wanted: Wanted) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            machine,
+            run_id,
+            wanted: watch::Sender::new(wanted),
+            report: watch::Sender::new(Report::default()),
+            notes: watch::Sender::default(),
+            changing: Mutex::new(()),
+        })
+    }
+
+    /// For the engine: what the operator wants, now and later.
+    pub fn wanted(&self) -> watch::Receiver<Wanted> {
+        self.wanted.subscribe()
+    }
+
+    /// Change what the operator wants, without saving it.
+    pub fn want(&self, wanted: Wanted) {
+        self.wanted.send_replace(wanted);
+    }
+
+    /// What the engine is doing.
+    pub fn report(&self) -> Report {
+        self.report.borrow().clone()
+    }
+
+    /// From the engine: what it is doing.
+    pub fn publish(&self, report: Report) {
+        self.report.send_if_modified(|old| {
+            let changed = *old != report;
+            *old = report;
+            changed
+        });
+    }
+
+    /// Say in the status that something of `source` does not work, or that it works again.
+    pub fn note(&self, source: &'static str, problem: Option<String>) {
+        self.notes.send_if_modified(|notes| {
+            let changed = notes.get(source) != problem.as_ref();
+            match problem {
+                Some(problem) if changed => {
+                    tracing::warn!(source, problem, "problem");
+                    notes.insert(source, problem);
+                }
+                None if changed => {
+                    tracing::info!(source, "works again");
+                    notes.remove(source);
+                }
+                _ => {}
+            }
+            changed
+        });
+    }
+
+    /// Save and apply the on/off state. `caller` is for the log. Off always applies: an error then
+    /// only says that it will not survive a restart.
+    pub fn switch(&self, state: PowerState, caller: &str) -> Result<(), String> {
+        let _change = self.change();
+        let saved = self.store.save_state(state);
+        self.note("settings", saved.as_ref().err().cloned());
+        if state == PowerState::On {
+            saved.clone()?;
+        }
+        let before = self.wanted.borrow().state;
+        self.wanted.send_modify(|w| w.state = state);
+        tracing::info!(
+            caller,
+            before = before.name(),
+            after = state.name(),
+            "state changed"
+        );
+        saved
+    }
+
+    fn change(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn status(&self) -> Value {
+        let state = self.wanted.borrow().state;
+        let report = self.report.borrow().clone();
+        let mut problems: Vec<String> = match state {
+            PowerState::On => report.problem.iter().cloned().collect(),
+            PowerState::Off => Vec::new(),
+        };
+        let works = problems.is_empty();
+        problems.extend(self.notes.borrow().values().cloned());
+        let health = match (works, problems.is_empty()) {
+            (false, _) => "bad",
+            (true, false) => "warn",
+            (true, true) => "ok",
+        };
+        json!({
+            "app": "autofocus",
+            "version": env!("CARGO_PKG_VERSION"),
+            "run_id": self.run_id,
+            "health": health,
+            "problems": problems,
+            "contract": rig_service::CONTRACT,
+            "machine": self.machine,
+            "state": state,
+            "switchable": true,
+            "autofocus": report,
+        })
+    }
+}
+
+type Shared = State<Arc<Service>>;
+
+pub fn router(service: Arc<Service>) -> Router {
+    let router = Router::new()
+        .route("/api/status", get(status))
+        .route("/api/state", put(put_state))
+        .route("/api/config", get(get_config).put(put_config))
+        .route("/api/schema", get(|| async { Json(Config::schema()) }))
+        .route(
+            "/api/sources",
+            get(|| async { Json(json!({"errors": []})) }),
+        )
+        .route("/api/ws", get(ws));
+    #[cfg(feature = "ui")]
+    let router = router.fallback(page);
+    router.with_state(service)
+}
+
+/// The web page, built by Trunk.
+#[cfg(feature = "ui")]
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../af-ui/dist"]
+struct Page;
+
+#[cfg(feature = "ui")]
+async fn page(uri: axum::http::Uri) -> Response {
+    let path = match uri.path().trim_start_matches('/') {
+        "" => "index.html",
+        path => path,
+    };
+    let Some(file) = Page::get(path) else {
+        return refuse(StatusCode::NOT_FOUND, "no such page");
+    };
+    // The browser must ask every time: after an update it would keep the old page.
+    let headers = [
+        (header::CONTENT_TYPE, file.metadata.mimetype().to_owned()),
+        (header::CACHE_CONTROL, "no-cache".to_owned()),
+    ];
+    (headers, file.data).into_response()
+}
+
+async fn status(State(service): Shared) -> Json<Value> {
+    Json(service.status())
+}
+
+fn refuse(code: StatusCode, error: impl Into<String>) -> Response {
+    (code, Json(json!({"error": error.into()}))).into_response()
+}
+
+async fn put_state(
+    State(service): Shared,
+    ConnectInfo(caller): ConnectInfo<SocketAddr>,
+    body: String,
+) -> Response {
+    let state = match state_from_json(&body) {
+        Ok(state) => state,
+        Err(e) => return refuse(StatusCode::BAD_REQUEST, e),
+    };
+    if let Err(e) = service.switch(state, &caller.to_string()) {
+        tracing::error!(%caller, e, "state not changed");
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    (StatusCode::ACCEPTED, Json(service.status())).into_response()
+}
+
+/// Names the content of the settings, so a writer cannot overwrite a change it has not seen.
+fn etag(config: &Config) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    json!(config).to_string().hash(&mut hasher);
+    format!("\"{:016x}\"", hasher.finish())
+}
+
+fn config_answer(config: &Config) -> Response {
+    ([(header::ETAG, etag(config))], Json(config)).into_response()
+}
+
+async fn get_config(State(service): Shared) -> Response {
+    let config = service.wanted.borrow().config;
+    config_answer(&config)
+}
+
+async fn put_config(
+    State(service): Shared,
+    ConnectInfo(caller): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let config: Config = match serde_json::from_str(&body) {
+        Ok(config) => config,
+        Err(e) => return refuse(StatusCode::BAD_REQUEST, format!("config {e}")),
+    };
+    if let Err(e) = config.check() {
+        return refuse(StatusCode::BAD_REQUEST, e);
+    }
+    let _change = service.change();
+    let before = service.wanted.borrow().config;
+    let seen = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok());
+    if seen != Some(etag(&before).as_str()) {
+        return refuse(
+            StatusCode::PRECONDITION_FAILED,
+            "the settings changed meanwhile, or If-Match is missing",
+        );
+    }
+    if let Err(e) = service.store.save_config(&config) {
+        tracing::error!(%caller, e, "settings not changed");
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    service.wanted.send_modify(|w| w.config = config);
+    tracing::info!(%caller, ?before, after = ?config, "settings changed");
+    config_answer(&config)
+}
+
+async fn ws(State(service): Shared, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| push_status(socket, service))
+}
+
+/// Send the status now and after every change, until the other side leaves.
+async fn push_status(mut socket: WebSocket, service: Arc<Service>) {
+    let mut wanted = service.wanted.subscribe();
+    let mut report = service.report.subscribe();
+    let mut notes = service.notes.subscribe();
+    loop {
+        let text = service.status().to_string();
+        if socket.send(Message::Text(text.into())).await.is_err() {
+            return;
+        }
+        loop {
+            tokio::select! {
+                changed = wanted.changed() => if changed.is_ok() { break } else { return },
+                changed = report.changed() => if changed.is_ok() { break } else { return },
+                changed = notes.changed() => if changed.is_ok() { break } else { return },
+                message = socket.recv() => match message {
+                    Some(Ok(_)) => {}
+                    _ => return,
+                },
+            }
+        }
+    }
+}

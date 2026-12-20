@@ -1,0 +1,190 @@
+//! Sharpness of a region of an 8-bit luma frame.
+
+/// A region in pixels. `x`, `y` is its top left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Distance of the compared pixels for fine detail. Two, not one: less sensitive to sensor noise.
+const FINE: usize = 2;
+/// Distance for coarse detail, which stays when the picture is slightly out of focus.
+const COARSE: usize = 8;
+/// Fine gradient of a region that shows nothing but sensor noise (cam5, ISO 1600).
+const NOISE: f64 = 12.0;
+
+/// Fine detail in percent of coarse detail, without the sensor noise.
+///
+/// The amount of detail alone changes with every turn of a head and every change of light. Both
+/// cancel out here, blur does not. On the recording of a person on cam5 (20.12.2026) this ratio
+/// told focus from blur about twice as clearly as the fine detail alone.
+///
+/// `None` when the region is too small or does not fit into `luma` with the given `stride`.
+pub fn sharpness(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
+    let fine = gradient(luma, stride, region, FINE)?;
+    let coarse = gradient(luma, stride, region, COARSE)?;
+    Some(100.0 * (fine - NOISE).max(0.0) / coarse.max(NOISE))
+}
+
+/// Mean squared difference of pixels `reach` apart, horizontal plus vertical.
+fn gradient(luma: &[u8], stride: usize, region: Region, reach: usize) -> Option<f64> {
+    let Region {
+        x,
+        y,
+        width,
+        height,
+    } = region;
+    if width <= reach || height <= reach || x.checked_add(width)? > stride {
+        return None;
+    }
+    let end = y
+        .checked_add(height)?
+        .checked_sub(1)?
+        .checked_mul(stride)?
+        .checked_add(x + width)?;
+    if end > luma.len() {
+        return None;
+    }
+    let row = |r: usize| &luma[(y + r) * stride + x..][..width];
+    let squares = |a: &[u8], b: &[u8]| -> u64 {
+        a.iter()
+            .zip(b)
+            .map(|(&p, &q)| u64::from(p.abs_diff(q)).pow(2))
+            .sum()
+    };
+    let horizontal: u64 = (0..height).map(|r| squares(row(r), &row(r)[reach..])).sum();
+    let vertical: u64 = (reach..height)
+        .map(|r| squares(row(r), row(r - reach)))
+        .sum();
+    Some(
+        horizontal as f64 / ((width - reach) * height) as f64
+            + vertical as f64 / (width * (height - reach)) as f64,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fine gradient, as the tests below count it.
+    fn fine(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
+        gradient(luma, stride, region, FINE)
+    }
+
+    const WHOLE: Region = Region {
+        x: 0,
+        y: 0,
+        width: 8,
+        height: 4,
+    };
+
+    #[test]
+    fn a_flat_picture_has_no_sharpness() {
+        assert_eq!(fine(&[90; 32], 8, WHOLE), Some(0.0));
+    }
+
+    #[test]
+    fn a_vertical_edge_counts_only_horizontally() {
+        let row = [0, 0, 0, 0, 10, 10, 10, 10];
+        let luma: Vec<u8> = row.repeat(4);
+        // Two of the six compared pairs in a row cross the edge.
+        assert_eq!(fine(&luma, 8, WHOLE), Some(200.0 / 6.0));
+    }
+
+    #[test]
+    fn a_horizontal_edge_counts_only_vertically() {
+        let luma: Vec<u8> = [[0u8; 8], [0; 8], [10; 8], [10; 8]].concat();
+        assert_eq!(fine(&luma, 8, WHOLE), Some(100.0));
+    }
+
+    #[test]
+    fn pixels_outside_the_region_do_not_count() {
+        let mut luma = vec![50u8; 10 * 6];
+        let region = Region {
+            x: 1,
+            y: 1,
+            width: 8,
+            height: 4,
+        };
+        for (i, p) in luma.iter_mut().enumerate() {
+            let (cx, cy) = (i % 10, i / 10);
+            if cx == 0 || cx == 9 || cy == 0 || cy == 5 {
+                *p = 255;
+            }
+        }
+        assert_eq!(fine(&luma, 10, region), Some(0.0));
+    }
+
+    #[test]
+    fn a_region_that_does_not_fit_is_refused() {
+        let luma = [0u8; 32];
+        for region in [
+            Region { x: 1, ..WHOLE },
+            Region { y: 1, ..WHOLE },
+            Region { width: 2, ..WHOLE },
+            Region { height: 2, ..WHOLE },
+            Region {
+                y: usize::MAX,
+                ..WHOLE
+            },
+            Region {
+                x: usize::MAX,
+                ..WHOLE
+            },
+        ] {
+            assert_eq!(fine(&luma, 8, region), None, "{region:?}");
+        }
+    }
+
+    /// Stripes of the given width and strength around grey.
+    fn stripes(width: usize, strength: u8) -> Vec<u8> {
+        (0..64 * 64)
+            .map(|i| {
+                if (i % 64 / width).is_multiple_of(2) {
+                    120 - strength
+                } else {
+                    120 + strength
+                }
+            })
+            .collect()
+    }
+
+    const BIG: Region = Region {
+        x: 0,
+        y: 0,
+        width: 64,
+        height: 64,
+    };
+
+    #[test]
+    fn contrast_and_light_cancel_out() {
+        let low = sharpness(&stripes(6, 30), 64, BIG).unwrap();
+        let high = sharpness(&stripes(6, 60), 64, BIG).unwrap();
+        assert!((low / high - 1.0).abs() < 0.05, "{low} {high}");
+    }
+
+    #[test]
+    fn blur_lowers_it() {
+        let sharp = stripes(12, 60);
+        let blurred: Vec<u8> = (0..64 * 64)
+            .map(|i| {
+                let row = &sharp[i / 64 * 64..][..64];
+                let near = &row[(i % 64).saturating_sub(3)..(i % 64 + 4).min(64)];
+                (near.iter().map(|&p| u32::from(p)).sum::<u32>() / near.len() as u32) as u8
+            })
+            .collect();
+        let (a, b) = (
+            sharpness(&sharp, 64, BIG).unwrap(),
+            sharpness(&blurred, 64, BIG).unwrap(),
+        );
+        assert!(b < 0.6 * a, "{a} {b}");
+    }
+
+    #[test]
+    fn sensor_noise_alone_is_not_sharp() {
+        assert_eq!(sharpness(&stripes(1, 2), 64, BIG), Some(0.0));
+    }
+}
