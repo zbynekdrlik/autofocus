@@ -57,7 +57,7 @@ fn it_measures_the_face_and_follows_it() {
     assert!(x.abs_diff(1074) < 60 && y.abs_diff(250) < 60, "{x},{y}");
 
     photo.shift = 240;
-    eye.look(200, &mut photo, &config).unwrap().unwrap();
+    eye.look(300, &mut photo, &config).unwrap().unwrap();
     assert!(
         middle(&photo).0.abs_diff(x - 240) < 30,
         "{:?}",
@@ -71,8 +71,8 @@ fn without_a_face_it_measures_nothing() {
     let config = Config::default();
     assert!(eye.look(0, &mut photo, &config).unwrap().is_some());
     photo.black = true;
-    assert!(eye.look(200, &mut photo, &config).unwrap().is_some());
-    assert_eq!(eye.look(700, &mut photo, &config).unwrap(), None);
+    assert!(eye.look(300, &mut photo, &config).unwrap().is_some());
+    assert_eq!(eye.look(900, &mut photo, &config).unwrap(), None);
 }
 
 #[test]
