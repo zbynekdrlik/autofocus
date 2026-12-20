@@ -13,7 +13,9 @@ Not a goal: changing focus between people, following somebody across the stage, 
     grabber -> vcapture -> frame tap (vstack#114) -> autofocus -> shading relay (shading#74) -> camera
 
 - `af-core`: sharpness, peak search, controller. No input or output, so it is tested with recorded data and a simulated lens.
-- `af-service` (next): axum service on the box. Reads the tap, sends focus through the relay, serves on/off and status. Web control follows the house stack.
+- `af-service`: axum service on the box. Reads the tap, sends focus through the relay, and follows dcontroller's rig-service contract 2 (status, settings, on/off). It starts switched off. Web control follows the house stack.
+  - While the lens rests, its position is read once a second. If it is not where autofocus left it, the operator moved it, and autofocus goes on from there.
+  - If the relay, the camera or the frames fail, autofocus stops moving the lens, says so in the status, and starts again from the lens's real position.
 
 ## How it decides
 

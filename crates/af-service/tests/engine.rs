@@ -1,0 +1,194 @@
+//! The engine with a lens that can fail and that an operator can move.
+
+use af_core::controller::{Config, Frame};
+use af_service::engine::{Engine, Lens};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+#[derive(Default)]
+struct FakeLens {
+    focus: Cell<f64>,
+    broken: Cell<bool>,
+    reads: Cell<u32>,
+    moves: RefCell<Vec<f64>>,
+}
+
+struct Handle(Rc<FakeLens>);
+
+impl Lens for Handle {
+    fn position(&self) -> Result<f64, String> {
+        self.0.reads.set(self.0.reads.get() + 1);
+        if self.0.broken.get() {
+            return Err("camera gone".into());
+        }
+        Ok(self.0.focus.get())
+    }
+
+    fn move_to(&self, focus: f64) -> Result<(), String> {
+        if self.0.broken.get() {
+            return Err("camera gone".into());
+        }
+        self.0.focus.set(focus);
+        self.0.moves.borrow_mut().push(focus);
+        Ok(())
+    }
+}
+
+struct Rig {
+    lens: Rc<FakeLens>,
+    engine: Engine<Handle>,
+    now: u64,
+    subject: f64,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let lens = Rc::new(FakeLens::default());
+        lens.focus.set(0.5);
+        Self {
+            engine: Engine::new(Handle(lens.clone()), Config::default()),
+            lens,
+            now: 0,
+            subject: 0.5,
+        }
+    }
+
+    fn switched_on() -> Self {
+        let mut rig = Self::new();
+        rig.engine.set_on(true);
+        rig.run(1000);
+        rig
+    }
+
+    fn run(&mut self, ms: u64) {
+        for _ in 0..ms / 33 {
+            self.now += 33;
+            let away = (self.lens.focus.get() - self.subject) / 0.0129;
+            self.engine.on_frame(
+                self.now,
+                Frame {
+                    sharpness: 780.0 / (1.0 + away * away),
+                    brightness: 60.0,
+                },
+            );
+        }
+    }
+
+    fn moves(&self) -> usize {
+        self.lens.moves.borrow().len()
+    }
+}
+
+#[test]
+fn it_starts_off_and_does_not_touch_the_lens() {
+    let mut rig = Rig::new();
+    rig.run(3000);
+    assert_eq!(rig.lens.reads.get(), 0);
+    assert_eq!(rig.engine.report().activity, "off");
+}
+
+#[test]
+fn switched_on_it_follows_the_subject() {
+    let mut rig = Rig::switched_on();
+    assert_eq!(rig.engine.report().activity, "holding");
+    assert_eq!(rig.moves(), 0);
+    rig.subject = 0.515;
+    rig.run(4000);
+    assert!((rig.lens.focus.get() - 0.515).abs() < 0.002);
+    let report = rig.engine.report();
+    assert_eq!(report.moves, rig.moves() as u64);
+    assert_eq!(report.focus, Some(rig.lens.focus.get()));
+}
+
+#[test]
+fn switched_off_during_a_search_it_stops_at_once() {
+    let mut rig = Rig::switched_on();
+    rig.subject = 0.515;
+    while rig.engine.report().activity != "searching" {
+        rig.run(33);
+    }
+    rig.engine.set_on(false);
+    let (moves, reads) = (rig.moves(), rig.lens.reads.get());
+    rig.run(3000);
+    assert_eq!((rig.moves(), rig.lens.reads.get()), (moves, reads));
+}
+
+#[test]
+fn a_resting_lens_is_read_about_once_a_second() {
+    let mut rig = Rig::switched_on();
+    let before = rig.lens.reads.get();
+    rig.run(10_000);
+    assert!((9..=10).contains(&(rig.lens.reads.get() - before)));
+}
+
+#[test]
+fn the_focus_set_by_the_operator_is_the_new_start() {
+    let mut rig = Rig::switched_on();
+    // Far outside the travel around the old start.
+    rig.lens.focus.set(0.8);
+    rig.subject = 0.8;
+    rig.run(1500);
+    assert_eq!(rig.moves(), 0);
+    rig.subject = 0.815;
+    rig.run(4000);
+    assert!((rig.lens.focus.get() - 0.815).abs() < 0.002);
+}
+
+#[test]
+fn a_lost_camera_is_reported_and_taken_up_again_where_it_is() {
+    let mut rig = Rig::switched_on();
+    rig.lens.broken.set(true);
+    rig.run(1500);
+    let report = rig.engine.report();
+    assert_eq!(report.activity, "waiting");
+    assert_eq!(report.problem.as_deref(), Some("camera gone"));
+    let reads = rig.lens.reads.get();
+    rig.run(5000);
+    assert!((4..=5).contains(&(rig.lens.reads.get() - reads)));
+
+    rig.lens.broken.set(false);
+    rig.lens.focus.set(0.6);
+    rig.subject = 0.6;
+    rig.run(2000);
+    let report = rig.engine.report();
+    assert_eq!((report.activity, report.problem), ("holding", None));
+    assert_eq!(report.focus, Some(0.6));
+    assert_eq!(rig.moves(), 0);
+}
+
+#[test]
+fn a_refused_move_stops_the_search() {
+    let mut rig = Rig::switched_on();
+    rig.subject = 0.515;
+    while rig.engine.report().activity != "searching" {
+        rig.run(33);
+    }
+    rig.lens.broken.set(true);
+    rig.run(300);
+    assert_eq!(rig.engine.report().activity, "waiting");
+    assert_eq!(rig.engine.report().focus, None);
+}
+
+#[test]
+fn missing_frames_are_reported_only_when_on() {
+    let mut rig = Rig::new();
+    rig.engine.no_frames("no picture");
+    assert_eq!(rig.engine.report().problem, None);
+    rig.engine.set_on(true);
+    rig.engine.no_frames("no picture");
+    assert_eq!(rig.engine.report().problem.as_deref(), Some("no picture"));
+    assert_eq!(rig.engine.report().activity, "waiting");
+    rig.run(1000);
+    assert_eq!(rig.engine.report().problem, None);
+}
+
+#[test]
+fn after_a_break_in_the_frames_the_lens_is_read_again() {
+    let mut rig = Rig::switched_on();
+    rig.run(700);
+    let reads = rig.lens.reads.get();
+    rig.now += 1200;
+    rig.run(33);
+    assert_eq!(rig.lens.reads.get(), reads + 1);
+    assert_eq!(rig.moves(), 0);
+}

@@ -1,0 +1,188 @@
+//! Joins the controller with the lens: follows the operator and survives a lost camera.
+
+use af_core::controller::{self, Activity, Controller, Frame};
+use serde::Serialize;
+
+/// Something that can tell and set the focus position, `0..1`.
+pub trait Lens {
+    fn position(&self) -> Result<f64, String>;
+    fn move_to(&self, focus: f64) -> Result<(), String>;
+}
+
+/// How often the position of a resting lens is read, and a lost lens is tried again.
+const READ_EVERY_MS: u64 = 1000;
+/// The lens has surely arrived this long after a command.
+const ARRIVED_MS: u64 = 500;
+/// Frames farther apart than this are a break: what was learnt before no longer holds.
+const BREAK_MS: u64 = 1000;
+/// The lens settles within 0.0001 of a command and its smallest step is 0.0006. A bigger
+/// difference means that somebody else moved it.
+const MOVED: f64 = 0.0015;
+
+/// What autofocus is doing.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Report {
+    /// `off`, `waiting` (no lens or no frames), `holding` or `searching`.
+    pub activity: &'static str,
+    /// The focus position, when it is known.
+    pub focus: Option<f64>,
+    /// Sharpness of the last frame.
+    pub sharpness: Option<f64>,
+    /// Lens moves since the service started.
+    pub moves: u64,
+    /// Why autofocus cannot work now.
+    pub problem: Option<String>,
+}
+
+pub struct Engine<L> {
+    lens: L,
+    controller: Controller,
+    on: bool,
+    focus: Option<f64>,
+    last_frame: Option<u64>,
+    last_move: u64,
+    next_read: u64,
+    sharpness: Option<f64>,
+    moves: u64,
+    problem: Option<String>,
+}
+
+impl<L: Lens> Engine<L> {
+    pub fn new(lens: L, config: controller::Config) -> Self {
+        Self {
+            lens,
+            controller: Controller::new(config),
+            on: false,
+            focus: None,
+            last_frame: None,
+            last_move: 0,
+            next_read: 0,
+            sharpness: None,
+            moves: 0,
+            problem: None,
+        }
+    }
+
+    /// Switch on or off. Switching on starts from where the lens is.
+    pub fn set_on(&mut self, on: bool) {
+        if on != self.on {
+            tracing::info!(on, "autofocus switched");
+            self.on = on;
+            self.start_over();
+            self.problem = None;
+        }
+    }
+
+    /// Take new settings. The region may have changed too, so autofocus starts over.
+    pub fn set_config(&mut self, config: controller::Config) {
+        self.controller = Controller::new(config);
+        self.start_over();
+    }
+
+    /// No frame arrives: say why.
+    pub fn no_frames(&mut self, why: &str) {
+        if self.on {
+            self.start_over();
+            self.fail(why.to_owned());
+        }
+    }
+
+    /// Take one frame captured at `now` (milliseconds, monotonic).
+    pub fn on_frame(&mut self, now: u64, frame: Frame) {
+        if !self.on {
+            return;
+        }
+        self.sharpness = Some(frame.sharpness);
+        let gap = self.last_frame.map_or(0, |last| now.abs_diff(last));
+        self.last_frame = Some(now);
+        if gap > BREAK_MS {
+            tracing::warn!(gap, "break in the frames, starting over");
+            self.start_over();
+            self.last_frame = Some(now);
+        }
+        if self.read_is_due(now) && !self.read(now) {
+            return;
+        }
+        if self.focus.is_none() {
+            return;
+        }
+        let Some(target) = self.controller.on_frame(now, frame) else {
+            return;
+        };
+        match self.lens.move_to(target) {
+            Ok(()) => {
+                tracing::debug!(target, sharpness = frame.sharpness, "focus moved");
+                self.focus = Some(target);
+                self.last_move = now;
+                self.moves += 1;
+            }
+            Err(e) => self.lose_lens(now, e),
+        }
+    }
+
+    pub fn report(&self) -> Report {
+        let activity = match (self.on, self.focus, self.controller.activity()) {
+            (false, _, _) => "off",
+            (true, None, _) | (true, _, Activity::Off) => "waiting",
+            (true, _, Activity::Holding) => "holding",
+            (true, _, Activity::Searching) => "searching",
+        };
+        Report {
+            activity,
+            focus: self.focus,
+            sharpness: self.sharpness,
+            moves: self.moves,
+            problem: self.problem.clone(),
+        }
+    }
+
+    fn read_is_due(&self, now: u64) -> bool {
+        now >= self.next_read
+            && (self.focus.is_none()
+                || (self.controller.activity() == Activity::Holding
+                    && now >= self.last_move + ARRIVED_MS))
+    }
+
+    /// Read the lens position. Returns whether it answered.
+    fn read(&mut self, now: u64) -> bool {
+        self.next_read = now + READ_EVERY_MS;
+        match self.lens.position() {
+            Ok(real) => {
+                let expected = self.focus;
+                if expected.is_none_or(|f| (real - f).abs() > MOVED) {
+                    tracing::info!(real, expected, "starting from the lens position");
+                    self.controller.enable(real);
+                    self.focus = Some(real);
+                }
+                self.problem = None;
+                true
+            }
+            Err(e) => {
+                self.lose_lens(now, e);
+                false
+            }
+        }
+    }
+
+    fn lose_lens(&mut self, now: u64, why: String) {
+        self.start_over();
+        self.last_frame = Some(now);
+        self.next_read = now + READ_EVERY_MS;
+        self.fail(why);
+    }
+
+    fn start_over(&mut self) {
+        self.controller.disable();
+        self.focus = None;
+        self.sharpness = None;
+        self.last_frame = None;
+        self.next_read = 0;
+    }
+
+    fn fail(&mut self, why: String) {
+        if self.problem.as_ref() != Some(&why) {
+            tracing::warn!(why, "autofocus waits");
+            self.problem = Some(why);
+        }
+    }
+}

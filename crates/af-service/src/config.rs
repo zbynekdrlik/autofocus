@@ -1,0 +1,191 @@
+//! The settings an operator can change.
+
+use af_core::controller;
+use af_core::sharpness::Region;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// The grabber always delivers this size.
+pub const WIDTH: usize = 1920;
+pub const HEIGHT: usize = 1080;
+const MIN_SIDE: usize = 64;
+
+/// The part of the picture that has to be sharp, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Area {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl From<Area> for Region {
+    fn from(a: Area) -> Self {
+        Self {
+            x: a.x,
+            y: a.y,
+            width: a.width,
+            height: a.height,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    pub area: Area,
+    /// Distance of the outer measurements, see [`controller::Config::probe`].
+    pub probe: f64,
+    /// Largest distance from where autofocus was switched on.
+    pub max_travel: f64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let core = controller::Config::default();
+        Self {
+            area: Area {
+                x: 720,
+                y: 270,
+                width: 480,
+                height: 540,
+            },
+            probe: core.probe,
+            max_travel: core.max_travel,
+        }
+    }
+}
+
+const PROBE: (f64, f64) = (0.001, 0.02);
+const TRAVEL: (f64, f64) = (0.005, 0.5);
+
+impl Config {
+    /// Refuse values the service cannot work with. The text starts with the field.
+    pub fn check(&self) -> Result<(), String> {
+        let a = self.area;
+        let fits = |start: usize, size: usize, limit: usize| {
+            size >= MIN_SIDE && start.checked_add(size).is_some_and(|end| end <= limit)
+        };
+        if !fits(a.x, a.width, WIDTH) || !fits(a.y, a.height, HEIGHT) {
+            return Err(format!(
+                "area must lie inside {WIDTH}x{HEIGHT} and be at least {MIN_SIDE} pixels on each side"
+            ));
+        }
+        for (name, value, (low, high)) in [
+            ("probe", self.probe, PROBE),
+            ("max_travel", self.max_travel, TRAVEL),
+        ] {
+            if !(low..=high).contains(&value) {
+                return Err(format!("{name} must be between {low} and {high}"));
+            }
+        }
+        if self.max_travel < 2.0 * self.probe {
+            return Err("max_travel must be at least twice the probe".into());
+        }
+        Ok(())
+    }
+
+    pub fn controller(&self) -> controller::Config {
+        let core = controller::Config::default();
+        controller::Config {
+            probe: self.probe,
+            // Keeps the proportion of the values measured on cam5.
+            max_step: core.max_step * self.probe / core.probe,
+            max_travel: self.max_travel,
+            ..core
+        }
+    }
+
+    /// The JSON Schema of the settings, for dcontroller's form.
+    pub fn schema() -> Value {
+        let pixels = |title: &str, min: usize, max: usize| json!({"type": "integer", "title": title, "unit": "px", "minimum": min, "maximum": max});
+        json!({
+            "type": "object",
+            "title": "Autofocus",
+            "properties": {
+                "area": {
+                    "type": "object",
+                    "title": "Area kept sharp",
+                    "properties": {
+                        "x": pixels("Left", 0, WIDTH - MIN_SIDE),
+                        "y": pixels("Top", 0, HEIGHT - MIN_SIDE),
+                        "width": pixels("Width", MIN_SIDE, WIDTH),
+                        "height": pixels("Height", MIN_SIDE, HEIGHT),
+                    },
+                    "required": ["x", "y", "width", "height"],
+                },
+                "probe": {"type": "number", "title": "Focus test step", "minimum": PROBE.0, "maximum": PROBE.1},
+                "max_travel": {"type": "number", "title": "Largest focus travel", "minimum": TRAVEL.0, "maximum": TRAVEL.1},
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_are_valid_and_match_the_controller() {
+        let c = Config::default();
+        assert_eq!(c.check(), Ok(()));
+        assert_eq!(c.controller(), controller::Config::default());
+    }
+
+    #[test]
+    fn a_bigger_probe_takes_bigger_steps() {
+        let c = Config {
+            probe: 0.008,
+            ..Config::default()
+        };
+        assert!((c.controller().max_step - 0.024).abs() < 1e-12);
+    }
+
+    #[test]
+    fn bad_values_are_refused_by_name() {
+        let good = Config::default();
+        let area = |x, y, width, height| Config {
+            area: Area {
+                x,
+                y,
+                width,
+                height,
+            },
+            ..good
+        };
+        for (config, field) in [
+            (area(1500, 0, 480, 540), "area"),
+            (area(0, 600, 480, 540), "area"),
+            (area(0, 0, 63, 540), "area"),
+            (area(0, 0, 480, 63), "area"),
+            (area(usize::MAX, 0, 480, 540), "area"),
+            (Config { probe: 0.0, ..good }, "probe"),
+            (
+                Config {
+                    probe: f64::NAN,
+                    ..good
+                },
+                "probe",
+            ),
+            (
+                Config {
+                    max_travel: 0.6,
+                    ..good
+                },
+                "max_travel",
+            ),
+            (
+                Config {
+                    probe: 0.02,
+                    max_travel: 0.03,
+                    ..good
+                },
+                "max_travel",
+            ),
+        ] {
+            let error = config.check().unwrap_err();
+            assert!(error.starts_with(field), "{config:?}: {error}");
+        }
+    }
+}

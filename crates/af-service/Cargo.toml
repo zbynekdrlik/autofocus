@@ -1,0 +1,22 @@
+[package]
+name = "af-service"
+description = "Autofocus service: lens through the shading relay, settings, on/off and status"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+af-core = { path = "../af-core" }
+axum = { version = "0.8", features = ["ws"] }
+rig-service = { git = "https://github.com/zbynekdrlik/vstack", tag = "v1.9.17" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
+tracing = "0.1"
+ureq = { version = "3", default-features = false, features = ["json"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

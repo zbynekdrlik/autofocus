@@ -19,3 +19,4 @@ Switchable autofocus for the long-lens camera during the sermon. Rust, runs on t
 ## Playbook router
 
 - tuning and rig measurements → `.claude/rules/af-core.md` (auto-loads on `crates/af-core/**`)
+- service, HTTP, settings → `.claude/rules/af-service.md` (auto-loads on `crates/af-service/**`)
