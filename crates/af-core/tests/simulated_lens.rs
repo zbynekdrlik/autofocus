@@ -304,6 +304,29 @@ fn the_face_size_shows_the_way() {
 }
 
 #[test]
+fn guided_by_the_face_size_it_follows_with_few_moves() {
+    // Walks as on cam5 (focus +-0.02, forth and back in 20 s), and a face that talks and turns.
+    for (name, depth, at_least, at_most) in [("walk", 0.02, 0.93, 150), ("stand", 0.0, 0.95, 80)] {
+        let (mut frames, mut moves) = (Vec::new(), 0);
+        for noise in 1..=20 {
+            let mut rig = Rig::with_noise(noise);
+            rig.faces = true;
+            for i in 0..30 * 60 {
+                let t = f64::from(i) / 30.0;
+                let subject = START + depth * (t * std::f64::consts::TAU / 20.0).sin();
+                let t = t + noise as f64;
+                let detail = 1.0 + 0.1 * (t * 5.1).sin() + 0.065 * (t * 11.7).sin();
+                frames.push(rig.frame(subject, detail));
+            }
+            moves += rig.commands.len();
+        }
+        let (sharp, per_minute) = (share_sharp(&frames), moves / 20);
+        println!("guided {name}: sharp {sharp:.3}, {per_minute} moves a minute");
+        assert!(sharp > at_least && per_minute < at_most, "{name}");
+    }
+}
+
+#[test]
 fn a_wide_walk_stays_sharp_with_the_face_size() {
     let share = |faces: bool| {
         let total: f64 = (1..=20)

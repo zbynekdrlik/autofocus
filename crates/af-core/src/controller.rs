@@ -145,7 +145,10 @@ const RESTING: f64 = 0.2;
 /// A picture at least this good, against the best one, is sharp.
 const SHARP: f64 = 0.75;
 /// The face size moves the focus when it says that it is this many probes away.
-const ELSEWHERE: f64 = 2.0;
+const FOLLOW: f64 = 1.4;
+/// The relative loss of sharpness that starts a search while the face size guides the focus. A
+/// face that turns loses more than the 8-12 % that would do without it.
+const GUIDED_DROP: f64 = 0.3;
 /// Change of the face size from which the controller learns, and how much.
 const LEARN_FROM: f64 = 0.08;
 const LEARN_WEIGHT: f64 = 0.3;
@@ -192,6 +195,8 @@ pub struct Controller {
     /// Focus position and face size of the last sharp picture.
     sharp: Option<(f64, f64)>,
     size_gain: f64,
+    /// When the face size moved the focus last.
+    followed: u64,
     /// Where the running search began.
     began: f64,
     /// Search as soon as the picture is steady: after a take-over, or because the subject may have
@@ -216,6 +221,7 @@ impl Controller {
             size: None,
             sharp: None,
             size_gain: cfg.size_gain,
+            followed: 0,
             began: 0.0,
             check: false,
         }
@@ -311,9 +317,25 @@ impl Controller {
                 self.seen = now;
                 self.best = (self.best * (1.0 - forgotten.min(1.0))).max(*smooth);
                 let blurred = *smooth < self.best * BLURRED;
-                let elsewhere =
-                    expected.is_some_and(|e| (e - self.centre).abs() > cfg.probe * ELSEWHERE);
-                if !blurred && !elsewhere && *smooth >= *reference * (1.0 - cfg.drop) {
+                // Follow the face size without any search.
+                if let Some(expected) = expected
+                    && (expected - self.centre).abs() > cfg.probe * FOLLOW
+                    && now >= self.followed + cfg.settle_ms
+                {
+                    *low_since = None;
+                    self.followed = now;
+                    self.centre = expected;
+                    return Some(expected);
+                }
+                if now < self.followed + cfg.settle_ms {
+                    return None;
+                }
+                let drop = if expected.is_some() {
+                    GUIDED_DROP
+                } else {
+                    cfg.drop
+                };
+                if !blurred && *smooth >= *reference * (1.0 - drop) {
                     *low_since = None;
                     return None;
                 }
