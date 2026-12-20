@@ -13,3 +13,4 @@ paths:
 - `tests/real_walks.rs` replays real faces. Tune there, over all worlds, never on one: a setting that wins as expected may get lost for a minute when the lens is another one.
 - The camera drops a command that comes less than about 45 ms after another one, and answers 204.
 - The peaking and frame guide buttons can be read (`monitoring/{display}/focusAssist`, `frameGuide`): button 2 is good for marking bad moments during a test.
+- The cam5 zoom has play: measure a lens both zooming in and out, with the region on the target only (a light that flashes or a region beside the target gave wrong peaks).

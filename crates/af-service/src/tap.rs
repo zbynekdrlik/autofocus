@@ -14,12 +14,16 @@ const NO_PICTURE: Duration = Duration::from_secs(2);
 
 /// After a change the zoom counts as moving for this long: it is read twice a second.
 const ZOOMING: Duration = Duration::from_millis(1200);
+/// A smaller change is no zooming.
+const MOVED_MM: f64 = 2.0;
 /// A reading this old no longer counts, the zoom may have moved since.
 const OLD: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy)]
 struct Reading {
     millimetres: f64,
+    /// The value that changes are counted from: a reading that flips by 1 mm is no zooming.
+    settled: f64,
     read: Instant,
     changed: Option<Instant>,
 }
@@ -40,13 +44,14 @@ impl FocalLength {
         };
         let now = Instant::now();
         let mut reading = self.lock();
-        let changed = match *reading {
-            Some(old) if old.millimetres == millimetres => old.changed,
-            Some(_) => Some(now),
-            None => None,
+        let (settled, changed) = match *reading {
+            Some(old) if (old.settled - millimetres).abs() < MOVED_MM => (old.settled, old.changed),
+            Some(_) => (millimetres, Some(now)),
+            None => (millimetres, None),
         };
         *reading = Some(Reading {
             millimetres,
+            settled,
             read: now,
             changed,
         });
@@ -122,10 +127,15 @@ impl Frames for Tap {
             let mut picture = Shared { frame, late: false };
             match self.eye.look(now, &mut picture, config) {
                 Ok(mut measured) => {
-                    if let Sight::Measured(frame) = &mut measured {
-                        let zoom = self.focal_length.get();
-                        frame.size = frame.size.zip(zoom).map(|(size, (mm, _))| size / mm);
-                        frame.zooming = zoom.is_some_and(|(_, moving)| moving);
+                    let reading = self.focal_length.get();
+                    let mm = reading.map(|(mm, _)| mm);
+                    let moving = reading.is_some_and(|(_, moving)| moving);
+                    match &mut measured {
+                        Sight::Measured(frame) => {
+                            frame.size = frame.size.zip(mm).map(|(size, mm)| size / mm);
+                            (frame.zoom, frame.zooming) = (mm, moving);
+                        }
+                        Sight::NoFace { zoom, zooming, .. } => (*zoom, *zooming) = (mm, moving),
                     }
                     return Ok((now, measured));
                 }
@@ -134,5 +144,24 @@ impl Frames for Tap {
                 Err(e) => return Err(e),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reading_that_flips_by_one_is_no_zooming() {
+        let zoom = FocalLength::default();
+        assert_eq!(zoom.get(), None);
+        for mm in [200.0, 199.0, 200.0, 201.0, 200.0] {
+            zoom.set(Some(mm));
+            assert_eq!(zoom.get(), Some((mm, false)));
+        }
+        zoom.set(None);
+        assert_eq!(zoom.get(), Some((200.0, false)));
+        zoom.set(Some(203.0));
+        assert_eq!(zoom.get(), Some((203.0, true)));
     }
 }

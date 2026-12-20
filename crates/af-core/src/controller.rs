@@ -66,6 +66,8 @@ pub struct Frame {
     /// How big the face looks, in any unit that does not change with the zoom. It tells at once
     /// whether the person came nearer.
     pub size: Option<f64>,
+    /// The focal length in millimetres, if it is known.
+    pub zoom: Option<f64>,
     /// The zoom is moving, so a changed size says nothing about the distance.
     pub zooming: bool,
 }
@@ -287,6 +289,7 @@ impl Controller {
             sharpness,
             brightness,
             size,
+            zoom: _,
             zooming: _,
         } = frame;
         if self.state == State::Off || !sharpness.is_finite() || !brightness.is_finite() {

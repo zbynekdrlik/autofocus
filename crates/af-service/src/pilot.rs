@@ -34,6 +34,8 @@ impl Pilot {
     /// Switched on at this focus position, which may be out of focus.
     pub fn switched_on(&mut self, focus: f64) {
         self.anchor = focus;
+        // The zoom may have moved while it was off, and nobody knows from where.
+        self.guide.forget_zoom();
         self.take_over(focus);
     }
 
@@ -73,15 +75,20 @@ impl Pilot {
         self.controller.set_anchor(self.anchor);
     }
 
+    /// Take a reading of the zoom, whoever steers.
+    pub fn read_zoom(&mut self, focal_length: f64) {
+        self.guide.read_zoom(focal_length);
+    }
+
     pub fn disable(&mut self) {
         self.guide.disable();
         self.controller.disable();
     }
 
     /// There is nothing to measure. Returns where the lens should go, if anywhere.
-    pub fn pause(&mut self, now: u64) -> Option<f64> {
+    pub fn pause(&mut self, now: u64, zooming: bool) -> Option<f64> {
         if self.guided {
-            self.guide.pause(now)
+            self.guide.pause(now, zooming)
         } else {
             self.controller.pause()
         }
@@ -89,9 +96,9 @@ impl Pilot {
 
     /// There is still nothing to measure. `detail` is the sharpness of the place where the person
     /// was. Returns where the lens should look.
-    pub fn look_around(&mut self, now: u64, detail: Option<f64>) -> Option<f64> {
+    pub fn look_around(&mut self, now: u64, detail: Option<f64>, zooming: bool) -> Option<f64> {
         if self.guided {
-            self.guide.look_around(now, detail)
+            self.guide.look_around(now, detail, zooming)
         } else {
             None
         }

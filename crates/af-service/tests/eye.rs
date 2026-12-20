@@ -81,7 +81,7 @@ fn without_a_face_it_measures_nothing() {
     photo.black = true;
     measured(eye.look(300, &mut photo, &config).unwrap());
     // The place where the face was is still measured: there is nothing sharp.
-    let nobody = Sight::NoFace { detail: Some(0.0) };
+    let nobody = Sight::no_face(Some(0.0));
     assert_eq!(eye.look(900, &mut photo, &config).unwrap(), nobody);
 }
 

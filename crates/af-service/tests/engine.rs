@@ -111,6 +111,7 @@ impl Rig {
                 brightness: 60.0,
                 // As seen on cam5: 0.095 nearer focus for a face twice as big.
                 size: self.sizes.then_some(bigger * self.zoom),
+                zoom: None,
                 zooming: self.zooming,
             };
             // A face that is too blurred is not found.
@@ -118,9 +119,7 @@ impl Rig {
             let sight = if found {
                 Sight::Measured(frame)
             } else {
-                Sight::NoFace {
-                    detail: Some(frame.sharpness),
-                }
+                Sight::no_face(Some(frame.sharpness))
             };
             self.engine.on_frame(self.now, sight);
         }
