@@ -40,6 +40,9 @@ const DRIFT: f64 = 0.002;
 const DRIFT_PER_MM: f64 = 0.001;
 /// A smaller change of the focal length is no zooming.
 const ZOOMED_MM: f64 = 2.0;
+/// Zoomed farther than this right after the operator's hand, the lens has drifted away from the
+/// focus they chose.
+const FAR_MM: f64 = 12.0;
 /// The lens settles within 0.0001 of a command and its smallest step is 0.0006. A bigger
 /// difference means that somebody else moved it.
 const MOVED: f64 = 0.0015;
@@ -185,8 +188,17 @@ impl<L: Lens> Engine<L> {
             && !self.settled
             && let Some(focus) = self.focus
         {
-            tracing::info!(focus, "the operator chose this focus");
-            self.pilot.operator(focus);
+            let zoomed = self.zoom.zip(self.moved_from.1);
+            if zoomed.is_some_and(|(to, from)| (to - from).abs() > FAR_MM) {
+                tracing::info!(
+                    focus,
+                    "the lens was turned and zoomed, nobody chose this focus"
+                );
+                self.pilot.again(focus);
+            } else {
+                tracing::info!(focus, "the operator chose this focus");
+                self.pilot.operator(focus);
+            }
         }
         if let Some(target) = self.waiting
             && now >= self.last_move + COMMAND_GAP_MS
