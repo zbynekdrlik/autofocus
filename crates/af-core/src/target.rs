@@ -33,6 +33,9 @@ const NEAR: f64 = 1.5;
 /// and shrinks would change the measured sharpness.
 const SIZE_WEIGHT: f64 = 0.2;
 
+/// The measured middle part of a face. Its outline would bring in the background.
+const INNER: f64 = 0.7;
+
 /// Follows one face from detection to detection.
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -89,8 +92,8 @@ impl Target {
             let end = (middle + size / 2.0).clamp(0.0, limit as f64) as usize;
             (start, end - start)
         };
-        let (x, width) = side(face.x, face.width, self.width);
-        let (y, height) = side(face.y, face.height, self.height);
+        let (x, width) = side(face.x, face.width * INNER, self.width);
+        let (y, height) = side(face.y, face.height * INNER, self.height);
         Some(Region {
             x,
             y,
@@ -175,7 +178,7 @@ mod tests {
             ..face(1000.0, 300.0)
         };
         t.found(200, &[big], 960.0, 540.0);
-        assert_eq!(t.region(200).unwrap().width, 220);
+        assert_eq!(t.region(200).unwrap().width, 154);
     }
 
     #[test]
@@ -183,8 +186,8 @@ mod tests {
         let mut t = target();
         t.found(0, &[face(20.0, 1060.0)], 0.0, 0.0);
         let r = t.region(0).unwrap();
-        assert_eq!((r.x, r.x + r.width), (0, 120));
-        assert_eq!((r.y, r.y + r.height), (930, 1080));
+        assert_eq!((r.x, r.x + r.width), (0, 90));
+        assert_eq!((r.y, r.y + r.height), (969, 1080));
     }
 
     #[test]

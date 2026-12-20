@@ -230,23 +230,22 @@ fn a_slow_fade_ends_in_focus() {
 
 #[test]
 fn a_face_that_talks_and_turns_does_not_lose_the_focus() {
-    // Detail wanders by a third, several times a second, while the subject stands still. The
-    // amount of detail is a poor measure for that: the bounds say what it can do, not what is
-    // wanted.
+    // What the ratio of fine to coarse detail leaves of it: about half as much as the detail
+    // itself (recording of a person, 20.12.2026).
     let (mut frames, mut moves) = (Vec::new(), 0);
     for start in 0..20 {
         let mut rig = Rig::with_noise(start + 1);
         for i in 0..30 * 60 {
             let t = f64::from(i) / 30.0 + start as f64;
-            let detail = 1.0 + 0.2 * (t * 5.1).sin() + 0.13 * (t * 11.7).sin();
+            let detail = 1.0 + 0.1 * (t * 5.1).sin() + 0.065 * (t * 11.7).sin();
             frames.push(rig.frame(START, detail));
         }
         moves += rig.commands.len();
     }
     let (sharp, per_minute) = (share_sharp(&frames), moves / 20);
     println!("talking: sharp {sharp:.3}, {per_minute} moves a minute");
-    assert!(sharp > 0.8, "{sharp}");
-    assert!(per_minute < 280, "{per_minute} moves a minute");
+    assert!(sharp > 0.9, "{sharp}");
+    assert!(per_minute < 230, "{per_minute} moves a minute");
 }
 
 #[test]
@@ -259,4 +258,21 @@ fn a_paused_search_brings_the_lens_back() {
     assert_eq!(rig.controller.pause(), Some(START));
     assert_eq!(rig.controller.activity(), Activity::Off);
     assert_eq!(rig.controller.pause(), None);
+}
+
+#[test]
+fn it_does_not_rest_on_a_blurred_face() {
+    // The subject jumps while the picture is unusable, so every search starts far out of focus.
+    for jump in [-0.035, -0.02, 0.02, 0.035] {
+        for noise in 1..=10 {
+            let mut rig = Rig::with_noise(noise);
+            rig.run(3, |_| START, 1.0);
+            rig.run(12, |_| START + jump, 1.0);
+            assert!(
+                (rig.focus - START - jump).abs() < 0.005,
+                "jump {jump}, noise {noise}: {}",
+                rig.focus - START
+            );
+        }
+    }
 }

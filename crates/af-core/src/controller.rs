@@ -141,6 +141,13 @@ const FIRST_STEP: f64 = 0.5;
 /// The rest after the first search in vain. It doubles with each further one.
 const PATIENCE_MS: u64 = 500;
 
+/// Below this part of the best sharpness the picture is out of focus.
+const BLURRED: f64 = 0.6;
+/// How much farther a search looks after one that ended out of focus.
+const WIDE: f64 = 2.5;
+/// The best sharpness is forgotten in this time.
+const FORGET_MS: f64 = 60_000.0;
+
 /// Weight of the newest frame in the watched sharpness.
 const SMOOTHING: f64 = 0.2;
 
@@ -160,6 +167,12 @@ pub struct Controller {
     /// face that turns or talks changes its sharpness all the time without losing focus.
     in_vain: u32,
     not_before: u64,
+    /// The best sharpness of the last time, slowly forgotten. Sharpness is a ratio that is about
+    /// the same for every face, so far below it the picture is out of focus.
+    best: f64,
+    seen: u64,
+    /// The search looks farther, because the one before ended out of focus.
+    wide: bool,
     /// Where the running search began.
     began: f64,
     /// Search as soon as the picture is steady: after a take-over, or because the subject may have
@@ -178,6 +191,9 @@ impl Controller {
             light: None,
             in_vain: 0,
             not_before: 0,
+            best: 0.0,
+            seen: 0,
+            wide: false,
             began: 0.0,
             check: false,
         }
@@ -197,6 +213,8 @@ impl Controller {
         self.light = None;
         self.in_vain = 0;
         self.not_before = 0;
+        self.best = 0.0;
+        self.wide = false;
         self.check = false;
         self.state = State::Settle(Measurement::default());
     }
@@ -262,7 +280,11 @@ impl Controller {
             } => {
                 *smooth += SMOOTHING * (sharpness - *smooth);
                 *reference = reference.max(*smooth);
-                if *smooth >= *reference * (1.0 - cfg.drop) {
+                let forgotten = now.saturating_sub(self.seen) as f64 / FORGET_MS;
+                self.seen = now;
+                self.best = (self.best * (1.0 - forgotten.min(1.0))).max(*smooth);
+                let blurred = *smooth < self.best * BLURRED;
+                if !blurred && *smooth >= *reference * (1.0 - cfg.drop) {
                     *low_since = None;
                     return None;
                 }
@@ -284,7 +306,7 @@ impl Controller {
                 *index += 1;
                 *current = Measurement::commanded(now);
                 if *index < done.len() {
-                    let offset = (*index as f64 - 1.0) * cfg.probe * self.direction;
+                    let offset = (*index as f64 - 1.0) * self.probe() * self.direction;
                     return Some(self.limit(self.centre + offset));
                 }
                 let (done, lost, track) = (*done, *lost, *track);
@@ -296,7 +318,7 @@ impl Controller {
     /// Start measuring around the current centre. Returns the first position.
     fn search(&mut self, now: u64, lost: u32, track: Track) -> f64 {
         // The outer positions must stay inside the travel, or the three are not evenly spaced.
-        let room = self.cfg.max_travel - self.cfg.probe;
+        let room = self.cfg.max_travel - self.probe();
         let (low, high) = self.travel(room);
         self.centre = self.centre.clamp(low, high);
         self.state = State::Search {
@@ -306,18 +328,19 @@ impl Controller {
             lost,
             track,
         };
-        self.limit(self.centre - self.cfg.probe * self.direction)
+        self.limit(self.centre - self.probe() * self.direction)
     }
 
     /// All three positions are measured: search on or stop. Returns the next position.
     fn conclude(&mut self, now: u64, mut done: [f64; 3], lost: u32, track: Track) -> f64 {
+        let probe = self.probe();
         let Config {
-            probe,
             max_step,
             noise,
             max_lost,
             ..
         } = self.cfg;
+        let high = done.into_iter().fold(0.0, f64::max);
         if self.direction < 0.0 {
             done.reverse();
         }
@@ -344,7 +367,7 @@ impl Controller {
             }
             Peak::At(peak) => {
                 self.shift(peak - self.centre, max_step);
-                self.finish(now)
+                self.finish(now, high)
             }
             Peak::Towards(direction) if lost + 1 < max_lost => {
                 self.direction = direction;
@@ -353,13 +376,25 @@ impl Controller {
                 self.shift(direction * max_step * reach, max_step);
                 self.search(now, lost + 1, Track::default())
             }
-            Peak::Towards(_) | Peak::Flat => self.finish(now),
+            Peak::Towards(_) | Peak::Flat => self.finish(now, high),
         }
     }
 
-    /// End a search. One that stayed where it began was in vain, and the next one waits longer.
-    fn finish(&mut self, now: u64) -> f64 {
-        if (self.centre - self.began).abs() > self.cfg.probe / 2.0 {
+    /// The distance of the outer measurements in this search.
+    fn probe(&self) -> f64 {
+        self.cfg.probe * if self.wide { WIDE } else { 1.0 }
+    }
+
+    /// End a search that measured `best_here` at most. One that stayed where it began was in vain,
+    /// and the next one waits longer. Out of focus the next one looks farther instead.
+    fn finish(&mut self, now: u64, best_here: f64) -> f64 {
+        let moved = (self.centre - self.began).abs() > self.cfg.probe / 2.0;
+        if self.wide && !moved {
+            // Looked far and found nothing: the face is turned or covered, not out of focus.
+            self.best = best_here;
+        }
+        self.wide = best_here < self.best * BLURRED;
+        if self.wide || moved {
             self.in_vain = 0;
         } else {
             let wait = PATIENCE_MS << self.in_vain.min(10);
