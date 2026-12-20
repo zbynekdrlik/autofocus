@@ -22,6 +22,8 @@ struct Focus {
     deaf: Cell<u64>,
     /// Its own focus movement for each millimetre of zooming.
     drift: Cell<f64>,
+    /// The next reading of the position fails.
+    lost: Cell<bool>,
     /// Afterwards it carries out only every other command for this long.
     moody: Cell<u64>,
     asked: Cell<u32>,
@@ -43,6 +45,9 @@ struct Handle(Rc<Focus>);
 
 impl Lens for Handle {
     fn position(&self) -> Result<f64, String> {
+        if self.0.lost.take() {
+            return Err("no answer".to_owned());
+        }
         Ok(self.0.get())
     }
 
@@ -313,19 +318,28 @@ fn zoomed_while_off_it_starts_from_the_lens() {
 fn a_focus_chosen_just_before_a_zoom_is_kept() {
     for gap in [300, 500, 700, 1000, 1300, 1600, 2500] {
         for phase in 0..5 {
-            let mut rig = Rig::new(150.0, 0.0);
-            rig.run(phase * 100);
-            for i in 1..=10 {
-                rig.lens.set(rig.best() - 0.003 * f64::from(i));
-                rig.run(100);
-            }
-            rig.run(gap);
-            let chosen = rig.lens.get() - rig.real.focus();
-            rig.zoom_to(160.0, 600);
-            for ms in [1500, 5000] {
-                rig.run(ms);
-                let off = rig.lens.get() - rig.real.focus() - chosen;
-                assert!(off.abs() < 0.004, "gap {gap}, phase {phase}: {off:.4}");
+            for mm in [160.0, 231.0] {
+                let mut rig = Rig::new(150.0, 0.0);
+                rig.run(phase * 100);
+                for i in 1..=10 {
+                    rig.lens.set(rig.best() - 0.003 * f64::from(i));
+                    rig.run(100);
+                }
+                rig.run(gap);
+                let chosen = rig.lens.get() - rig.real.focus();
+                if mm > 200.0 && gap < 700 {
+                    // The zoom is read too late to tell which of the two moved the lens.
+                    continue;
+                }
+                rig.zoom_to(mm, 600);
+                for ms in [1500, 5000] {
+                    rig.run(ms);
+                    let off = rig.lens.get() - rig.real.focus() - chosen;
+                    assert!(
+                        off.abs() < 0.004,
+                        "{mm} mm, gap {gap}, phase {phase}: {off:.4}"
+                    );
+                }
             }
         }
     }
@@ -419,6 +433,95 @@ fn a_zoom_while_it_was_off_does_not_hide_the_hand() {
             rig.run(100);
             let pulled = rig.lens.taken.get() != before;
             assert!(i < 5 || !pulled, "after {after} ms: pulled at step {i}");
+        }
+    }
+}
+
+const ZOOMS: [(f64, f64); 4] = [
+    (110.0, 200.0),
+    (200.0, 110.0),
+    (150.0, 280.0),
+    (280.0, 150.0),
+];
+
+#[test]
+fn one_lost_reading_after_a_zoom_does_not_leave_it_blurred() {
+    for deaf in [600, 1500, 2000] {
+        for (from, to) in ZOOMS {
+            for phase in 0..8 {
+                let mut rig = Rig::new(from, 0.0);
+                rig.lens.deaf.set(deaf);
+                rig.run(phase * 66);
+                rig.zoom_to(to, 1500);
+                rig.run(300);
+                rig.lens.lost.set(true);
+                rig.run(8000);
+                let case = format!("deaf {deaf}, {from} to {to}, phase {phase}");
+                assert!(rig.away() < 0.8, "{case}: {:.2}", rig.away());
+            }
+        }
+    }
+}
+
+#[test]
+fn switched_on_right_after_a_zoom_it_gets_sharp() {
+    for deaf in [600, 1500, 2000] {
+        for (from, to) in ZOOMS {
+            for phase in 0..8 {
+                let mut rig = Rig::new(from, 0.0);
+                rig.lens.deaf.set(deaf);
+                rig.engine.set_on(false);
+                rig.run(phase * 66);
+                rig.zoom_to(to, 1500);
+                rig.run(600);
+                rig.engine.set_on(true);
+                rig.run(8000);
+                let case = format!("deaf {deaf}, {from} to {to}, phase {phase}");
+                assert!(rig.away() < 0.8, "{case}: {:.2}", rig.away());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_second_zoom_after_a_walk_is_not_taken_for_a_hand() {
+    for to in [210.0, 220.0, 235.0] {
+        for phase in 0..16 {
+            let mut rig = Rig::new(150.0, 0.0);
+            rig.lens.drift.set(0.0006);
+            rig.zoom_to(200.0, 1500);
+            rig.run(3000);
+            for i in 1..=20 {
+                rig.nearer = 0.01 * f64::from(i);
+                rig.run(100);
+            }
+            rig.run(1000 + phase * 66);
+            rig.zoom_to(to, 1500);
+            rig.run(8000);
+            assert!(
+                rig.away() < 0.8,
+                "{to} mm, phase {phase}: {:.2}",
+                rig.away()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_second_turn_just_before_a_zoom_is_not_undone() {
+    for gap in [100, 200, 400] {
+        for phase in 0..8 {
+            let mut rig = Rig::new(150.0, 0.0);
+            rig.run(phase * 66);
+            rig.lens.set(START - 0.03);
+            rig.run(1400);
+            rig.lens.set(START - 0.045);
+            rig.run(gap);
+            let chosen = rig.lens.get() - rig.real.focus();
+            rig.zoom_to(155.0, 300);
+            rig.run(5000);
+            let off = rig.lens.get() - rig.real.focus() - chosen;
+            assert!(off.abs() < 0.005, "gap {gap}, phase {phase}: {off:.4}");
         }
     }
 }
