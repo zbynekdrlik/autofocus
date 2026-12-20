@@ -11,7 +11,26 @@ use std::rc::Rc;
 /// The sharp position at the start, as on cam5.
 const START: f64 = 0.89;
 
-struct Handle(Rc<Cell<f64>>);
+/// The real lens (LUMIX 100-300 II, measured on 20.12.2026): while the zoom moves and for a
+/// moment after, it ignores commands without an error and moves the focus by itself.
+#[derive(Default)]
+struct Focus {
+    position: Cell<f64>,
+    now: Cell<u64>,
+    deaf_until: Cell<u64>,
+}
+
+impl Focus {
+    fn get(&self) -> f64 {
+        self.position.get()
+    }
+
+    fn set(&self, focus: f64) {
+        self.position.set(focus);
+    }
+}
+
+struct Handle(Rc<Focus>);
 
 impl Lens for Handle {
     fn position(&self) -> Result<f64, String> {
@@ -19,14 +38,21 @@ impl Lens for Handle {
     }
 
     fn move_to(&self, focus: f64) -> Result<(), String> {
-        self.0.set(focus);
+        if self.0.now.get() >= self.0.deaf_until.get() {
+            self.0.set(focus);
+        }
         Ok(())
     }
 }
 
+/// How long the lens stays deaf after the last movement of the zoom.
+const DEAF_MS: u64 = 600;
+/// Its own focus movement for each millimetre of zooming.
+const DRIFT: f64 = 0.00024;
+
 struct Rig {
     engine: Engine<Handle>,
-    lens: Rc<Cell<f64>>,
+    lens: Rc<Focus>,
     now: u64,
     mm: f64,
     /// The real lens: the measured curves and an error on top.
@@ -43,7 +69,8 @@ impl Rig {
     fn new(mm: f64, error: f64) -> Self {
         let mut real = Zoom::default();
         real.read(mm);
-        let lens = Rc::new(Cell::new(START));
+        let lens = Rc::new(Focus::default());
+        lens.set(START);
         let mut engine = Engine::new(Handle(lens.clone()), Config::default());
         engine.set_on(true);
         let mut rig = Self {
@@ -78,6 +105,7 @@ impl Rig {
 
     fn frame(&mut self) {
         self.now += 33;
+        self.lens.now.set(self.now);
         self.real.read(self.mm.round());
         if self.now >= self.read.1 + 500 {
             let mm = self.mm.round();
@@ -117,7 +145,10 @@ impl Rig {
     fn zoom_to(&mut self, mm: f64, ms: u64) {
         let (from, frames) = (self.mm, ms / 33);
         for i in 1..=frames {
+            let before = self.mm;
             self.mm = from + (mm - from) * i as f64 / frames as f64;
+            self.lens.set(self.lens.get() + DRIFT * (self.mm - before));
+            self.lens.deaf_until.set(self.now + DEAF_MS);
             self.frame();
         }
     }
@@ -146,14 +177,36 @@ fn after_a_zoom_the_person_is_sharp_again() {
 }
 
 #[test]
-fn the_focus_goes_along_while_the_zoom_moves() {
-    let mut rig = Rig::new(150.0, 0.0);
-    // Zooming in from 150 to 230 moves the sharp position by 0.007, two ranges at the end.
-    for _ in 0..4 {
-        rig.zoom_to(rig.mm + 20.0, 1000);
+fn soon_after_the_zoom_rests_the_picture_is_sharp() {
+    for (from, to) in [
+        (110.0, 200.0),
+        (200.0, 110.0),
+        (150.0, 280.0),
+        (280.0, 150.0),
+    ] {
+        for ms in [600, 1500, 5000] {
+            let mut rig = Rig::new(from, 0.0);
+            rig.zoom_to(to, ms);
+            // Deaf for 0.6 s, and the last zoom reading is up to 0.5 s old.
+            rig.run(1500);
+            assert!(
+                rig.away() < 0.6,
+                "{from} to {to} in {ms} ms: {:.2}",
+                rig.away()
+            );
+        }
     }
-    rig.run(600);
-    assert!(rig.away() < 0.8, "{:.2}", rig.away());
+}
+
+#[test]
+fn many_short_zooms_do_not_make_it_give_up() {
+    let mut rig = Rig::new(150.0, 0.0);
+    for mm in [170.0, 160.0, 190.0, 175.0, 210.0, 180.0] {
+        rig.zoom_to(mm, 400);
+        rig.run(500);
+    }
+    rig.run(3000);
+    assert!(rig.away() < 0.7, "{:.2}", rig.away());
 }
 
 #[test]
