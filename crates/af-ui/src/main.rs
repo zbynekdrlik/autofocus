@@ -130,7 +130,13 @@ fn App() -> impl IntoView {
     spawn_local(follow(status));
 
     let on = move || status.with(|s| s.as_ref().is_some_and(|s| s.state == "on"));
-    let problem = move || status.with(|s| s.as_ref().map(|s| s.problems.join(". ")).filter(|p| !p.is_empty()));
+    let problem = move || {
+        status.with(|s| {
+            s.as_ref()
+                .map(|s| s.problems.join(". "))
+                .filter(|p| !p.is_empty())
+        })
+    };
     let toggle = move |_| {
         let want = !on();
         switching.set(true);
