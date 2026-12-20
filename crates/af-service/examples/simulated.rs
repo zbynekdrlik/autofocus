@@ -42,6 +42,7 @@ impl Frames for Stage {
         let frame = Frame {
             sharpness: 780.0 / (1.0 + away * away),
             brightness: 60.0,
+            size: None,
         };
         Ok((t.as_millis() as u64, Some(frame)))
     }

@@ -15,6 +15,9 @@ pub struct Config {
     pub max_step: f64,
     /// Focus never leaves this distance from where autofocus was switched on.
     pub max_travel: f64,
+    /// Change of the sharp focus position when the face gets twice as big. A start value, the
+    /// controller learns from the sharp pictures it sees.
+    pub size_gain: f64,
     /// Frames captured this soon after a command may not show it yet.
     pub settle_ms: u64,
     /// How long one position is measured.
@@ -40,7 +43,8 @@ impl Default for Config {
         Self {
             probe: 0.004,
             max_step: 0.012,
-            max_travel: 0.05,
+            max_travel: 0.12,
+            size_gain: -0.109,
             settle_ms: 120,
             measure_ms: 50,
             drop: 0.12,
@@ -59,6 +63,9 @@ pub struct Frame {
     pub sharpness: f64,
     /// Mean luma.
     pub brightness: f64,
+    /// How big the face looks, in any unit that does not change with the zoom. It tells at once
+    /// whether the person came nearer.
+    pub size: Option<f64>,
 }
 
 /// Mean sharpness at one focus position, without the frames that may not show it yet.
@@ -135,6 +142,14 @@ pub enum Activity {
 /// away the subject is probably still moving, so the search goes on.
 const RESTING: f64 = 0.2;
 
+/// A picture at least this good, against the best one, is sharp.
+const SHARP: f64 = 0.75;
+/// The face size moves the focus when it says that it is this many probes away.
+const ELSEWHERE: f64 = 2.0;
+/// Change of the face size from which the controller learns, and how much.
+const LEARN_FROM: f64 = 0.08;
+const LEARN_WEIGHT: f64 = 0.3;
+
 /// Part of the largest step taken when the peak is first found to be farther away.
 const FIRST_STEP: f64 = 0.5;
 
@@ -173,6 +188,10 @@ pub struct Controller {
     seen: u64,
     /// The search looks farther, because the one before ended out of focus.
     wide: bool,
+    size: Option<f64>,
+    /// Focus position and face size of the last sharp picture.
+    sharp: Option<(f64, f64)>,
+    size_gain: f64,
     /// Where the running search began.
     began: f64,
     /// Search as soon as the picture is steady: after a take-over, or because the subject may have
@@ -194,6 +213,9 @@ impl Controller {
             best: 0.0,
             seen: 0,
             wide: false,
+            size: None,
+            sharp: None,
+            size_gain: cfg.size_gain,
             began: 0.0,
             check: false,
         }
@@ -215,6 +237,7 @@ impl Controller {
         self.not_before = 0;
         self.best = 0.0;
         self.wide = false;
+        self.sharp = None;
         self.check = false;
         self.state = State::Settle(Measurement::default());
     }
@@ -245,11 +268,14 @@ impl Controller {
         let Frame {
             sharpness,
             brightness,
+            size,
         } = frame;
         if self.state == State::Off || !sharpness.is_finite() || !brightness.is_finite() {
             return None;
         }
+        self.size = size.filter(|s| s.is_finite() && *s > 0.0);
         let cfg = self.cfg;
+        let expected = self.expected();
         let light = *self.light.get_or_insert(brightness);
         if (brightness - light).abs() > cfg.light_change * light {
             self.light = Some(brightness);
@@ -262,6 +288,7 @@ impl Controller {
             State::Off => None,
             State::Settle(m) => {
                 let mean = m.add(now, sharpness, &cfg)?;
+                self.learn(mean);
                 if std::mem::take(&mut self.check) {
                     self.began = self.centre;
                     return Some(self.search(now, 0, Track::default()));
@@ -284,7 +311,9 @@ impl Controller {
                 self.seen = now;
                 self.best = (self.best * (1.0 - forgotten.min(1.0))).max(*smooth);
                 let blurred = *smooth < self.best * BLURRED;
-                if !blurred && *smooth >= *reference * (1.0 - cfg.drop) {
+                let elsewhere =
+                    expected.is_some_and(|e| (e - self.centre).abs() > cfg.probe * ELSEWHERE);
+                if !blurred && !elsewhere && *smooth >= *reference * (1.0 - cfg.drop) {
                     *low_since = None;
                     return None;
                 }
@@ -292,8 +321,7 @@ impl Controller {
                 if now.saturating_sub(since) < cfg.drop_ms || now < self.not_before {
                     return None;
                 }
-                self.began = self.centre;
-                Some(self.search(now, 0, Track::default()))
+                Some(self.begin(now))
             }
             State::Search {
                 done,
@@ -313,6 +341,47 @@ impl Controller {
                 Some(self.conclude(now, done, lost, track))
             }
         }
+    }
+
+    /// Where the focus should be, judged by how the face size changed since it was sharp.
+    fn expected(&self) -> Option<f64> {
+        let ((focus, then), now) = (self.sharp?, self.size?);
+        Some(self.limit(focus + self.size_gain * (now / then - 1.0)))
+    }
+
+    /// The picture was measured at the centre: if it is sharp, remember the face size that goes
+    /// with it, and learn from two such pictures.
+    fn learn(&mut self, sharpness: f64) {
+        self.best = self.best.max(sharpness);
+        let Some(size) = self.size else {
+            return;
+        };
+        if sharpness < self.best * SHARP {
+            return;
+        }
+        if let Some((focus, then)) = self.sharp {
+            let grown = size / then - 1.0;
+            if grown.abs() > LEARN_FROM {
+                let gain = (self.centre - focus) / grown;
+                let own = self.cfg.size_gain;
+                let gain = gain.clamp((3.0 * own).min(own / 3.0), (3.0 * own).max(own / 3.0));
+                self.size_gain += LEARN_WEIGHT * (gain - self.size_gain);
+            }
+        }
+        self.sharp = Some((self.centre, size));
+    }
+
+    /// Start a search for a lost focus, where the face size says it is. Returns the first position.
+    fn begin(&mut self, now: u64) -> f64 {
+        self.began = self.centre;
+        if let Some(expected) = self.expected()
+            && (expected - self.centre).abs() > self.cfg.probe
+        {
+            self.direction = (expected - self.centre).signum();
+            self.centre = expected;
+            self.wide = false;
+        }
+        self.search(now, 0, Track::default())
     }
 
     /// Start measuring around the current centre. Returns the first position.
@@ -389,12 +458,14 @@ impl Controller {
     /// and the next one waits longer. Out of focus the next one looks farther instead.
     fn finish(&mut self, now: u64, best_here: f64) -> f64 {
         let moved = (self.centre - self.began).abs() > self.cfg.probe / 2.0;
-        if self.wide && !moved {
-            // Looked far and found nothing: the face is turned or covered, not out of focus.
-            self.best = best_here;
-        }
+        let looked_far = std::mem::take(&mut self.wide);
         self.wide = best_here < self.best * BLURRED;
-        if self.wide || moved {
+        if self.wide && looked_far && !moved {
+            // Nothing here, so look on the other side next time, but not all the time: the face
+            // may be turned away.
+            self.direction = -self.direction;
+            self.not_before = now + self.cfg.max_patience_ms / 2;
+        } else if self.wide || moved {
             self.in_vain = 0;
         } else {
             let wait = PATIENCE_MS << self.in_vain.min(10);

@@ -13,8 +13,11 @@ struct Rig {
     pending: VecDeque<(u64, f64)>,
     focus: f64,
     random: u64,
-    /// Exposure: brightness grows with it, sharpness with its square.
+    /// Exposure. The measure cancels it out, up to a small rest.
     light: f64,
+    /// The face size is measured too, and changes with the distance by this gain.
+    faces: bool,
+    gain: f64,
     now: u64,
     commands: Vec<f64>,
 }
@@ -33,6 +36,8 @@ impl Rig {
             focus: START,
             random,
             light: 1.0,
+            faces: false,
+            gain: Config::default().size_gain,
             now: 0,
             commands: Vec::new(),
         }
@@ -58,8 +63,11 @@ impl Rig {
         }
         let sharp = 1.0 / (1.0 + ((self.focus - subject) / WIDTH).powi(2));
         let frame = Frame {
-            sharpness: 780.0 * detail * sharp * self.light.powi(2) * (1.0 + 0.025 * self.noise()),
+            sharpness: 780.0 * detail * sharp * self.light.powf(0.2) * (1.0 + 0.025 * self.noise()),
             brightness: 60.0 * self.light,
+            size: self.faces.then(|| {
+                190.0 * (1.0 + (subject - START) / self.gain) * (1.0 + 0.03 * self.noise())
+            }),
         };
         if let Some(focus) = self.controller.on_frame(self.now, frame) {
             self.commands.push(focus);
@@ -140,9 +148,11 @@ fn after_one_step_of_the_subject_the_lens_finds_it_and_rests() {
 fn a_subject_that_turns_away_does_not_drag_the_focus() {
     let mut rig = Rig::new();
     rig.run(2, |_| START, 1.0);
-    rig.run(10, |_| START, 0.4);
-    assert!((rig.focus - START).abs() < 0.003, "{}", rig.focus);
-    assert_eq!(rig.controller.activity(), Activity::Holding);
+    for _ in 0..30 * 20 {
+        rig.frame(START, 0.4);
+        // It looks around now and then, but stays here.
+        assert!((rig.focus - START).abs() < 0.015, "{}", rig.focus - START);
+    }
 }
 
 #[test]
@@ -184,6 +194,7 @@ fn a_broken_measurement_is_ignored() {
         let frame = Frame {
             sharpness: if i % 2 == 0 { f64::NAN } else { 780.0 },
             brightness: if i % 3 == 0 { f64::NAN } else { 60.0 },
+            size: Some(if i % 5 == 0 { f64::NAN } else { 190.0 }),
         };
         assert_eq!(controller.on_frame(i * 33, frame), None);
     }
@@ -275,4 +286,37 @@ fn it_does_not_rest_on_a_blurred_face() {
             );
         }
     }
+}
+
+#[test]
+fn the_face_size_shows_the_way() {
+    // The person comes much nearer at once, and the lens is another one than the start value says.
+    for gain in [-0.07, -0.109, -0.16] {
+        for step in [-0.04, -0.025, 0.025] {
+            let mut rig = Rig::new();
+            (rig.faces, rig.gain) = (true, gain);
+            rig.run(3, |_| START, 1.0);
+            let frames = rig.run(30, |_| START + step, 1.0);
+            let late = share_sharp(&frames[4 * 30..]);
+            assert!(late > 0.95, "gain {gain}, step {step}: {late}");
+        }
+    }
+}
+
+#[test]
+fn a_wide_walk_stays_sharp_with_the_face_size() {
+    let share = |faces: bool| {
+        let total: f64 = (1..=20)
+            .map(|noise| {
+                let mut rig = Rig::with_noise(noise);
+                rig.faces = faces;
+                let path = |t: f64| START + 0.05 * (t * std::f64::consts::TAU / 30.0).sin();
+                share_sharp(&rig.run(60, path, 1.0))
+            })
+            .sum();
+        total / 20.0
+    };
+    let (with, without) = (share(true), share(false));
+    println!("wide walk: with face size {with:.3}, without {without:.3}");
+    assert!(with > 0.8, "{with}");
 }

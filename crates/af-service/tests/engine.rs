@@ -85,6 +85,7 @@ impl Rig {
                 self.face.then_some(Frame {
                     sharpness: 780.0 / (1.0 + away * away),
                     brightness: 60.0,
+                    size: None,
                 }),
             );
         }

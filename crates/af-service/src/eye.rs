@@ -13,7 +13,7 @@ pub trait Picture {
 }
 
 /// Faces are looked for this often.
-const FIND_EVERY_MS: u64 = 200;
+const FIND_EVERY_MS: u64 = 130;
 /// A face that is not found again is kept this long.
 const KEEP_MS: u64 = 600;
 
@@ -55,6 +55,11 @@ impl Eye {
         } else {
             config.area.into()
         };
+        let size = config
+            .follow_face
+            .then(|| self.target.face(now))
+            .flatten()
+            .map(|f| (f.width * f.height).sqrt());
         picture.copy(region, &mut self.luma)?;
         let whole = Region {
             x: 0,
@@ -66,6 +71,7 @@ impl Eye {
             sharpness(&self.luma, region.width, whole).map(|sharpness| Frame {
                 sharpness,
                 brightness: total as f64 / self.luma.len() as f64,
+                size,
             }),
         )
     }

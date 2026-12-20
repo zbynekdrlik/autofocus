@@ -45,6 +45,7 @@ impl Frames for Source {
         let frame = Frame {
             sharpness: 780.0,
             brightness: 60.0,
+            size: None,
         };
         Ok((self.0.time.fetch_add(33, Ordering::SeqCst), Some(frame)))
     }

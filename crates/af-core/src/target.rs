@@ -29,6 +29,10 @@ impl Face {
 
 /// A face found this far away, in widths of the last one, is still the same person.
 const NEAR: f64 = 1.5;
+/// A face this many times bigger or smaller is another person, who walks past.
+const OTHER: f64 = 1.35;
+/// After the face was lost, another one is taken only after this time.
+const LOYAL_MS: u64 = 3000;
 /// Weight of a new face size. The position is taken at once, the size slowly: a box that grows
 /// and shrinks would change the measured sharpness.
 const SIZE_WEIGHT: f64 = 0.2;
@@ -45,6 +49,12 @@ pub struct Target {
     last: Option<(u64, Face)>,
 }
 
+/// The bigger size divided by the smaller one.
+fn size_ratio(a: &Face, b: &Face) -> f64 {
+    let ratio = (a.width * a.height / (b.width * b.height)).sqrt();
+    ratio.max(1.0 / ratio)
+}
+
 impl Target {
     /// For pictures of `width` x `height`. A face is kept for `keep_ms` after it was last seen.
     pub fn new(width: usize, height: usize, keep_ms: u64) -> Self {
@@ -59,11 +69,17 @@ impl Target {
     /// Take the faces found at `now`. Without a face to follow, the one nearest to `x`, `y` is
     /// chosen.
     pub fn found(&mut self, now: u64, faces: &[Face], x: f64, y: f64) {
-        self.expire(now);
+        if self
+            .last
+            .is_some_and(|(seen, _)| now.saturating_sub(seen) > LOYAL_MS)
+        {
+            self.last = None;
+        }
         let old = self.last.map(|(_, face)| face);
         let (x, y) = old.map_or((x, y), |f| (f.x, f.y));
         let nearest = faces
             .iter()
+            .filter(|f| old.is_none_or(|old| size_ratio(f, &old) < OTHER))
             .min_by(|a, b| a.distance(x, y).total_cmp(&b.distance(x, y)));
         let Some(&new) = nearest else {
             return;
@@ -84,9 +100,8 @@ impl Target {
     }
 
     /// The region to measure at `now`, while there is a face.
-    pub fn region(&mut self, now: u64) -> Option<Region> {
-        self.expire(now);
-        let (_, face) = self.last?;
+    pub fn region(&self, now: u64) -> Option<Region> {
+        let face = self.face(now)?;
         let side = |middle: f64, size: f64, limit: usize| {
             let start = (middle - size / 2.0).clamp(0.0, limit as f64) as usize;
             let end = (middle + size / 2.0).clamp(0.0, limit as f64) as usize;
@@ -102,12 +117,10 @@ impl Target {
         })
     }
 
-    fn expire(&mut self, now: u64) {
-        if let Some((seen, _)) = self.last
-            && now.saturating_sub(seen) > self.keep_ms
-        {
-            self.last = None;
-        }
+    /// The followed face, if it was seen lately.
+    pub fn face(&self, now: u64) -> Option<Face> {
+        let (seen, face) = self.last?;
+        (now.saturating_sub(seen) <= self.keep_ms).then_some(face)
     }
 }
 
@@ -128,7 +141,7 @@ mod tests {
         Target::new(1920, 1080, 500)
     }
 
-    fn middle(t: &mut Target, now: u64) -> Option<(usize, usize)> {
+    fn middle(t: &Target, now: u64) -> Option<(usize, usize)> {
         t.region(now)
             .map(|r| (r.x + r.width / 2, r.y + r.height / 2))
     }
@@ -137,7 +150,7 @@ mod tests {
     fn it_takes_the_face_nearest_to_the_wish_and_stays_with_it() {
         let mut t = target();
         t.found(0, &[face(400.0, 300.0), face(1000.0, 300.0)], 960.0, 540.0);
-        assert_eq!(middle(&mut t, 0), Some((1000, 300)));
+        assert_eq!(middle(&t, 0), Some((1000, 300)));
         // The person walks to the side, another one is nearer to the wish now.
         for (i, x) in [1100.0, 1200.0, 1300.0, 1400.0].into_iter().enumerate() {
             t.found(
@@ -147,7 +160,7 @@ mod tests {
                 540.0,
             );
         }
-        assert_eq!(middle(&mut t, 800), Some((1400, 300)));
+        assert_eq!(middle(&t, 800), Some((1400, 300)));
     }
 
     #[test]
@@ -160,13 +173,15 @@ mod tests {
     }
 
     #[test]
-    fn it_jumps_to_another_person_only_when_the_first_is_gone() {
+    fn it_takes_another_person_only_when_the_first_is_gone_for_long() {
         let mut t = target();
         t.found(0, &[face(400.0, 300.0)], 400.0, 300.0);
         t.found(200, &[face(1500.0, 300.0)], 400.0, 300.0);
-        assert_eq!(middle(&mut t, 200), Some((400, 300)));
+        assert_eq!(middle(&t, 200), Some((400, 300)));
         t.found(600, &[face(1500.0, 300.0)], 400.0, 300.0);
-        assert_eq!(middle(&mut t, 600), Some((1500, 300)));
+        assert_eq!(middle(&t, 600), None);
+        t.found(3001, &[face(1500.0, 300.0)], 400.0, 300.0);
+        assert_eq!(middle(&t, 3001), Some((1500, 300)));
     }
 
     #[test]
@@ -196,5 +211,25 @@ mod tests {
         assert!((a.shared(&a) - 1.0).abs() < 1e-12);
         assert_eq!(a.shared(&face(400.0, 100.0)), 0.0);
         assert!((a.shared(&face(200.0, 100.0)) - 1.0 / 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn somebody_who_walks_past_in_front_is_not_taken() {
+        let mut t = target();
+        t.found(0, &[face(1000.0, 300.0)], 960.0, 540.0);
+        let near = Face {
+            width: 420.0,
+            height: 560.0,
+            ..face(1050.0, 320.0)
+        };
+        // Beside the person, then in front of them, then gone.
+        t.found(200, &[near, face(1000.0, 300.0)], 960.0, 540.0);
+        assert_eq!(middle(&t, 200), Some((1000, 300)));
+        for now in (400..2600).step_by(200) {
+            t.found(now, &[near], 960.0, 540.0);
+        }
+        assert_eq!(middle(&t, 2400), None);
+        t.found(2600, &[face(1010.0, 300.0)], 960.0, 540.0);
+        assert_eq!(middle(&t, 2600), Some((1010, 300)));
     }
 }
