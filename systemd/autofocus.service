@@ -1,0 +1,36 @@
+# The autofocus service on a camera box. camera-box installs it.
+[Unit]
+Description=autofocus: keeps a person sharp on the camera of this box
+Documentation=https://github.com/zbynekdrlik/autofocus
+After=network.target vcapture.service bkshading-relay.service
+StartLimitIntervalSec=300
+StartLimitBurst=20
+
+[Service]
+ExecStart=/usr/local/bin/autofocus
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+# vcapture's frame tap belongs to this group.
+SupplementaryGroups=video
+# Settings and the on/off state: /var/lib/autofocus has to be writable.
+StateDirectory=autofocus
+
+# Capture always goes first (zbynekdrlik/vstack#114): never the cores of the grabber's USB (2) and
+# of the capture (3), and only time that nobody else wants.
+AllowedCPUs=0-1
+CPUWeight=idle
+CPUSchedulingPolicy=idle
+MemoryMax=200M
+TasksMax=64
+OOMScoreAdjust=1000
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -8,6 +8,7 @@ pub mod api;
 pub mod button;
 pub mod engine;
 pub mod eye;
+pub mod pilot;
 pub mod relay;
 pub mod runner;
 pub mod store;

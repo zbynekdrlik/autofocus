@@ -10,3 +10,6 @@ paths:
 - cam5 facts, 20.12.2026, 103 mm: command to picture 65-104 ms, smallest step about 0.0006, sharpness curve half width 0.013, noise of the measure about 1.5 %.
 - A picture test on the rig without the tap: receive the box's NDI on dev1, send the focus commands from the box, and compare with the NDI send stamp. Check the picture first: in dev rig mode the box shows a test console, not the camera.
 - Read the focus position before a test and set it back in a `finally`.
+- `tests/real_walks.rs` replays real faces. Tune there, over all worlds, never on one: a setting that wins as expected may get lost for a minute when the lens is another one.
+- The camera drops a command that comes less than about 45 ms after another one, and answers 204.
+- The peaking and frame guide buttons can be read (`monitoring/{display}/focusAssist`, `frameGuide`): button 2 is good for marking bad moments during a test.

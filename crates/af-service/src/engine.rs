@@ -1,7 +1,8 @@
 //! Joins the controller with the lens: follows the operator and survives a lost camera.
 
+use crate::pilot::Pilot;
 use af_api::{Activity, Report};
-use af_core::controller::{self, Controller, Frame};
+use af_core::controller::{self, Frame};
 
 /// Something that can tell and set the focus position, `0..1`.
 pub trait Lens {
@@ -26,7 +27,7 @@ const MOVED: f64 = 0.0015;
 
 pub struct Engine<L> {
     lens: L,
-    controller: Controller,
+    pilot: Pilot,
     on: bool,
     focus: Option<f64>,
     last_frame: Option<u64>,
@@ -47,7 +48,7 @@ impl<L: Lens> Engine<L> {
     pub fn new(lens: L, config: controller::Config) -> Self {
         Self {
             lens,
-            controller: Controller::new(config),
+            pilot: Pilot::new(config),
             on: false,
             focus: None,
             last_frame: None,
@@ -75,7 +76,7 @@ impl<L: Lens> Engine<L> {
 
     /// Take new settings. The region may have changed too, so autofocus starts over.
     pub fn set_config(&mut self, config: controller::Config) {
-        self.controller = Controller::new(config);
+        self.pilot = Pilot::new(config);
         self.start_over();
     }
 
@@ -114,16 +115,16 @@ impl<L: Lens> Engine<L> {
         };
         let Some(frame) = frame else {
             self.no_face = true;
-            if let Some(centre) = self.controller.pause() {
+            if let Some(centre) = self.pilot.pause(now) {
                 self.command(now, centre);
             }
             return;
         };
         if std::mem::take(&mut self.no_face) {
-            self.controller.take_over(self.waiting.unwrap_or(focus));
+            self.pilot.resume(self.waiting.unwrap_or(focus));
         }
-        let rested = self.controller.activity() == controller::Activity::Holding;
-        let Some(target) = self.controller.on_frame(now, frame) else {
+        let rested = self.pilot.activity() == controller::Activity::Holding;
+        let Some(target) = self.pilot.on_frame(now, frame, focus) else {
             return;
         };
         // Sharpness also drops when the operator turns the focus. Never pull it back.
@@ -158,7 +159,7 @@ impl<L: Lens> Engine<L> {
     }
 
     pub fn report(&self) -> Report {
-        let activity = match (self.on, self.focus, self.controller.activity()) {
+        let activity = match (self.on, self.focus, self.pilot.activity()) {
             (false, _, _) => Activity::Off,
             (true, Some(_), _) if self.no_face => Activity::NoFace,
             (true, None, _) | (true, _, controller::Activity::Off) => Activity::Waiting,
@@ -178,7 +179,7 @@ impl<L: Lens> Engine<L> {
         now >= self.next_read
             && (self.focus.is_none()
                 || (self.waiting.is_none()
-                    && self.controller.activity() != controller::Activity::Searching
+                    && self.pilot.activity() != controller::Activity::Searching
                     && now >= self.last_move + ARRIVED_MS))
     }
 
@@ -191,9 +192,9 @@ impl<L: Lens> Engine<L> {
                 if expected.is_none_or(|f| (real - f).abs() > MOVED) {
                     tracing::info!(real, expected, "starting from the lens position");
                     if std::mem::take(&mut self.fresh) {
-                        self.controller.take_over(real);
+                        self.pilot.take_over(real);
                     } else {
-                        self.controller.enable(real);
+                        self.pilot.enable(real);
                     }
                     self.focus = Some(real);
                 }
@@ -215,7 +216,7 @@ impl<L: Lens> Engine<L> {
     }
 
     fn start_over(&mut self) {
-        self.controller.disable();
+        self.pilot.disable();
         self.waiting = None;
         self.no_face = false;
         self.focus = None;

@@ -12,8 +12,9 @@ pub trait Picture {
     fn copy(&mut self, region: Region, luma: &mut Vec<u8>) -> Result<(), String>;
 }
 
-/// Faces are looked for this often.
-const FIND_EVERY_MS: u64 = 130;
+/// Faces are looked for this often. Twice as often costs twice as much and follows no better
+/// (tests/real_walks.rs in af-core).
+const FIND_EVERY_MS: u64 = 260;
 /// A face that is not found again is kept this long.
 const KEEP_MS: u64 = 600;
 

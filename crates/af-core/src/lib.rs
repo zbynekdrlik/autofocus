@@ -5,6 +5,7 @@
 //! the region on one face.
 
 pub mod controller;
+pub mod guide;
 pub mod peak;
 pub mod sharpness;
 pub mod target;

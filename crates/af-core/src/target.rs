@@ -35,7 +35,7 @@ const OTHER: f64 = 1.35;
 const LOYAL_MS: u64 = 3000;
 /// Weight of a new face size. The position is taken at once, the size slowly: a box that grows
 /// and shrinks would change the measured sharpness.
-const SIZE_WEIGHT: f64 = 0.2;
+const SIZE_WEIGHT: f64 = 0.35;
 
 /// The measured middle part of a face. Its outline would bring in the background.
 const INNER: f64 = 0.7;
@@ -193,7 +193,7 @@ mod tests {
             ..face(1000.0, 300.0)
         };
         t.found(200, &[big], 960.0, 540.0);
-        assert_eq!(t.region(200).unwrap().width, 154);
+        assert_eq!(t.region(200).unwrap().width, 165);
     }
 
     #[test]

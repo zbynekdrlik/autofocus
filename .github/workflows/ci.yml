@@ -27,6 +27,11 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: The page carries the version of the workspace
+        run: |
+          set -euo pipefail
+          read_version() { sed -n 's/^version = "\(.*\)"$/\1/p' "$1" | head -1; }
+          test "$(read_version Cargo.toml)" = "$(read_version crates/af-ui/Cargo.toml)"
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -69,3 +74,40 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           npx playwright test
+
+  release:
+    name: Release
+    # Only a push to main publishes, and only when everything above passed.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, page]
+    # The camera boxes run Ubuntu 24.04: a newer image would need a newer glibc.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.1
+      - name: Build the program with its page
+        run: |
+          set -euo pipefail
+          (cd crates/af-ui && trunk build --release --locked)
+          cargo build --locked --release -p af-service --features ui
+      - name: Publish
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          test "$(target/release/af-service --version)" = "af-service $version"
+          mkdir dist
+          cp target/release/af-service dist/autofocus-linux-amd64
+          cp systemd/autofocus.service dist/
+          (cd dist && for f in *; do sha256sum "$f" > "$f.sha256"; done)
+          # Fails when the version exists already: a release never changes.
+          gh release create "v$version" dist/* --target "$GITHUB_SHA" --title "v$version" --generate-notes

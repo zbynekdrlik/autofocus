@@ -48,6 +48,8 @@ struct Rig {
     now: u64,
     subject: f64,
     face: bool,
+    /// The face size is known.
+    sizes: bool,
     /// Moves of the check after switching on.
     checked: usize,
 }
@@ -62,6 +64,7 @@ impl Rig {
             now: 0,
             subject: 0.5,
             face: true,
+            sizes: false,
             checked: 0,
         }
     }
@@ -85,7 +88,8 @@ impl Rig {
                 self.face.then_some(Frame {
                     sharpness: 780.0 / (1.0 + away * away),
                     brightness: 60.0,
-                    size: None,
+                    // As seen on cam5: 0.095 nearer focus for a face twice as big.
+                    size: self.sizes.then(|| 1.0 + (0.5 - self.subject) / 0.095),
                 }),
             );
         }
@@ -271,4 +275,37 @@ fn no_command_comes_too_soon_for_the_camera() {
         "{}",
         rig.lens.focus.get()
     );
+}
+
+#[test]
+fn with_the_face_size_it_follows_at_once() {
+    let mut rig = Rig::new();
+    rig.sizes = true;
+    rig.engine.set_on(true);
+    rig.run(3000);
+    for subject in [0.47, 0.52, 0.5] {
+        rig.subject = subject;
+        rig.run(700);
+        let focus = rig.lens.focus.get();
+        assert!((focus - subject).abs() < 0.006, "{subject}: {focus}");
+    }
+}
+
+#[test]
+fn with_the_face_size_the_operator_and_a_lost_face_are_respected() {
+    let mut rig = Rig::new();
+    rig.sizes = true;
+    rig.engine.set_on(true);
+    rig.run(3000);
+    rig.face = false;
+    rig.run(300);
+    let moves = rig.moves();
+    rig.run(3000);
+    assert_eq!(rig.moves(), moves, "it rests without a face");
+    assert_eq!(rig.engine.report().activity, Activity::NoFace);
+
+    // Without a face the operator moves on to another person.
+    rig.lens.focus.set(0.6);
+    rig.run(1500);
+    assert_eq!(rig.lens.focus.get(), 0.6);
 }

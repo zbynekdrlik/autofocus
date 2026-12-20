@@ -19,11 +19,18 @@ Not a goal: changing focus between people, following somebody across the stage, 
 
 ## How it decides
 
-1. **Hold.** The lens stands still and sharpness of the chosen region is watched. Nothing moves while the picture stays sharp, so there is no constant hunting.
-2. **Probe.** When sharpness stays clearly below its reference, measure at three positions around the current one. Measured on cam5, sharpness is close to `S0 / (1 + ((x - p) / g)^2)`, so `1/S` is a parabola and three points give the best position `p` directly, with no knowledge of the lens or zoom.
-3. **Move** there, at most one bounded step, and probe again until it has settled. While the subject moves, the three positions are measured in the direction of the movement (the other way round the lens leaves the subject first), and the next round aims where the subject will be. If sharpness does not depend on focus (the person turned, a hand covers the face), stay and take the new sharpness as the reference.
+The first version rested, searched with three positions when sharpness dropped, and rested again. The tests with a person on 20.12.2026 showed that this is too slow and too busy. Since then (`af-core/src/guide.rs`):
 
-Safety: focus never leaves a fixed travel around the position where autofocus was switched on. A focus change made by the operator is respected and becomes the new starting point.
+1. **The face gives the region.** It is found about four times a second. Somebody who passes by (1.35 times bigger or smaller) is not taken.
+2. **The size of the face gives the distance.** Measured on cam5: the sharp position moves by -0.095 when the face gets twice as big. The focus follows without a search.
+3. **The rest is estimated.** For each possible offset the last two seconds are asked how well it explains the sharpness that was seen at the lens positions that were taken. The moves that follow the person are the measurement. Only when they do not tell enough, the lens makes small test moves.
+4. **Lost for a second:** the positions around the last sharp one are tried, nearest first, until one is sharp.
+
+Sharpness is fine detail in percent of coarse detail, so that a turned head and the light cancel out, and it is compared between near and far faces as `sharpness * size^1.5`.
+
+Without the face size (a fixed area, or no focal length from the relay) the first version still steers (`controller.rs`).
+
+Safety: focus never leaves a fixed travel around the position where autofocus was switched on. A focus change made by the operator is respected and becomes the new starting point. Without a face the lens rests.
 
 ## Approaches
 
@@ -48,17 +55,17 @@ No project was found that drives a Blackmagic lens from an HDMI picture; the Git
 
 The code is ours, written from the idea; nothing was copied.
 
-## Simulated result
+## Result on the recorded walks
 
-A lens with the delay, curve and noise measured on cam5, and a subject walking +-0.02 of focus, 60 s, 20 different noises. Share of time with at least 70 % of the best sharpness:
+`af-core/tests/real_walks.rs` replays the faces of three real walks (9 minutes). The first version gives there what it gave on cam5 (about 177 moves a minute, searching 55 % of the time), so the replay can be trusted for comparisons. Share of time with at least 70 % of the best sharpness:
 
-| One walk forth and back | With autofocus | Without |
-|---|---|---|
-| 15 s | 90 % | 27 % |
-| 20 s | 94 % | 27 % |
-| 30 s | 96 % | 27 % |
+| | Sharp | Longest blur | Moves a minute |
+|---|---|---|---|
+| first version with the face size | 85 % | about 1.5 s | 177 |
+| now | 95 % | 1 s | about 95 |
+| now, with wrong assumptions about lens, face or delay | 85-99 % | 2 s | about 100 |
 
-This is a simulation. The real test with a person is still to be done.
+Not yet tried on a camera.
 
 ## Open
 
