@@ -125,6 +125,7 @@ impl Frames for Tap {
                     if let Sight::Measured(frame) = &mut measured {
                         let zoom = self.focal_length.get();
                         frame.size = frame.size.zip(zoom).map(|(size, (mm, _))| size / mm);
+                        frame.zoom = zoom.map(|(mm, _)| mm);
                         frame.zooming = zoom.is_some_and(|(_, moving)| moving);
                     }
                     return Ok((now, measured));

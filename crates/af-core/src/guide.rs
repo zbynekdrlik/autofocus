@@ -7,6 +7,7 @@
 //! makes small test moves.
 
 use crate::controller::{Activity, Frame};
+use crate::lens::Zoom;
 use std::collections::VecDeque;
 
 /// Tuning. Focus positions and distances are the camera's normalised `0..1`.
@@ -240,6 +241,7 @@ pub struct Guide {
     unsure: bool,
     content: Option<Content>,
     zoomed: bool,
+    zoom: Zoom,
     /// The shifts of the last moments, for when a zoom is noticed.
     shifts: VecDeque<(u64, f64)>,
 }
@@ -279,6 +281,7 @@ impl Guide {
             unsure: true,
             content: None,
             zoomed: false,
+            zoom: Zoom::default(),
             shifts: VecDeque::new(),
         }
     }
@@ -309,9 +312,9 @@ impl Guide {
         self.lens = VecDeque::from([(0, focus)]);
         self.first_size = None;
         self.shift = 0.0;
-        self.offset = focus;
-        self.sharp_offset = focus;
-        self.places.last = Some(focus);
+        self.offset = focus - self.zoom.focus();
+        self.sharp_offset = self.offset;
+        self.places.last = Some(self.offset);
         self.blind = None;
         self.met = false;
         self.scan = None;
@@ -327,7 +330,7 @@ impl Guide {
             // The face may be back in a moment: go on then.
             return None;
         }
-        let rest = self.offset + self.shift;
+        let rest = self.offset + self.shift + self.zoom.focus();
         self.on.then(|| self.command(now, rest)).flatten()
     }
 
@@ -355,7 +358,8 @@ impl Guide {
             if !ready {
                 return None;
             }
-            blind.order = self.places.in_order(BLIND_APART * self.cfg.half_width);
+            let half_width = self.cfg.half_width * self.zoom.width();
+            blind.order = self.places.in_order(BLIND_APART * half_width);
             blind.order.reverse();
             // The last sharp place once more at the end: it stays there if nobody is found.
             blind.order.splice(0..0, self.places.last);
@@ -369,7 +373,8 @@ impl Guide {
         if blind.order.is_empty() {
             blind.wait_ms = (2 * blind.wait_ms).min(BLIND_MAX_MS);
         }
-        self.command(now, next)
+        // A place is free of the zoom, so that it still holds after one.
+        self.command(now, next + self.zoom.focus())
     }
 
     pub fn disable(&mut self) {
@@ -394,8 +399,13 @@ impl Guide {
         self.lost_since = None;
     }
 
+    /// The distance from the best position at which half of the sharpness is lost, at this zoom.
+    fn half_width(&self) -> f64 {
+        self.cfg.half_width * self.zoom.width()
+    }
+
     fn step(&self) -> f64 {
-        self.cfg.half_width * GRID
+        self.half_width() * GRID
     }
 
     fn offset_of(&self, trial: usize) -> f64 {
@@ -408,6 +418,20 @@ impl Guide {
             return None;
         }
         let size = frame.size.filter(|s| s.is_finite() && *s > 0.0);
+        if let Some(mm) = frame.zoom {
+            let before = (self.zoom, self.zoom.focus());
+            if self.zoom.read(mm) && self.zoom.width() != before.0.width() {
+                // What was learnt in widths of the old zoom does not fit any more.
+                self.forget();
+            }
+            if before.0 == Zoom::default() {
+                // The first reading: the same place, said with the zoom.
+                let by = self.zoom.focus() - before.1;
+                self.offset -= by;
+                self.sharp_offset -= by;
+                self.places.last = self.places.last.map(|p| p - by);
+            }
+        }
         if let Some(size) = size {
             if frame.zooming {
                 return self.zoom(now);
@@ -445,14 +469,15 @@ impl Guide {
         if let Some(content) = self.content {
             return self.stay(now, content, dt, seen);
         }
-        self.learn(dt.min(200.0), shown - shift, seen);
+        let zoomed = self.zoom.focus();
+        self.learn(dt.min(200.0), shown - shift - zoomed, seen);
         let spread = self.estimate(dt.min(200.0));
         self.now_seen += (dt / SEEN_MS).min(1.0) * (seen - self.now_seen);
         self.lost = self.now_seen < self.best + LOST.ln();
         if self.now_seen > self.best + SHARP.ln() {
             self.sharp_offset = self.offset;
-            let apart = BLIND_APART * self.cfg.half_width;
-            self.places.sharp_at(shown, dt.min(200.0), apart);
+            let apart = BLIND_APART * self.half_width();
+            self.places.sharp_at(shown - zoomed, dt.min(200.0), apart);
         }
         if self.lost {
             if now.saturating_sub(*self.lost_since.get_or_insert(now)) >= PATIENCE_MS {
@@ -466,17 +491,17 @@ impl Guide {
                 };
                 self.unsure = true;
                 self.scan = Some(scan);
-                return self.command(now, scan.middle + shift);
+                return self.command(now, scan.middle + shift + zoomed);
             }
         } else {
             self.lost_since = None;
         }
 
-        self.unsure = self.lost || spread > UNSURE * self.cfg.half_width;
+        self.unsure = self.lost || spread > UNSURE * self.half_width();
         if now < self.next_command {
             return None;
         }
-        let mut target = self.offset + shift;
+        let mut target = self.offset + shift + zoomed;
         if self.unsure {
             let since = *self.probe_since.get_or_insert(now);
             // One side, the other side, and again.
@@ -486,22 +511,24 @@ impl Guide {
                 -1.0
             };
             let far = if self.lost { LOST_PROBE } else { 1.0 };
-            target += side * self.cfg.probe * far;
+            target += side * self.cfg.probe * self.zoom.width() * far;
         } else {
             self.probe_since = None;
         }
         self.command(now, target)
     }
 
-    /// The zoom moves: go back to the distance from before it and wait.
+    /// The zoom moves: the person stays at the distance from before it, the focus follows the zoom.
     fn zoom(&mut self, now: u64) -> Option<f64> {
         self.last = None;
         if !std::mem::replace(&mut self.zoomed, true) {
             self.scan = None;
             self.shift = self.shifts.front().map_or(self.shift, |s| s.1);
-            return self.command(now, self.offset + self.shift);
         }
-        None
+        let target = self.offset + self.shift + self.zoom.focus();
+        (now >= self.next_command)
+            .then(|| self.command(now, target))
+            .flatten()
     }
 
     /// Keep the operator's focus on the person, without any test move, until it is clearly lost.
@@ -530,7 +557,7 @@ impl Guide {
         if now < self.next_command {
             return None;
         }
-        self.command(now, self.offset + self.shift)
+        self.command(now, self.offset + self.shift + self.zoom.focus())
     }
 
     /// Send the lens somewhere, if it is worth a move.
@@ -544,7 +571,7 @@ impl Guide {
         // Going on the same way is cheap, turning round is what the eye sees as pulsing.
         let same_way = by * self.going > 0.0 && now < self.next_command + SAME_WAY_MS;
         let worth = if same_way || self.unsure { WORTH } else { TURN };
-        if by.abs() < worth * self.cfg.half_width {
+        if by.abs() < worth * self.half_width() {
             return None;
         }
         self.going = by;
@@ -565,7 +592,7 @@ impl Guide {
             self.scan = Some(scan);
             return None;
         }
-        let here = scan.middle + scan.place() * self.cfg.half_width;
+        let here = scan.middle + scan.place() * self.half_width();
         let sharp = scan.sum / f64::from(scan.pictures);
         if sharp > scan.sharpest.0 {
             scan.sharpest = (sharp, here);
@@ -581,12 +608,12 @@ impl Guide {
                 // Nothing is as sharp as before: the light or the face is another one.
                 self.best = scan.sharpest.0;
             }
-            return self.command(now, self.offset + shift);
+            return self.command(now, self.offset + shift + self.zoom.focus());
         }
         (scan.since, scan.sum, scan.pictures) = (now, 0.0, 0);
-        let next = scan.middle + scan.place() * self.cfg.half_width;
+        let next = scan.middle + scan.place() * self.half_width();
         self.scan = Some(scan);
-        self.command(now, next + shift)
+        self.command(now, next + shift + self.zoom.focus())
     }
 
     /// Put the picture into every trial. `position` is the lens position without the part that
@@ -596,7 +623,7 @@ impl Guide {
         self.weight = self.weight * keep + dt;
         let share = dt / self.weight;
         for i in 0..self.trials.len() {
-            let away = (position - self.offset_of(i)) / self.cfg.half_width;
+            let away = (position - self.offset_of(i)) / self.half_width();
             let best = seen + (1.0 + away * away).ln();
             let t = &mut self.trials[i];
             let off = best - t.mean;
@@ -609,7 +636,7 @@ impl Guide {
     /// may be.
     fn estimate(&mut self, dt: f64) -> f64 {
         let pictures = self.weight / FACE_NOISE_MS;
-        let half = self.cfg.half_width;
+        let half = self.half_width();
         let offset_spread = if self.lost {
             LOST_SPREAD
         } else {
@@ -655,8 +682,8 @@ impl Guide {
         }
         // Beyond the travel there is nothing to find.
         let (low, high) = (
-            self.anchor - self.cfg.max_travel - self.shift,
-            self.anchor + self.cfg.max_travel - self.shift,
+            self.anchor - self.cfg.max_travel - self.shift - self.zoom.focus(),
+            self.anchor + self.cfg.max_travel - self.shift - self.zoom.focus(),
         );
         self.offset = (self.offset + steps as f64 * self.step()).clamp(low, high);
     }

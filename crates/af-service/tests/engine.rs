@@ -111,6 +111,7 @@ impl Rig {
                 brightness: 60.0,
                 // As seen on cam5: 0.095 nearer focus for a face twice as big.
                 size: self.sizes.then_some(bigger * self.zoom),
+                zoom: None,
                 zooming: self.zooming,
             };
             // A face that is too blurred is not found.

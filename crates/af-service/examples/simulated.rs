@@ -44,6 +44,7 @@ impl Frames for Stage {
             sharpness: 780.0 / (1.0 + away * away),
             brightness: 60.0,
             size: None,
+            zoom: None,
             zooming: false,
         };
         Ok((t.as_millis() as u64, Sight::Measured(frame)))

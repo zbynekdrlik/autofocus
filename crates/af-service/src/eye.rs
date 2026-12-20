@@ -89,6 +89,7 @@ impl Eye {
                 sharpness,
                 brightness,
                 size,
+                zoom: None,
                 zooming: false,
             }),
             None => Sight::NoFace { detail: None },

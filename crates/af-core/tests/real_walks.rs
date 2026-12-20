@@ -197,6 +197,7 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
             sharpness,
             brightness: 80.0,
             size: Some(size(&face)),
+            zoom: None,
             zooming: false,
         };
         if let Some(focus) = controller.on_frame(now, frame) {

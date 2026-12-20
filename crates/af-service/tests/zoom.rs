@@ -1,0 +1,156 @@
+//! The whole engine on a lens that loses the focus when it is zoomed, with the play that was
+//! measured on cam5, read as slowly as the relay does.
+
+use af_core::controller::{Config, Frame};
+use af_core::lens::Zoom;
+use af_service::engine::{Engine, Lens};
+use af_service::eye::Sight;
+use std::cell::Cell;
+use std::rc::Rc;
+
+struct Handle(Rc<Cell<f64>>);
+
+impl Lens for Handle {
+    fn position(&self) -> Result<f64, String> {
+        Ok(self.0.get())
+    }
+
+    fn move_to(&self, focus: f64) -> Result<(), String> {
+        self.0.set(focus);
+        Ok(())
+    }
+}
+
+struct Rig {
+    engine: Engine<Handle>,
+    lens: Rc<Cell<f64>>,
+    now: u64,
+    mm: f64,
+    /// The real lens: the measured curves and an error on top.
+    real: Zoom,
+    error: f64,
+    /// What the relay told last, when, and when it changed.
+    read: (f64, u64, Option<u64>),
+    /// How much nearer the person is, 0 = as far as at the start.
+    nearer: f64,
+}
+
+impl Rig {
+    fn new(mm: f64, error: f64) -> Self {
+        let mut real = Zoom::default();
+        real.read(mm);
+        let lens = Rc::new(Cell::new(real.focus()));
+        let mut engine = Engine::new(Handle(lens.clone()), Config::default());
+        engine.set_on(true);
+        let mut rig = Self {
+            engine,
+            lens,
+            now: 10_000,
+            mm,
+            real,
+            error,
+            read: (mm, 0, None),
+            nearer: 0.0,
+        };
+        rig.run(4000);
+        rig
+    }
+
+    /// Half of the sharpness is lost this far from the best position.
+    fn width(&self) -> f64 {
+        0.015 * (150.0 / self.mm).powf(1.8)
+    }
+
+    fn best(&self) -> f64 {
+        // The error grows with the way from 150 mm.
+        self.real.focus() - 0.095 * self.nearer + self.error * (self.mm - 150.0) / 100.0
+    }
+
+    /// Out of focus, in widths of the sharp range.
+    fn away(&self) -> f64 {
+        ((self.lens.get() - self.best()) / self.width()).abs()
+    }
+
+    fn frame(&mut self) {
+        self.now += 33;
+        self.real.read(self.mm.round());
+        if self.now >= self.read.1 + 500 {
+            let mm = self.mm.round();
+            let changed = if mm == self.read.0 {
+                self.read.2
+            } else {
+                Some(self.now)
+            };
+            self.read = (mm, self.now, changed);
+        }
+        let size = (1.0 + self.nearer) * self.mm / self.read.0;
+        let frame = Frame {
+            sharpness: 30.0 * size.powf(-1.5) / (1.0 + self.away().powi(2)),
+            brightness: 60.0,
+            size: Some(size),
+            zoom: Some(self.read.0),
+            zooming: self.read.2.is_some_and(|at| self.now < at + 1200),
+        };
+        self.engine.on_frame(self.now, Sight::Measured(frame));
+    }
+
+    fn run(&mut self, ms: u64) {
+        for _ in 0..ms / 33 {
+            self.frame();
+        }
+    }
+
+    fn zoom_to(&mut self, mm: f64, ms: u64) {
+        let (from, frames) = (self.mm, ms / 33);
+        for i in 1..=frames {
+            self.mm = from + (mm - from) * i as f64 / frames as f64;
+            self.frame();
+        }
+    }
+}
+
+#[test]
+fn after_a_zoom_the_person_is_sharp_again() {
+    for error in [-0.003, 0.0, 0.003] {
+        let mut rig = Rig::new(150.0, error);
+        for mm in [230.0, 120.0, 200.0, 280.0, 180.0, 110.0] {
+            rig.zoom_to(mm, 2500);
+            rig.run(4000);
+            assert!(
+                rig.away() < 0.8,
+                "error {error}, {mm} mm: {:.2}",
+                rig.away()
+            );
+            rig.run(5000);
+            assert!(
+                rig.away() < 0.7,
+                "error {error}, {mm} mm: {:.2} later",
+                rig.away()
+            );
+        }
+    }
+}
+
+#[test]
+fn the_focus_goes_along_while_the_zoom_moves() {
+    let mut rig = Rig::new(150.0, 0.0);
+    // Zooming in from 150 to 230 moves the sharp position by 0.007, two ranges at the end.
+    for _ in 0..4 {
+        rig.zoom_to(rig.mm + 20.0, 1000);
+    }
+    rig.run(600);
+    assert!(rig.away() < 0.8, "{:.2}", rig.away());
+}
+
+#[test]
+fn zooming_and_walking_at_once_ends_sharp() {
+    let mut rig = Rig::new(150.0, 0.002);
+    rig.nearer = 0.15;
+    rig.zoom_to(220.0, 2500);
+    rig.run(6000);
+    assert!(rig.away() < 0.8, "{:.2}", rig.away());
+    rig.nearer = -0.1;
+    rig.zoom_to(130.0, 2500);
+    rig.run(6000);
+    assert!(rig.away() < 0.8, "{:.2}", rig.away());
+}

@@ -47,6 +47,7 @@ impl Frames for Source {
             sharpness: 780.0,
             brightness: 60.0,
             size: None,
+            zoom: None,
             zooming: false,
         };
         Ok((
