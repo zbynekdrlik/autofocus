@@ -40,6 +40,8 @@ struct Rig {
     engine: Engine<Handle>,
     now: u64,
     subject: f64,
+    /// Moves of the check after switching on.
+    checked: usize,
 }
 
 impl Rig {
@@ -51,13 +53,16 @@ impl Rig {
             lens,
             now: 0,
             subject: 0.5,
+            checked: 0,
         }
     }
 
     fn switched_on() -> Self {
         let mut rig = Self::new();
         rig.engine.set_on(true);
-        rig.run(1000);
+        // Long enough for the one check after switching on.
+        rig.run(3000);
+        rig.checked = rig.lens.moves.borrow().len();
         rig
     }
 
@@ -75,8 +80,9 @@ impl Rig {
         }
     }
 
+    /// Moves since the check after switching on.
     fn moves(&self) -> usize {
-        self.lens.moves.borrow().len()
+        self.lens.moves.borrow().len() - self.checked
     }
 }
 
@@ -97,8 +103,28 @@ fn switched_on_it_follows_the_subject() {
     rig.run(4000);
     assert!((rig.lens.focus.get() - 0.515).abs() < 0.002);
     let report = rig.engine.report();
-    assert_eq!(report.moves, rig.moves() as u64);
+    assert_eq!(report.moves, (rig.checked + rig.moves()) as u64);
     assert_eq!(report.focus, Some(rig.lens.focus.get()));
+}
+
+#[test]
+fn switched_on_out_of_focus_it_finds_the_focus() {
+    let mut rig = Rig::new();
+    rig.subject = 0.53;
+    rig.engine.set_on(true);
+    rig.run(6000);
+    assert!((rig.lens.focus.get() - 0.53).abs() < 0.002);
+}
+
+#[test]
+fn it_does_not_pull_the_focus_out_of_the_operators_hand() {
+    let mut rig = Rig::switched_on();
+    let moves = rig.moves();
+    // The operator goes out of focus on purpose and rests there.
+    rig.lens.focus.set(0.53);
+    rig.run(6000);
+    assert_eq!(rig.moves(), moves);
+    assert_eq!(rig.lens.focus.get(), 0.53);
 }
 
 #[test]

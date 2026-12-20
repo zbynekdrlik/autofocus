@@ -70,6 +70,21 @@ impl Service {
         });
     }
 
+    /// Save and apply the on/off state. `caller` is for the log.
+    pub fn switch(&self, state: PowerState, caller: &str) -> Result<(), String> {
+        let _change = self.change();
+        self.store.save_state(state)?;
+        let before = self.wanted.borrow().state;
+        self.wanted.send_modify(|w| w.state = state);
+        tracing::info!(
+            caller,
+            before = before.name(),
+            after = state.name(),
+            "state changed"
+        );
+        Ok(())
+    }
+
     fn change(&self) -> MutexGuard<'_, ()> {
         self.changing.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -154,17 +169,9 @@ async fn put_state(
         Ok(state) => state,
         Err(e) => return refuse(StatusCode::BAD_REQUEST, e),
     };
-    {
-        let Ok(_change) = service.changing.try_lock() else {
-            return refuse(StatusCode::CONFLICT, "another change is running");
-        };
-        if let Err(e) = service.store.save_state(state) {
-            tracing::error!(%caller, e, "state not changed");
-            return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
-        }
-        let before = service.wanted.borrow().state;
-        service.wanted.send_modify(|w| w.state = state);
-        tracing::info!(%caller, before = before.name(), after = state.name(), "state changed");
+    if let Err(e) = service.switch(state, &caller.to_string()) {
+        tracing::error!(%caller, e, "state not changed");
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     (StatusCode::ACCEPTED, Json(service.status())).into_response()
 }

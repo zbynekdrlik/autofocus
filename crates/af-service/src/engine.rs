@@ -27,6 +27,8 @@ pub struct Engine<L> {
     last_frame: Option<u64>,
     last_move: u64,
     next_read: u64,
+    /// Switched on, but the focus was not checked yet.
+    fresh: bool,
     sharpness: Option<f64>,
     moves: u64,
     problem: Option<String>,
@@ -42,6 +44,7 @@ impl<L: Lens> Engine<L> {
             last_frame: None,
             last_move: 0,
             next_read: 0,
+            fresh: false,
             sharpness: None,
             moves: 0,
             problem: None,
@@ -53,6 +56,7 @@ impl<L: Lens> Engine<L> {
         if on != self.on {
             tracing::info!(on, "autofocus switched");
             self.on = on;
+            self.fresh = on;
             self.start_over();
             self.problem = None;
         }
@@ -91,9 +95,15 @@ impl<L: Lens> Engine<L> {
         if self.focus.is_none() {
             return;
         }
+        let rested = self.controller.activity() == controller::Activity::Holding;
         let Some(target) = self.controller.on_frame(now, frame) else {
             return;
         };
+        // Sharpness also drops when the operator turns the focus. Never pull it back.
+        let before = self.focus;
+        if rested && (!self.read(now) || self.focus != before) {
+            return;
+        }
         match self.lens.move_to(target) {
             Ok(()) => {
                 tracing::debug!(target, sharpness = frame.sharpness, "focus moved");
@@ -136,7 +146,11 @@ impl<L: Lens> Engine<L> {
                 let expected = self.focus;
                 if expected.is_none_or(|f| (real - f).abs() > MOVED) {
                     tracing::info!(real, expected, "starting from the lens position");
-                    self.controller.enable(real);
+                    if std::mem::take(&mut self.fresh) {
+                        self.controller.take_over(real);
+                    } else {
+                        self.controller.enable(real);
+                    }
                     self.focus = Some(real);
                 }
                 self.problem = None;

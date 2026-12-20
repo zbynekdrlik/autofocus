@@ -147,7 +147,8 @@ pub struct Controller {
     direction: f64,
     /// Brightness since the last light change.
     light: Option<f64>,
-    /// The light changed: search once it is steady, the subject may have moved meanwhile.
+    /// Search as soon as the picture is steady: after a take-over, or because the subject may have
+    /// moved during a light change.
     check: bool,
 }
 
@@ -164,8 +165,14 @@ impl Controller {
         }
     }
 
-    /// Switch on at the focus position the lens has now. Also call this when the operator changed
-    /// the focus: the new position becomes the starting point.
+    /// Switch on at the focus position the lens has now and check the focus once: the picture may
+    /// be out of focus already.
+    pub fn take_over(&mut self, focus: f64) {
+        self.enable(focus);
+        self.check = true;
+    }
+
+    /// Go on from a focus position that the operator chose, without checking it.
     pub fn enable(&mut self, focus: f64) {
         self.anchor = focus;
         self.centre = focus;
