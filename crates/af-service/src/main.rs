@@ -2,13 +2,14 @@
 
 use af_service::api::{Service, Wanted, router};
 use af_service::button;
-use af_service::relay::Relay;
+use af_service::relay::{Assist, Relay};
 use af_service::runner::run;
 use af_service::store::Store;
 use af_service::tap::{FocalLength, Tap};
 use clap::Parser;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing_subscriber::EnvFilter;
 
@@ -61,29 +62,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let switched = service.clone();
     std::thread::Builder::new()
         .name("button".into())
-        .spawn(move || button::watch(&switched, reader(relay, focal_length)))?;
+        .spawn(move || button::watch(&switched, reader(switched.clone(), relay, focal_length)))?;
 
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     let app = router(service).into_make_service_with_connect_info::<SocketAddr>();
     Ok(axum::serve(listener, app).await?)
 }
 
-/// Reads the camera for the button, and the focal length with it. A failure is logged once.
-fn reader(relay: Relay, focal_length: FocalLength) -> impl FnMut() -> Option<bool> {
-    let mut failed = false;
-    move || match relay.assist() {
-        Ok(assist) => {
-            if std::mem::take(&mut failed) {
-                tracing::info!("the camera button can be read again");
+/// Reads the camera for the button, and the focal length with it.
+fn reader(
+    service: Arc<Service>,
+    relay: Relay,
+    focal_length: FocalLength,
+) -> impl FnMut() -> Option<bool> {
+    move || {
+        let (problem, peaking) = match relay.assist() {
+            Ok(assist) => {
+                focal_length.set(assist.focal_length);
+                let problem = match assist {
+                    Assist { peaking: None, .. } => Some("the camera button cannot be read"),
+                    Assist {
+                        focal_length: None, ..
+                    } => Some("the zoom is not known, so the focus is only searched"),
+                    _ => None,
+                };
+                (problem.map(str::to_owned), assist.peaking)
             }
-            focal_length.set(assist.focal_length);
-            assist.peaking
-        }
-        Err(e) => {
-            if !std::mem::replace(&mut failed, true) {
-                tracing::warn!(e, "the camera button cannot be read");
-            }
-            None
-        }
+            Err(e) => (Some(e), None),
+        };
+        service.note("camera", problem);
+        peaking
     }
 }

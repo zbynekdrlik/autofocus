@@ -47,6 +47,7 @@ impl Frames for Source {
             sharpness: 780.0,
             brightness: 60.0,
             size: None,
+            zooming: false,
         };
         Ok((
             self.0.time.fetch_add(33, Ordering::SeqCst),

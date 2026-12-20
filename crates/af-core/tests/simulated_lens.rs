@@ -75,6 +75,7 @@ impl Rig {
             size: self.faces.then(|| {
                 190.0 * (1.0 + (subject - START) / self.gain) * (1.0 + 0.03 * self.noise())
             }),
+            zooming: false,
         };
         if let Some(focus) = self.controller.on_frame(self.now, frame) {
             self.commands.push(focus);
@@ -202,6 +203,7 @@ fn a_broken_measurement_is_ignored() {
             sharpness: if i % 2 == 0 { f64::NAN } else { 780.0 },
             brightness: if i % 3 == 0 { f64::NAN } else { 60.0 },
             size: Some(if i % 5 == 0 { f64::NAN } else { 190.0 }),
+            zooming: false,
         };
         assert_eq!(controller.on_frame(i * 33, frame), None);
     }

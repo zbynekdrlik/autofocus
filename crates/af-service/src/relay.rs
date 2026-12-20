@@ -4,8 +4,13 @@ use crate::engine::Lens;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
+/// The camera drops a command that comes sooner after another one, although it answers as if it
+/// had taken it: at 30 ms one of 8 was lost on cam5, at 45 ms none. Measured here by the clock:
+/// the engine counts in capture times, and frames take different times to measure.
+const COMMAND_GAP: Duration = Duration::from_millis(60);
 /// The relay reads the displays one after another, each for up to 300 ms.
 const ASSIST_TIMEOUT: Duration = Duration::from_millis(1500);
 /// The relay gives the camera 300 ms and drops what waited longer, so this is a dead relay.
@@ -38,6 +43,8 @@ pub struct Assist {
 #[derive(Debug, Clone)]
 pub struct Relay {
     agent: ureq::Agent,
+    /// When the camera answered the last command.
+    last_command: Arc<Mutex<Option<Instant>>>,
     url: String,
     assist_url: String,
 }
@@ -52,6 +59,7 @@ impl Relay {
             .into();
         Self {
             agent,
+            last_command: Arc::default(),
             url: format!("{base}/api/focus"),
             assist_url: format!("{base}/api/focus-assist"),
         }
@@ -88,10 +96,20 @@ impl Lens for Relay {
     }
 
     fn move_to(&self, focus: f64) -> Result<(), String> {
-        self.agent
+        let mut last = self
+            .last_command
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(last) = *last {
+            std::thread::sleep(COMMAND_GAP.saturating_sub(last.elapsed()));
+        }
+        let sent = self
+            .agent
             .put(&self.url)
             .send_json(json!({"normalised": focus}))
             .map(drop)
-            .map_err(|e| format!("cannot move the focus through the shading relay: {e}"))
+            .map_err(|e| format!("cannot move the focus through the shading relay: {e}"));
+        *last = Some(Instant::now());
+        sent
     }
 }

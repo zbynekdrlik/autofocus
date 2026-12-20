@@ -66,6 +66,8 @@ pub struct Frame {
     /// How big the face looks, in any unit that does not change with the zoom. It tells at once
     /// whether the person came nearer.
     pub size: Option<f64>,
+    /// The zoom is moving, so a changed size says nothing about the distance.
+    pub zooming: bool,
 }
 
 /// Mean sharpness at one focus position, without the frames that may not show it yet.
@@ -261,6 +263,11 @@ impl Controller {
         searching.then_some(self.centre)
     }
 
+    /// Measure the largest travel from here, not from where it was enabled last.
+    pub fn set_anchor(&mut self, anchor: f64) {
+        self.anchor = anchor;
+    }
+
     /// Switch off. The lens stays where it is.
     pub fn disable(&mut self) {
         self.state = State::Off;
@@ -280,6 +287,7 @@ impl Controller {
             sharpness,
             brightness,
             size,
+            zooming: _,
         } = frame;
         if self.state == State::Off || !sharpness.is_finite() || !brightness.is_finite() {
             return None;

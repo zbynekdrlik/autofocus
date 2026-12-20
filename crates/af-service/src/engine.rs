@@ -15,8 +15,10 @@ pub trait Lens {
 const READ_EVERY_MS: u64 = 1000;
 /// The position read this long after a command is the final one (measured: 40-80 ms).
 const READABLE_MS: u64 = 150;
-/// The lens has surely arrived this long after a command.
-const ARRIVED_MS: u64 = 500;
+/// After the operator moved the lens, autofocus keeps its hands off for this long, and reads the
+/// position this often to see whether they still turn it.
+const HANDS_OFF_MS: u64 = 1500;
+const WATCH_EVERY_MS: u64 = 200;
 /// The camera drops a command that comes sooner after another one, although it answers as if it
 /// had taken it: at 30 ms one of 8 was lost on cam5, at 45 ms none.
 const COMMAND_GAP_MS: u64 = 60;
@@ -38,6 +40,8 @@ pub struct Engine<L> {
     /// There is no face to measure.
     no_face: bool,
     next_read: u64,
+    /// The operator has moved the lens just now.
+    hands_off_until: u64,
     /// Switched on, but the focus was not checked yet.
     fresh: bool,
     sharpness: Option<f64>,
@@ -57,6 +61,7 @@ impl<L: Lens> Engine<L> {
             waiting: None,
             no_face: false,
             next_read: 0,
+            hands_off_until: 0,
             fresh: false,
             sharpness: None,
             moves: 0,
@@ -98,57 +103,60 @@ impl<L: Lens> Engine<L> {
             Sight::Measured(frame) => Some(frame.sharpness),
             Sight::NoFace { .. } => None,
         };
+        let back = self.last_frame.is_some_and(|last| now < last);
         let gap = self.last_frame.map_or(0, |last| now.abs_diff(last));
-        self.last_frame = Some(now);
-        if gap > BREAK_MS {
-            tracing::warn!(gap, "break in the frames, starting over");
+        if back || gap > BREAK_MS {
+            tracing::warn!(gap, back, "break in the frames, starting over");
             self.start_over();
-            self.last_frame = Some(now);
+            self.last_move = 0;
+            self.hands_off_until = 0;
+        }
+        self.last_frame = Some(now);
+        if self.read_is_due(now) && !self.read(now) {
+            return;
+        }
+        if now < self.hands_off_until {
+            return;
         }
         if let Some(target) = self.waiting
             && now >= self.last_move + COMMAND_GAP_MS
         {
             self.move_to(now, target);
         }
-        if self.read_is_due(now) && !self.read(now) {
-            return;
-        }
         let Some(focus) = self.focus else {
             return;
         };
-        let frame = match sight {
-            Sight::Measured(frame) => frame,
+        let target = match sight {
+            Sight::Measured(frame) => {
+                if std::mem::take(&mut self.no_face) {
+                    self.pilot.resume(self.waiting.unwrap_or(focus));
+                }
+                self.pilot.on_frame(now, frame, focus)
+            }
             Sight::NoFace { detail } => {
-                let target = if std::mem::replace(&mut self.no_face, true) {
+                if std::mem::replace(&mut self.no_face, true) {
                     self.pilot.look_around(now, detail)
                 } else {
                     self.pilot.pause(now)
-                };
-                let Some(target) = target else {
-                    return;
-                };
-                // The picture is also blurred when the operator turns the focus to something else.
-                let rested = now >= self.last_move + ARRIVED_MS;
-                if !rested || (self.read(now) && self.focus == Some(focus)) {
-                    self.command(now, target);
                 }
-                return;
             }
         };
-        if std::mem::take(&mut self.no_face) {
-            self.pilot.resume(self.waiting.unwrap_or(focus));
+        if let Some(target) = target
+            && self.lens_is_ours(now)
+        {
+            self.command(now, target);
         }
-        let rested = self.pilot.activity() == controller::Activity::Holding;
-        let Some(target) = self.pilot.on_frame(now, frame, focus) else {
-            return;
-        };
-        // Sharpness also drops when the operator turns the focus. Never pull it back.
+    }
+
+    /// Before a command: whether the lens still is where autofocus left it. The picture also
+    /// changes when the operator turns the focus, and nobody may pull it out of their hand.
+    fn lens_is_ours(&mut self, now: u64) -> bool {
+        let readable = self.waiting.is_none() && now >= self.last_move + READABLE_MS;
+        if !readable {
+            return true;
+        }
         let before = self.focus;
-        let arrived = self.waiting.is_none() && now >= self.last_move + READABLE_MS;
-        if rested && arrived && (!self.read(now) || self.focus != before) {
-            return;
-        }
-        self.command(now, target);
+        self.read(now) && self.focus == before
     }
 
     /// Send a command, or keep it until the camera takes it. A newer one replaces it.
@@ -191,36 +199,44 @@ impl<L: Lens> Engine<L> {
     }
 
     fn read_is_due(&self, now: u64) -> bool {
-        now >= self.next_read
-            && (self.focus.is_none()
-                || (self.waiting.is_none()
-                    && (self.no_face || self.pilot.activity() != controller::Activity::Searching)
-                    && now >= self.last_move + ARRIVED_MS))
+        let readable = self.waiting.is_none() && now >= self.last_move + READABLE_MS;
+        now >= self.next_read && (self.focus.is_none() || readable)
     }
 
     /// Read the lens position. Returns whether it answered.
     fn read(&mut self, now: u64) -> bool {
         self.next_read = now + READ_EVERY_MS;
-        match self.lens.position() {
-            Ok(real) => {
-                let expected = self.focus;
-                if expected.is_none_or(|f| (real - f).abs() > MOVED) {
-                    tracing::info!(real, expected, "starting from the lens position");
-                    if std::mem::take(&mut self.fresh) {
-                        self.pilot.take_over(real);
-                    } else {
-                        self.pilot.enable(real);
-                    }
-                    self.focus = Some(real);
-                }
-                self.problem = None;
-                true
-            }
+        let real = match self.lens.position() {
+            Ok(real) => real,
             Err(e) => {
                 self.lose_lens(now, e);
-                false
+                return false;
+            }
+        };
+        self.problem = None;
+        match self.focus {
+            Some(expected) if (real - expected).abs() <= MOVED => {}
+            Some(expected) => {
+                tracing::info!(real, expected, "the operator moved the focus");
+                self.pilot.operator(real);
+                self.focus = Some(real);
+                self.waiting = None;
+                self.hands_off_until = now + HANDS_OFF_MS;
+            }
+            None => {
+                tracing::info!(real, "starting from the lens position");
+                if std::mem::take(&mut self.fresh) {
+                    self.pilot.switched_on(real);
+                } else {
+                    self.pilot.again(real);
+                }
+                self.focus = Some(real);
             }
         }
+        if now < self.hands_off_until {
+            self.next_read = now + WATCH_EVERY_MS;
+        }
+        true
     }
 
     fn lose_lens(&mut self, now: u64, why: String) {

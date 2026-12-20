@@ -53,6 +53,11 @@ struct Rig {
     sizes: bool,
     /// A face farther out of focus, in half widths, is not found.
     visible: f64,
+    /// The face size changes by this because of the zoom.
+    zoom: f64,
+    zooming: bool,
+    /// No fine detail at all farther than this out of focus, in half widths.
+    detail: f64,
     /// Moves of the check after switching on.
     checked: usize,
 }
@@ -69,6 +74,9 @@ impl Rig {
             face: true,
             sizes: false,
             visible: f64::INFINITY,
+            zoom: 1.0,
+            zooming: false,
+            detail: f64::INFINITY,
             checked: 0,
         }
     }
@@ -89,12 +97,21 @@ impl Rig {
             let away = (self.lens.focus.get() - self.subject) / 0.0129;
             let bigger = 1.0 + (0.5 - self.subject) / 0.095;
             // A near face shows coarser detail.
-            let coarser = if self.sizes { bigger.powf(-1.5) } else { 1.0 };
+            let coarser = if self.sizes {
+                (bigger * self.zoom).powf(-1.5)
+            } else {
+                1.0
+            };
             let frame = Frame {
-                sharpness: 30.0 * coarser / (1.0 + away * away),
+                sharpness: if away.abs() < self.detail {
+                    30.0 * coarser / (1.0 + away * away)
+                } else {
+                    0.0
+                },
                 brightness: 60.0,
                 // As seen on cam5: 0.095 nearer focus for a face twice as big.
-                size: self.sizes.then_some(bigger),
+                size: self.sizes.then_some(bigger * self.zoom),
+                zooming: self.zooming,
             };
             // A face that is too blurred is not found.
             let found = self.face && away.abs() < self.visible;
@@ -183,7 +200,8 @@ fn the_focus_set_by_the_operator_is_the_new_start() {
     // Far outside the travel around the old start.
     rig.lens.focus.set(0.8);
     rig.subject = 0.8;
-    rig.run(1500);
+    // Autofocus keeps its hands off for a moment first.
+    rig.run(4000);
     assert_eq!(rig.moves(), 0);
     rig.subject = 0.815;
     rig.run(4000);
@@ -376,4 +394,147 @@ fn it_does_not_look_around_for_ever_when_nobody_is_there() {
     });
     let waits = waits.count();
     assert!(waits > 45, "{waits} of 60 seconds");
+}
+
+fn guided() -> Rig {
+    let mut rig = Rig::new();
+    rig.sizes = true;
+    rig.engine.set_on(true);
+    rig.run(5000);
+    rig
+}
+
+#[test]
+fn autofocus_keeps_its_hands_off_while_the_operator_turns_the_focus() {
+    let mut rig = guided();
+    let moves = rig.moves();
+    for i in 1..=20 {
+        rig.lens.focus.set(0.5 + 0.003 * f64::from(i));
+        rig.run(100);
+    }
+    // At most the one command that was under way when the hand came.
+    assert!(rig.moves() - moves <= 1, "{}", rig.moves() - moves);
+    // Out of focus on purpose, with the face in the picture: it stays.
+    rig.lens.focus.set(0.53);
+    rig.run(20_000);
+    assert!((rig.lens.focus.get() - 0.53).abs() < 1e-9);
+}
+
+#[test]
+fn after_the_operator_it_still_follows_the_person() {
+    let mut rig = guided();
+    rig.lens.focus.set(0.53);
+    rig.subject = 0.53;
+    rig.run(4000);
+    rig.subject = 0.48;
+    rig.run(4000);
+    let focus = rig.lens.focus.get();
+    assert!((focus - 0.48).abs() < 0.0075, "{focus}");
+}
+
+#[test]
+fn the_operator_ends_a_look_around() {
+    let mut rig = guided();
+    rig.visible = 1.0;
+    rig.face = false;
+    rig.subject = 0.8;
+    let moves = rig.moves();
+    while rig.moves() < moves + 2 {
+        rig.run(33);
+    }
+    rig.run(200);
+    rig.lens.focus.set(0.6);
+    rig.run(20_000);
+    assert!(
+        (rig.lens.focus.get() - 0.6).abs() < 1e-9,
+        "{}",
+        rig.lens.focus.get()
+    );
+}
+
+#[test]
+fn a_face_without_any_detail_is_searched_and_not_ignored() {
+    for jump in [0.06, -0.06, 0.03] {
+        let mut rig = guided();
+        rig.detail = 1.5;
+        // The detector still finds the face, its size says nothing here.
+        rig.sizes = true;
+        rig.zoom = 1.0 / (1.0 + (0.0 - jump) / 0.095);
+        rig.subject = 0.5 + jump;
+        rig.run(12_000);
+        let focus = rig.lens.focus.get();
+        assert!((focus - rig.subject).abs() < 0.0075, "{jump}: {focus}");
+    }
+}
+
+#[test]
+fn a_face_that_comes_and_goes_is_found_again() {
+    let mut rig = guided();
+    rig.zoom = 1.0 / (1.0 - 0.06 / 0.095);
+    rig.subject = 0.56;
+    for _ in 0..20 {
+        rig.face = true;
+        rig.run(900);
+        rig.face = false;
+        rig.run(600);
+    }
+    let focus = rig.lens.focus.get();
+    assert!((focus - 0.56).abs() < 0.0075, "{focus}");
+}
+
+#[test]
+fn zooming_is_not_taken_for_walking() {
+    let mut rig = guided();
+    // The zoom is noticed half a second late and has gone on for a second.
+    for i in 1..=45 {
+        rig.zoom = 1.0 + 0.5 * f64::from(i) / 45.0;
+        rig.zooming = i > 15;
+        rig.run(33);
+        assert!((rig.lens.focus.get() - 0.5).abs() < 0.02);
+    }
+    rig.run(1200);
+    rig.zooming = false;
+    rig.run(3000);
+    assert!(
+        (rig.lens.focus.get() - 0.5).abs() < 0.0075,
+        "{}",
+        rig.lens.focus.get()
+    );
+    rig.subject = 0.47;
+    rig.zoom = 1.5;
+    rig.run(3000);
+    assert!(
+        (rig.lens.focus.get() - 0.47).abs() < 0.0075,
+        "{}",
+        rig.lens.focus.get()
+    );
+}
+
+#[test]
+fn a_clock_that_goes_back_does_not_stop_it() {
+    for back in [10, 400, 100_000] {
+        let mut rig = guided();
+        rig.now = 200_000;
+        rig.run(3000);
+        rig.now -= back;
+        rig.subject = 0.47;
+        rig.run(5000);
+        let focus = rig.lens.focus.get();
+        assert!((focus - 0.47).abs() < 0.0075, "{back}: {focus}");
+    }
+}
+
+#[test]
+fn the_travel_limit_does_not_creep() {
+    let mut rig = Rig::switched_on();
+    let travel = Config::default().max_travel;
+    for _ in 0..30 {
+        rig.subject = rig.lens.focus.get() + 0.04;
+        rig.face = true;
+        rig.run(3000);
+        rig.face = false;
+        rig.run(500);
+    }
+    let focus = rig.lens.focus.get();
+    assert!(focus <= 0.5 + travel + 0.003, "{focus}");
 }

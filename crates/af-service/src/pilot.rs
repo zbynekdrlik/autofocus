@@ -7,8 +7,12 @@ use af_core::guide::{self, Guide};
 pub struct Pilot {
     guide: Guide,
     controller: Controller,
-    /// The guide steers. It stays so while the size is missing for a moment.
+    /// The guide steers.
     guided: bool,
+    /// The largest travel is measured from here: where it was switched on, or where the operator
+    /// put the focus last. Nothing else moves it, or the limit would creep along.
+    anchor: f64,
+    max_travel: f64,
 }
 
 impl Pilot {
@@ -22,19 +26,51 @@ impl Pilot {
             guide: Guide::new(guide),
             controller: Controller::new(config),
             guided: false,
+            anchor: 0.0,
+            max_travel: config.max_travel,
         }
     }
 
     /// Switched on at this focus position, which may be out of focus.
-    pub fn take_over(&mut self, focus: f64) {
-        self.guide.enable(focus);
-        self.controller.take_over(focus);
+    pub fn switched_on(&mut self, focus: f64) {
+        self.anchor = focus;
+        self.take_over(focus);
     }
 
-    /// Go on from a position that the operator chose.
-    pub fn enable(&mut self, focus: f64) {
+    /// The operator chose this focus position.
+    pub fn operator(&mut self, focus: f64) {
+        self.anchor = focus;
+        self.keep(focus);
+    }
+
+    /// Go on after a break with the lens at this position.
+    pub fn again(&mut self, focus: f64) {
+        if (focus - self.anchor).abs() > self.max_travel {
+            // Autofocus never goes there, so the operator did.
+            self.anchor = focus;
+        }
+        // Nobody chose this picture, so it may be out of focus. The controller finds out by itself
+        // when it gets blurred, the guide has to be told not to trust it.
+        self.guide.take_over(focus);
+        self.controller.enable(focus);
+        self.hold_anchor();
+    }
+
+    fn take_over(&mut self, focus: f64) {
+        self.guide.take_over(focus);
+        self.controller.take_over(focus);
+        self.hold_anchor();
+    }
+
+    fn keep(&mut self, focus: f64) {
         self.guide.enable(focus);
         self.controller.enable(focus);
+        self.hold_anchor();
+    }
+
+    fn hold_anchor(&mut self) {
+        self.guide.set_anchor(self.anchor);
+        self.controller.set_anchor(self.anchor);
     }
 
     pub fn disable(&mut self) {
@@ -83,7 +119,7 @@ impl Pilot {
         if guided != self.guided {
             tracing::info!(guided, "steering changed");
             self.guided = guided;
-            self.enable(focus);
+            self.take_over(focus);
         }
         if guided {
             self.guide.on_frame(now, frame)

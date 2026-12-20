@@ -186,7 +186,7 @@ async fn wrong_settings_are_refused_with_the_field() {
 }
 
 #[tokio::test]
-async fn a_change_that_cannot_be_saved_is_not_applied() {
+async fn only_off_is_applied_when_it_cannot_be_saved() {
     let dir = Dir::new("unsaved");
     let service = Service::new(
         Store::new(dir.0.join("missing")),
@@ -203,6 +203,26 @@ async fn a_change_that_cannot_be_saved_is_not_applied() {
     let answer = call(&service, "PUT", "/api/state", None, r#"{"state":"on"}"#).await;
     assert_eq!(answer.code, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(service.wanted().borrow().state, PowerState::Off);
+
+    // But off always works, and the status tells that it will not last.
+    service.want(Wanted {
+        state: PowerState::On,
+        config: Config::default(),
+    });
+    let answer = call(&service, "PUT", "/api/state", None, r#"{"state":"off"}"#).await;
+    assert_eq!(answer.code, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(service.wanted().borrow().state, PowerState::Off);
+    let status = call(&service, "GET", "/api/status", None, "").await.body;
+    assert_eq!(
+        (&status["state"], &status["health"]),
+        (&json!("off"), &json!("warn"))
+    );
+    assert!(
+        status["problems"][0]
+            .as_str()
+            .unwrap()
+            .contains("cannot save")
+    );
 }
 
 #[tokio::test]
@@ -268,7 +288,10 @@ async fn the_relay_client_speaks_the_agreed_route() {
         let relay = Relay::new(&format!("http://{address}/"));
         assert_eq!(relay.position(), Ok(0.865));
         assert_eq!(relay.move_to(0.87), Ok(()));
+        // The camera loses a command that comes sooner than 45 ms after another one.
+        let before = std::time::Instant::now();
         assert!(relay.move_to(0.0).unwrap_err().contains("503"));
+        assert!(before.elapsed().as_millis() >= 55);
         let assist = |peaking, focal_length| {
             Ok(Assist {
                 peaking,

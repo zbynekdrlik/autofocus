@@ -3,8 +3,8 @@
 Description=autofocus: keeps a person sharp on the camera of this box
 Documentation=https://github.com/zbynekdrlik/autofocus
 After=network.target vcapture.service bkshading-relay.service
-StartLimitIntervalSec=300
-StartLimitBurst=20
+# Never give up: the relay, the identity file or the port may come late.
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/local/bin/autofocus

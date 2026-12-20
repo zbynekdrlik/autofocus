@@ -19,6 +19,7 @@ struct Status {
     version: String,
     state: String,
     machine: Machine,
+    problems: Vec<String>,
     autofocus: Report,
 }
 
@@ -129,7 +130,7 @@ fn App() -> impl IntoView {
     spawn_local(follow(status));
 
     let on = move || status.with(|s| s.as_ref().is_some_and(|s| s.state == "on"));
-    let problem = move || status.with(|s| s.as_ref().and_then(|s| s.autofocus.problem.clone()));
+    let problem = move || status.with(|s| s.as_ref().map(|s| s.problems.join(". ")).filter(|p| !p.is_empty()));
     let toggle = move |_| {
         let want = !on();
         switching.set(true);

@@ -57,7 +57,8 @@ impl Eye {
         config: &Config,
     ) -> Result<Sight, String> {
         let region = if config.follow_face {
-            if now >= self.next_find {
+            // Also when the clock went back.
+            if now >= self.next_find || now + FIND_EVERY_MS < self.next_find {
                 self.next_find = now + FIND_EVERY_MS;
                 self.find(now, picture, config)?;
             }
@@ -88,6 +89,7 @@ impl Eye {
                 sharpness,
                 brightness,
                 size,
+                zooming: false,
             }),
             None => Sight::NoFace { detail: None },
         })

@@ -11,6 +11,7 @@ use axum::routing::{get, put};
 use axum::{Json, Router};
 use rig_service::{Machine, PowerState, state_from_json};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
@@ -29,6 +30,8 @@ pub struct Service {
     run_id: String,
     wanted: watch::Sender<Wanted>,
     report: watch::Sender<Report>,
+    /// What does not work beside the engine, by its source.
+    notes: watch::Sender<BTreeMap<&'static str, String>>,
     /// One change at a time.
     changing: Mutex<()>,
 }
@@ -42,6 +45,7 @@ impl Service {
             run_id,
             wanted: watch::Sender::new(wanted),
             report: watch::Sender::new(Report::default()),
+            notes: watch::Sender::default(),
             changing: Mutex::new(()),
         })
     }
@@ -70,10 +74,34 @@ impl Service {
         });
     }
 
-    /// Save and apply the on/off state. `caller` is for the log.
+    /// Say in the status that something of `source` does not work, or that it works again.
+    pub fn note(&self, source: &'static str, problem: Option<String>) {
+        self.notes.send_if_modified(|notes| {
+            let changed = notes.get(source) != problem.as_ref();
+            match problem {
+                Some(problem) if changed => {
+                    tracing::warn!(source, problem, "problem");
+                    notes.insert(source, problem);
+                }
+                None if changed => {
+                    tracing::info!(source, "works again");
+                    notes.remove(source);
+                }
+                _ => {}
+            }
+            changed
+        });
+    }
+
+    /// Save and apply the on/off state. `caller` is for the log. Off always applies: an error then
+    /// only says that it will not survive a restart.
     pub fn switch(&self, state: PowerState, caller: &str) -> Result<(), String> {
         let _change = self.change();
-        self.store.save_state(state)?;
+        let saved = self.store.save_state(state);
+        self.note("settings", saved.as_ref().err().cloned());
+        if state == PowerState::On {
+            saved.clone()?;
+        }
         let before = self.wanted.borrow().state;
         self.wanted.send_modify(|w| w.state = state);
         tracing::info!(
@@ -82,7 +110,7 @@ impl Service {
             after = state.name(),
             "state changed"
         );
-        Ok(())
+        saved
     }
 
     fn change(&self) -> MutexGuard<'_, ()> {
@@ -92,15 +120,22 @@ impl Service {
     fn status(&self) -> Value {
         let state = self.wanted.borrow().state;
         let report = self.report.borrow().clone();
-        let problems: Vec<_> = match state {
+        let mut problems: Vec<String> = match state {
             PowerState::On => report.problem.iter().cloned().collect(),
             PowerState::Off => Vec::new(),
+        };
+        let works = problems.is_empty();
+        problems.extend(self.notes.borrow().values().cloned());
+        let health = match (works, problems.is_empty()) {
+            (false, _) => "bad",
+            (true, false) => "warn",
+            (true, true) => "ok",
         };
         json!({
             "app": "autofocus",
             "version": env!("CARGO_PKG_VERSION"),
             "run_id": self.run_id,
-            "health": if problems.is_empty() { "ok" } else { "bad" },
+            "health": health,
             "problems": problems,
             "contract": rig_service::CONTRACT,
             "machine": self.machine,
@@ -232,6 +267,7 @@ async fn ws(State(service): Shared, upgrade: WebSocketUpgrade) -> Response {
 async fn push_status(mut socket: WebSocket, service: Arc<Service>) {
     let mut wanted = service.wanted.subscribe();
     let mut report = service.report.subscribe();
+    let mut notes = service.notes.subscribe();
     loop {
         let text = service.status().to_string();
         if socket.send(Message::Text(text.into())).await.is_err() {
@@ -241,6 +277,7 @@ async fn push_status(mut socket: WebSocket, service: Arc<Service>) {
             tokio::select! {
                 changed = wanted.changed() => if changed.is_ok() { break } else { return },
                 changed = report.changed() => if changed.is_ok() { break } else { return },
+                changed = notes.changed() => if changed.is_ok() { break } else { return },
                 message = socket.recv() => match message {
                     Some(Ok(_)) => {}
                     _ => return,

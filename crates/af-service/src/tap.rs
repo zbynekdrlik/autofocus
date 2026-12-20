@@ -6,30 +6,57 @@ use af_api::config::{Config, HEIGHT, WIDTH};
 use af_core::sharpness::Region;
 use frame_tap::{TapError, TapFrame, TapReader};
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// No new frame for this long means that the camera sends no picture.
 const NO_PICTURE: Duration = Duration::from_secs(2);
 
-/// The focal length in hundredths of a millimetre, 0 while it is not known.
+/// After a change the zoom counts as moving for this long: it is read twice a second.
+const ZOOMING: Duration = Duration::from_millis(1200);
+/// A reading this old no longer counts, the zoom may have moved since.
+const OLD: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    millimetres: f64,
+    read: Instant,
+    changed: Option<Instant>,
+}
+
+/// The focal length of the lens, read by one thread and used by another.
 #[derive(Debug, Clone, Default)]
-pub struct FocalLength(Arc<AtomicU64>);
+pub struct FocalLength(Arc<Mutex<Option<Reading>>>);
 
 impl FocalLength {
-    /// Take a reading. A missing one is never a zoom change, so the last one stays.
-    pub fn set(&self, millimetres: Option<f64>) {
-        if let Some(mm) = millimetres {
-            self.0.store((mm * 100.0) as u64, Ordering::Relaxed);
-        }
+    fn lock(&self) -> MutexGuard<'_, Option<Reading>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn get(&self) -> Option<f64> {
-        match self.0.load(Ordering::Relaxed) {
-            0 => None,
-            value => Some(value as f64 / 100.0),
-        }
+    /// Take a reading. A missing one is never a zoom change, but it makes the last one older.
+    pub fn set(&self, millimetres: Option<f64>) {
+        let Some(millimetres) = millimetres else {
+            return;
+        };
+        let now = Instant::now();
+        let mut reading = self.lock();
+        let changed = match *reading {
+            Some(old) if old.millimetres == millimetres => old.changed,
+            Some(_) => Some(now),
+            None => None,
+        };
+        *reading = Some(Reading {
+            millimetres,
+            read: now,
+            changed,
+        });
+    }
+
+    /// The focal length and whether the zoom is moving, if it was read lately.
+    fn get(&self) -> Option<(f64, bool)> {
+        let reading = (*self.lock())?;
+        let zooming = reading.changed.is_some_and(|c| c.elapsed() < ZOOMING);
+        (reading.read.elapsed() < OLD).then_some((reading.millimetres, zooming))
     }
 }
 
@@ -74,8 +101,12 @@ impl Picture for Shared<'_> {
 impl Frames for Tap {
     fn next(&mut self, config: &Config) -> Result<(u64, Sight), String> {
         let asked = Instant::now();
+        let mut why = "no picture from the camera";
         loop {
             let left = NO_PICTURE.saturating_sub(asked.elapsed());
+            if left.is_zero() {
+                return Err(why.into());
+            }
             let frame = self.reader.next(left).map_err(|e| e.to_string())?;
             let Some(frame) = frame else {
                 return Err("no picture from the camera".into());
@@ -83,9 +114,7 @@ impl Frames for Tap {
             let info = *frame.info();
             // A camera with 25 or 30 pictures a second: the same picture again says nothing new.
             if info.content_hash != 0 && info.content_hash == self.last_picture {
-                if left.is_zero() {
-                    return Err("the picture does not change".into());
-                }
+                why = "the picture does not change";
                 continue;
             }
             self.last_picture = info.content_hash;
@@ -95,12 +124,13 @@ impl Frames for Tap {
                 Ok(mut measured) => {
                     if let Sight::Measured(frame) = &mut measured {
                         let zoom = self.focal_length.get();
-                        frame.size = frame.size.zip(zoom).map(|(size, zoom)| size / zoom);
+                        frame.size = frame.size.zip(zoom).map(|(size, (mm, _))| size / mm);
+                        frame.zooming = zoom.is_some_and(|(_, moving)| moving);
                     }
                     return Ok((now, measured));
                 }
                 // Too slow for this frame, the next one is there already.
-                Err(_) if picture.late => tracing::debug!("a frame was overwritten while read"),
+                Err(_) if picture.late => why = "this box is too busy to read the frames in time",
                 Err(e) => return Err(e),
             }
         }

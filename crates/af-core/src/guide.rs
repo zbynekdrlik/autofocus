@@ -98,7 +98,17 @@ const TURN: f64 = 0.45;
 /// How long after a move the next one counts as going on.
 const SAME_WAY_MS: u64 = 600;
 /// Time between two corrections.
-const COMMAND_MS: u64 = 120;
+/// Long enough to read before each one whether the operator has moved the lens.
+const COMMAND_MS: u64 = 165;
+/// The operator's focus is taken as sharp. It is measured for this long, and kept until this part
+/// of its sharpness is left for this long.
+const CONTENT_LEARN_MS: u64 = 500;
+const CONTENT: f64 = 0.65;
+const CONTENT_LOST_MS: u64 = 600;
+/// The zoom is noticed this late at most.
+const ZOOM_LAG_MS: u64 = 700;
+/// Less sharpness than this says only that it is blurred.
+const LEAST: f64 = 1.0;
 /// Bigger faces show coarser detail, see `controller`.
 const SIZE_POWER: f64 = 1.5;
 
@@ -228,6 +238,17 @@ pub struct Guide {
     going: f64,
     probe_since: Option<u64>,
     unsure: bool,
+    content: Option<Content>,
+    zoomed: bool,
+    /// The shifts of the last moments, for when a zoom is noticed.
+    shifts: VecDeque<(u64, f64)>,
+}
+
+/// The operator has chosen this focus: no test moves until it is clearly lost.
+#[derive(Debug, Clone, Copy)]
+struct Content {
+    since: Option<u64>,
+    lost_since: Option<u64>,
 }
 
 impl Guide {
@@ -256,11 +277,33 @@ impl Guide {
             going: 0.0,
             probe_since: None,
             unsure: true,
+            content: None,
+            zoomed: false,
+            shifts: VecDeque::new(),
         }
     }
 
-    /// Start at the focus position the lens has now.
+    /// Go on from a focus position that the operator chose.
     pub fn enable(&mut self, focus: f64) {
+        self.take_over(focus);
+        self.unsure = false;
+        self.content = Some(Content {
+            since: None,
+            lost_since: None,
+        });
+    }
+
+    /// Measure the largest travel from here, not from where it was enabled last.
+    pub fn set_anchor(&mut self, anchor: f64) {
+        self.anchor = anchor;
+    }
+
+    /// Start at the focus position the lens has now. It may be out of focus.
+    pub fn take_over(&mut self, focus: f64) {
+        self.content = None;
+        self.zoomed = false;
+        self.shifts.clear();
+        self.next_command = 0;
         self.on = true;
         self.anchor = focus;
         self.lens = VecDeque::from([(0, focus)]);
@@ -280,8 +323,10 @@ impl Guide {
     /// There is no face. Returns where the lens should go if it stands on a test position.
     pub fn pause(&mut self, now: u64) -> Option<f64> {
         self.last = None;
-        self.scan = None;
-        self.lost_since = None;
+        if self.scan.is_some() {
+            // The face may be back in a moment: go on then.
+            return None;
+        }
         let rest = self.offset + self.shift;
         self.on.then(|| self.command(now, rest)).flatten()
     }
@@ -290,7 +335,7 @@ impl Guide {
     /// When that place is blurred too, the lens looks where faces usually were sharp: a face that
     /// is blurred enough is not found, so nothing else would ever bring it back.
     pub fn look_around(&mut self, now: u64, detail: Option<f64>) -> Option<f64> {
-        if !self.on || !self.met {
+        if !self.on || !self.met || self.content.is_some() {
             return None;
         }
         let Some(blind) = &mut self.blind else {
@@ -303,9 +348,10 @@ impl Guide {
             return None;
         };
         if blind.order.is_empty() {
-            let sharp = detail.is_none_or(|d| d.ln() > self.best + LOST.ln());
+            let sharp = detail.is_none_or(|d| d.max(LEAST).ln() > self.best + LOST.ln());
             blind.blurred = if sharp { 0 } else { blind.blurred + 1 };
-            let ready = now - blind.since >= blind.wait_ms && blind.blurred >= BLIND_PICTURES;
+            let ready =
+                now.saturating_sub(blind.since) >= blind.wait_ms && blind.blurred >= BLIND_PICTURES;
             if !ready {
                 return None;
             }
@@ -314,7 +360,8 @@ impl Guide {
             // The last sharp place once more at the end: it stays there if nobody is found.
             blind.order.splice(0..0, self.places.last);
             blind.since = now;
-        } else if now - blind.since < BLIND_PLACE_MS {
+            self.scan = None;
+        } else if now.saturating_sub(blind.since) < BLIND_PLACE_MS {
             return None;
         }
         let next = blind.order.pop()?;
@@ -357,15 +404,32 @@ impl Guide {
 
     /// Take one frame. Returns the position the lens should move to, if it should move.
     pub fn on_frame(&mut self, now: u64, frame: Frame) -> Option<f64> {
-        let usable = frame.sharpness.is_finite() && frame.sharpness > 0.0;
-        if !self.on || !usable {
+        if !self.on || !frame.sharpness.is_finite() {
             return None;
         }
         let size = frame.size.filter(|s| s.is_finite() && *s > 0.0);
+        if let Some(size) = size {
+            if frame.zooming {
+                return self.zoom(now);
+            }
+            if std::mem::take(&mut self.zoomed) {
+                // The same distance as before the zoom, with the size it has now.
+                self.first_size = Some(size / (1.0 + self.shift / self.cfg.size_gain));
+                self.forget();
+            }
+        }
         let grown = size.map_or(1.0, |s| s / *self.first_size.get_or_insert(s));
         let shift = self.cfg.size_gain * (grown - 1.0);
         self.shift = shift;
-        let seen = (frame.sharpness * grown.powf(SIZE_POWER)).ln();
+        self.shifts.push_back((now, shift));
+        while self
+            .shifts
+            .front()
+            .is_some_and(|s| s.0 + ZOOM_LAG_MS < now && self.shifts.len() > 1)
+        {
+            self.shifts.pop_front();
+        }
+        let seen = (frame.sharpness.max(LEAST) * grown.powf(SIZE_POWER)).ln();
 
         self.blind = None;
         self.met = true;
@@ -378,6 +442,9 @@ impl Guide {
         }
         let dt = self.last.map_or(33.0, |l| now.saturating_sub(l) as f64);
         self.last = Some(now);
+        if let Some(content) = self.content {
+            return self.stay(now, content, dt, seen);
+        }
         self.learn(dt.min(200.0), shown - shift, seen);
         let spread = self.estimate(dt.min(200.0));
         self.now_seen += (dt / SEEN_MS).min(1.0) * (seen - self.now_seen);
@@ -388,7 +455,7 @@ impl Guide {
             self.places.sharp_at(shown, dt.min(200.0), apart);
         }
         if self.lost {
-            if now - *self.lost_since.get_or_insert(now) >= PATIENCE_MS {
+            if now.saturating_sub(*self.lost_since.get_or_insert(now)) >= PATIENCE_MS {
                 let scan = Scan {
                     middle: self.sharp_offset,
                     index: 0,
@@ -413,7 +480,7 @@ impl Guide {
         if self.unsure {
             let since = *self.probe_since.get_or_insert(now);
             // One side, the other side, and again.
-            let side = if ((now - since) / PROBE_MS).is_multiple_of(2) {
+            let side = if (now.saturating_sub(since) / PROBE_MS).is_multiple_of(2) {
                 1.0
             } else {
                 -1.0
@@ -424,6 +491,46 @@ impl Guide {
             self.probe_since = None;
         }
         self.command(now, target)
+    }
+
+    /// The zoom moves: go back to the distance from before it and wait.
+    fn zoom(&mut self, now: u64) -> Option<f64> {
+        self.last = None;
+        if !std::mem::replace(&mut self.zoomed, true) {
+            self.scan = None;
+            self.shift = self.shifts.front().map_or(self.shift, |s| s.1);
+            return self.command(now, self.offset + self.shift);
+        }
+        None
+    }
+
+    /// Keep the operator's focus on the person, without any test move, until it is clearly lost.
+    fn stay(&mut self, now: u64, mut content: Content, dt: f64, seen: f64) -> Option<f64> {
+        let first = content.since.is_none();
+        let since = *content.since.get_or_insert(now);
+        self.now_seen = if first {
+            seen
+        } else {
+            self.now_seen + (dt / SEEN_MS).min(1.0) * (seen - self.now_seen)
+        };
+        if now.saturating_sub(since) < CONTENT_LEARN_MS {
+            self.best = self.now_seen;
+        } else if self.now_seen < self.best + CONTENT.ln() {
+            let lost = *content.lost_since.get_or_insert(now);
+            if now.saturating_sub(lost) >= CONTENT_LOST_MS {
+                self.forget();
+                self.content = None;
+                return None;
+            }
+        } else {
+            content.lost_since = None;
+            self.best = self.best.max(self.now_seen);
+        }
+        self.content = Some(content);
+        if now < self.next_command {
+            return None;
+        }
+        self.command(now, self.offset + self.shift)
     }
 
     /// Send the lens somewhere, if it is worth a move.
@@ -448,7 +555,7 @@ impl Guide {
 
     /// Measure one position of the scan, then go to the next one or stop at the sharpest.
     fn scan(&mut self, now: u64, mut scan: Scan, seen: f64, shift: f64) -> Option<f64> {
-        let age = now - scan.since;
+        let age = now.saturating_sub(scan.since);
         if age < self.cfg.delay_ms + SCAN_SETTLE_MS {
             return None;
         }
@@ -546,6 +653,11 @@ impl Guide {
         for (i, t) in self.trials.iter_mut().enumerate() {
             *t = old[(i as isize + steps).clamp(0, end) as usize];
         }
-        self.offset += steps as f64 * self.step();
+        // Beyond the travel there is nothing to find.
+        let (low, high) = (
+            self.anchor - self.cfg.max_travel - self.shift,
+            self.anchor + self.cfg.max_travel - self.shift,
+        );
+        self.offset = (self.offset + steps as f64 * self.step()).clamp(low, high);
     }
 }

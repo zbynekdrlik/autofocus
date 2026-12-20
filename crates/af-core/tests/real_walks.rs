@@ -133,7 +133,7 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
     };
     let mut lens = start(0) + world.start;
     let mut controller = Guide::new(Config::default());
-    controller.enable(lens);
+    controller.take_over(lens);
     let mut target = Target::new(1920, 1080, 600);
     let mut face_moves = Wander::new(seed, world.face_noise, 0.4);
     let mut size_error = Wander::new(seed + 100, world.size_error, 6.0);
@@ -197,6 +197,7 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
             sharpness,
             brightness: 80.0,
             size: Some(size(&face)),
+            zooming: false,
         };
         if let Some(focus) = controller.on_frame(now, frame) {
             command(focus);
