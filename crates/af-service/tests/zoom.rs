@@ -529,3 +529,23 @@ fn a_second_turn_just_before_a_zoom_is_not_undone() {
         }
     }
 }
+
+#[test]
+fn turned_sharp_and_then_zoomed_far_it_does_not_stay_blurred() {
+    for (turn, pause) in [(10, 300), (10, 600), (20, 600)] {
+        for phase in 0..16 {
+            let mut rig = Rig::new(150.0, 0.0);
+            rig.run(phase * 33);
+            for i in (0..turn).rev() {
+                let left = f64::from(i) / f64::from(turn);
+                rig.lens.set(rig.best() + 0.03 * left);
+                rig.run(100);
+            }
+            rig.run(pause);
+            rig.zoom_to(260.0, 1500);
+            rig.run(9000);
+            let case = format!("{turn} steps, {pause} ms, phase {phase}");
+            assert!(rig.away() < FOUND, "{case}: {:.2}", rig.away());
+        }
+    }
+}
