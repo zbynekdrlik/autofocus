@@ -30,3 +30,42 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  page:
+    name: Web page in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.22.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            crates/af-ui -> target
+      # The page is its own workspace, so the job above never compiles it.
+      - name: Format, clippy, tests
+        working-directory: crates/af-ui
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+          cargo test --locked
+      - name: Build the page
+        working-directory: crates/af-ui
+        run: trunk build --release --locked
+      - name: Build the service with the page
+        run: |
+          cargo clippy --locked -p af-service --all-targets --features ui -- -D warnings
+          cargo build --locked -p af-service --features ui --example simulated
+      - name: Browser tests
+        working-directory: crates/af-ui/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test

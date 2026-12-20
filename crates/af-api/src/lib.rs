@@ -1,0 +1,33 @@
+//! What the autofocus service and its web page say to each other: the settings and the live
+//! report. No input or output, so it also builds for the browser.
+
+pub mod config;
+
+use serde::{Deserialize, Serialize};
+
+/// What autofocus is doing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Activity {
+    #[default]
+    Off,
+    /// On, but without a lens or without frames.
+    Waiting,
+    /// The picture is sharp and the lens rests.
+    Holding,
+    Searching,
+}
+
+/// The live part of the status.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub activity: Activity,
+    /// The focus position, when it is known.
+    pub focus: Option<f64>,
+    /// Sharpness of the last frame.
+    pub sharpness: Option<f64>,
+    /// Lens moves since the service started.
+    pub moves: u64,
+    /// Why autofocus cannot work now.
+    pub problem: Option<String>,
+}

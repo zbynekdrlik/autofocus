@@ -1,0 +1,79 @@
+//! The real service with a simulated lens and picture, for the page and its tests.
+//!
+//! `cargo run -p af-service --features ui --example simulated -- <listen> <settings dir>`
+//! The subject walks forth and back, once in 20 seconds.
+
+use af_core::controller::Frame;
+use af_core::sharpness::Region;
+use af_service::api::{Service, Wanted, router};
+use af_service::engine::Lens;
+use af_service::runner::{Frames, run};
+use af_service::store::Store;
+use rig_service::Machine;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const START: f64 = 0.87;
+
+#[derive(Clone)]
+struct Stage {
+    began: Instant,
+    focus: Arc<Mutex<f64>>,
+}
+
+impl Lens for Stage {
+    fn position(&self) -> Result<f64, String> {
+        Ok(*self.focus.lock().expect("no thread panics"))
+    }
+
+    fn move_to(&self, focus: f64) -> Result<(), String> {
+        *self.focus.lock().expect("no thread panics") = focus;
+        Ok(())
+    }
+}
+
+impl Frames for Stage {
+    fn next(&mut self, _: Region) -> Result<(u64, Frame), String> {
+        std::thread::sleep(Duration::from_millis(33));
+        let t = self.began.elapsed();
+        let subject = START + 0.02 * (t.as_secs_f64() * std::f64::consts::TAU / 20.0).sin();
+        let away = (self.position()? - subject) / 0.0129;
+        let frame = Frame {
+            sharpness: 780.0 / (1.0 + away * away),
+            brightness: 60.0,
+        };
+        Ok((t.as_millis() as u64, frame))
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    let (Some(listen), Some(dir)) = (args.next(), args.next()) else {
+        return Err("usage: simulated <listen> <settings dir>".into());
+    };
+    let store = Store::new(dir);
+    let wanted = Wanted {
+        state: store.state()?,
+        config: store.config()?,
+    };
+    let machine = Machine {
+        name: "simulated".into(),
+        addresses: vec![],
+    };
+    let service = Service::new(store, machine, "simulated".into(), wanted);
+    let stage = Stage {
+        began: Instant::now(),
+        focus: Arc::new(Mutex::new(START)),
+    };
+    let (looped, runtime) = (service.clone(), tokio::runtime::Handle::current());
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        run(&looped, stage.clone(), || Ok(stage.clone()))
+    });
+    let listener = tokio::net::TcpListener::bind(&listen).await?;
+    println!("simulated autofocus on http://{listen}");
+    let app = router(service).into_make_service_with_connect_info::<SocketAddr>();
+    Ok(axum::serve(listener, app).await?)
+}

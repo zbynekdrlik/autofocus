@@ -1,5 +1,7 @@
 [workspace]
-members = ["crates/af-core", "crates/af-service"]
+members = ["crates/af-api", "crates/af-core", "crates/af-service"]
+# The web page: a WASM build of its own (Trunk), embedded in the service.
+exclude = ["crates/af-ui"]
 resolver = "3"
 
 [workspace.package]

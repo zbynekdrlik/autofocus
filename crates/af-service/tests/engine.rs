@@ -1,5 +1,6 @@
 //! The engine with a lens that can fail and that an operator can move.
 
+use af_api::Activity;
 use af_core::controller::{Config, Frame};
 use af_service::engine::{Engine, Lens};
 use std::cell::{Cell, RefCell};
@@ -84,13 +85,13 @@ fn it_starts_off_and_does_not_touch_the_lens() {
     let mut rig = Rig::new();
     rig.run(3000);
     assert_eq!(rig.lens.reads.get(), 0);
-    assert_eq!(rig.engine.report().activity, "off");
+    assert_eq!(rig.engine.report().activity, Activity::Off);
 }
 
 #[test]
 fn switched_on_it_follows_the_subject() {
     let mut rig = Rig::switched_on();
-    assert_eq!(rig.engine.report().activity, "holding");
+    assert_eq!(rig.engine.report().activity, Activity::Holding);
     assert_eq!(rig.moves(), 0);
     rig.subject = 0.515;
     rig.run(4000);
@@ -104,7 +105,7 @@ fn switched_on_it_follows_the_subject() {
 fn switched_off_during_a_search_it_stops_at_once() {
     let mut rig = Rig::switched_on();
     rig.subject = 0.515;
-    while rig.engine.report().activity != "searching" {
+    while rig.engine.report().activity != Activity::Searching {
         rig.run(33);
     }
     rig.engine.set_on(false);
@@ -140,7 +141,7 @@ fn a_lost_camera_is_reported_and_taken_up_again_where_it_is() {
     rig.lens.broken.set(true);
     rig.run(1500);
     let report = rig.engine.report();
-    assert_eq!(report.activity, "waiting");
+    assert_eq!(report.activity, Activity::Waiting);
     assert_eq!(report.problem.as_deref(), Some("camera gone"));
     let reads = rig.lens.reads.get();
     rig.run(5000);
@@ -151,7 +152,7 @@ fn a_lost_camera_is_reported_and_taken_up_again_where_it_is() {
     rig.subject = 0.6;
     rig.run(2000);
     let report = rig.engine.report();
-    assert_eq!((report.activity, report.problem), ("holding", None));
+    assert_eq!((report.activity, report.problem), (Activity::Holding, None));
     assert_eq!(report.focus, Some(0.6));
     assert_eq!(rig.moves(), 0);
 }
@@ -160,12 +161,12 @@ fn a_lost_camera_is_reported_and_taken_up_again_where_it_is() {
 fn a_refused_move_stops_the_search() {
     let mut rig = Rig::switched_on();
     rig.subject = 0.515;
-    while rig.engine.report().activity != "searching" {
+    while rig.engine.report().activity != Activity::Searching {
         rig.run(33);
     }
     rig.lens.broken.set(true);
     rig.run(300);
-    assert_eq!(rig.engine.report().activity, "waiting");
+    assert_eq!(rig.engine.report().activity, Activity::Waiting);
     assert_eq!(rig.engine.report().focus, None);
 }
 
@@ -177,7 +178,7 @@ fn missing_frames_are_reported_only_when_on() {
     rig.engine.set_on(true);
     rig.engine.no_frames("no picture");
     assert_eq!(rig.engine.report().problem.as_deref(), Some("no picture"));
-    assert_eq!(rig.engine.report().activity, "waiting");
+    assert_eq!(rig.engine.report().activity, Activity::Waiting);
     rig.run(1000);
     assert_eq!(rig.engine.report().problem, None);
 }

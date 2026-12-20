@@ -15,6 +15,9 @@ Switchable autofocus for the long-lens camera during the sermon. Rust, runs on t
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked
+    (cd crates/af-ui && trunk build --release --locked)
+    cargo build -p af-service --features ui --example simulated
+    (cd crates/af-ui/e2e && npm ci && npx playwright test)
 
 ## Playbook router
 

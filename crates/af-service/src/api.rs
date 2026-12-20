@@ -1,8 +1,8 @@
 //! The HTTP side: dcontroller's rig-service contract, version 2.
 
-use crate::config::Config;
-use crate::engine::Report;
 use crate::store::Store;
+use af_api::Report;
+use af_api::config::Config;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -41,13 +41,7 @@ impl Service {
             machine,
             run_id,
             wanted: watch::Sender::new(wanted),
-            report: watch::Sender::new(Report {
-                activity: "off",
-                focus: None,
-                sharpness: None,
-                moves: 0,
-                problem: None,
-            }),
+            report: watch::Sender::new(Report::default()),
             changing: Mutex::new(()),
         })
     }
@@ -55,6 +49,16 @@ impl Service {
     /// For the engine: what the operator wants, now and later.
     pub fn wanted(&self) -> watch::Receiver<Wanted> {
         self.wanted.subscribe()
+    }
+
+    /// Change what the operator wants, without saving it.
+    pub fn want(&self, wanted: Wanted) {
+        self.wanted.send_replace(wanted);
+    }
+
+    /// What the engine is doing.
+    pub fn report(&self) -> Report {
+        self.report.borrow().clone()
     }
 
     /// From the engine: what it is doing.
@@ -95,7 +99,7 @@ impl Service {
 type Shared = State<Arc<Service>>;
 
 pub fn router(service: Arc<Service>) -> Router {
-    Router::new()
+    let router = Router::new()
         .route("/api/status", get(status))
         .route("/api/state", put(put_state))
         .route("/api/config", get(get_config).put(put_config))
@@ -104,8 +108,33 @@ pub fn router(service: Arc<Service>) -> Router {
             "/api/sources",
             get(|| async { Json(json!({"errors": []})) }),
         )
-        .route("/api/ws", get(ws))
-        .with_state(service)
+        .route("/api/ws", get(ws));
+    #[cfg(feature = "ui")]
+    let router = router.fallback(page);
+    router.with_state(service)
+}
+
+/// The web page, built by Trunk.
+#[cfg(feature = "ui")]
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../af-ui/dist"]
+struct Page;
+
+#[cfg(feature = "ui")]
+async fn page(uri: axum::http::Uri) -> Response {
+    let path = match uri.path().trim_start_matches('/') {
+        "" => "index.html",
+        path => path,
+    };
+    let Some(file) = Page::get(path) else {
+        return refuse(StatusCode::NOT_FOUND, "no such page");
+    };
+    // The browser must ask every time: after an update it would keep the old page.
+    let headers = [
+        (header::CONTENT_TYPE, file.metadata.mimetype().to_owned()),
+        (header::CACHE_CONTROL, "no-cache".to_owned()),
+    ];
+    (headers, file.data).into_response()
 }
 
 async fn status(State(service): Shared) -> Json<Value> {

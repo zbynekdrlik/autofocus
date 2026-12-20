@@ -1,6 +1,6 @@
 //! Settings and the on/off state on disk.
 
-use crate::config::Config;
+use af_api::config::Config;
 use rig_service::{PowerState, state_from_json, state_json};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};

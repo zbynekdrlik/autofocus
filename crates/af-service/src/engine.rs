@@ -1,7 +1,7 @@
 //! Joins the controller with the lens: follows the operator and survives a lost camera.
 
-use af_core::controller::{self, Activity, Controller, Frame};
-use serde::Serialize;
+use af_api::{Activity, Report};
+use af_core::controller::{self, Controller, Frame};
 
 /// Something that can tell and set the focus position, `0..1`.
 pub trait Lens {
@@ -18,21 +18,6 @@ const BREAK_MS: u64 = 1000;
 /// The lens settles within 0.0001 of a command and its smallest step is 0.0006. A bigger
 /// difference means that somebody else moved it.
 const MOVED: f64 = 0.0015;
-
-/// What autofocus is doing.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Report {
-    /// `off`, `waiting` (no lens or no frames), `holding` or `searching`.
-    pub activity: &'static str,
-    /// The focus position, when it is known.
-    pub focus: Option<f64>,
-    /// Sharpness of the last frame.
-    pub sharpness: Option<f64>,
-    /// Lens moves since the service started.
-    pub moves: u64,
-    /// Why autofocus cannot work now.
-    pub problem: Option<String>,
-}
 
 pub struct Engine<L> {
     lens: L,
@@ -122,10 +107,10 @@ impl<L: Lens> Engine<L> {
 
     pub fn report(&self) -> Report {
         let activity = match (self.on, self.focus, self.controller.activity()) {
-            (false, _, _) => "off",
-            (true, None, _) | (true, _, Activity::Off) => "waiting",
-            (true, _, Activity::Holding) => "holding",
-            (true, _, Activity::Searching) => "searching",
+            (false, _, _) => Activity::Off,
+            (true, None, _) | (true, _, controller::Activity::Off) => Activity::Waiting,
+            (true, _, controller::Activity::Holding) => Activity::Holding,
+            (true, _, controller::Activity::Searching) => Activity::Searching,
         };
         Report {
             activity,
@@ -139,7 +124,7 @@ impl<L: Lens> Engine<L> {
     fn read_is_due(&self, now: u64) -> bool {
         now >= self.next_read
             && (self.focus.is_none()
-                || (self.controller.activity() == Activity::Holding
+                || (self.controller.activity() == controller::Activity::Holding
                     && now >= self.last_move + ARRIVED_MS))
     }
 

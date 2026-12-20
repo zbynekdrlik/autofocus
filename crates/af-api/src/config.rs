@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 /// The grabber always delivers this size.
 pub const WIDTH: usize = 1920;
 pub const HEIGHT: usize = 1080;
-const MIN_SIDE: usize = 64;
+/// The smallest side of the area.
+pub const MIN_SIDE: usize = 64;
 
 /// The part of the picture that has to be sharp, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

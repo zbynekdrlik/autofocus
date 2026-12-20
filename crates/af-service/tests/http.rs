@@ -1,8 +1,9 @@
 //! The HTTP side, and the relay client against a relay that speaks the agreed route.
 
+use af_api::config::Config;
+use af_api::{Activity, Report};
 use af_service::api::{Service, Wanted, router};
-use af_service::config::Config;
-use af_service::engine::{Lens, Report};
+use af_service::engine::Lens;
 use af_service::relay::Relay;
 use af_service::store::Store;
 use axum::Router;
@@ -109,7 +110,7 @@ async fn a_problem_makes_the_service_bad_only_while_it_is_on() {
     let dir = Dir::new("problem");
     let service = service(&dir);
     service.publish(Report {
-        activity: "waiting",
+        activity: Activity::Waiting,
         focus: None,
         sharpness: None,
         moves: 0,
