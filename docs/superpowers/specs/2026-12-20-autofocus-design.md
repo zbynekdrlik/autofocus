@@ -31,6 +31,8 @@ The first version rested, searched with three positions when sharpness dropped, 
 
 7. **Zooming:** the lens is not parfocal, and its zoom has play: the same focal length needs a focus up to 0.012 farther when it was reached by zooming out (measured on 20.12.2026, `af-core/src/lens.rs`). While the zoom moves, the person counts as standing still and the focus follows the curve of that direction. Afterwards the estimator finds the rest. The sharp range gets narrower with the 1.8th power of the focal length, so all steps and limits scale with it.
 
+   **The lens is deaf while it is zoomed** (LUMIX 100-300 II, measured on 20.12.2026): it ignores focus commands without an error until 0.5-2 s after the zoom rests, and moves its focus by itself, by up to 0.045. So a zoom on air cannot stay sharp all the way with this lens. Autofocus sends the position from the curve until it is taken, and does not take that movement for the operator's hand.
+
 Sharpness is fine detail in percent of coarse detail, so that a turned head and the light cancel out, and it is compared between near and far faces as `sharpness * size^1.5`.
 
 Without the face size (a fixed area, or no focal length from the relay) the first version still steers (`controller.rs`).
@@ -77,4 +79,4 @@ Not yet tried on a camera.
 - Other lenses: the zoom curves and widths in `af-core/src/lens.rs` are those of the cam5 lens.
 - Follow a person from behind and from the side, not only a face.
 - Nothing of the new estimator was tried on a camera yet.
-- A person who walks far at 290 mm: the sharp range is about five times narrower than at 150 mm, and the replay keeps them sharp only a bit more than half of the time. Standing is fine (96 %).
+- A person who walks far at 290 mm: the sharp range is about three times narrower than at 150 mm, and the replay keeps them sharp only a bit more than half of the time. Standing is fine (96 %).

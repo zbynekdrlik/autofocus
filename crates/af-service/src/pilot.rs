@@ -45,6 +45,15 @@ impl Pilot {
         self.keep(focus);
     }
 
+    /// The lens is at this position, but nobody wanted it there: it was zoomed.
+    pub fn lens_is_at(&mut self, now: u64, focus: f64) {
+        if self.guided {
+            self.guide.lens_is_at(now, focus);
+        } else {
+            self.take_over(focus);
+        }
+    }
+
     /// Go on after a break with the lens at this position.
     pub fn again(&mut self, focus: f64) {
         if (focus - self.anchor).abs() > self.max_travel {

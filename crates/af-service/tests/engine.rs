@@ -186,11 +186,11 @@ fn switched_off_during_a_search_it_stops_at_once() {
 }
 
 #[test]
-fn a_resting_lens_is_read_about_once_a_second() {
+fn a_resting_lens_is_read_about_twice_a_second() {
     let mut rig = Rig::switched_on();
     let before = rig.lens.reads.get();
     rig.run(10_000);
-    assert!((9..=10).contains(&(rig.lens.reads.get() - before)));
+    assert!((18..=20).contains(&(rig.lens.reads.get() - before)));
 }
 
 #[test]
