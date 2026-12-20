@@ -22,6 +22,9 @@ struct Focus {
     deaf: Cell<u64>,
     /// Its own focus movement for each millimetre of zooming.
     drift: Cell<f64>,
+    /// Afterwards it carries out only every other command for this long.
+    moody: Cell<u64>,
+    asked: Cell<u32>,
     /// How many commands it carried out.
     taken: Cell<u32>,
 }
@@ -44,7 +47,10 @@ impl Lens for Handle {
     }
 
     fn move_to(&self, focus: f64) -> Result<(), String> {
-        if self.0.now.get() >= self.0.deaf_until.get() {
+        let (now, deaf_until) = (self.0.now.get(), self.0.deaf_until.get());
+        self.0.asked.set(self.0.asked.get() + 1);
+        let moody = now < deaf_until + self.0.moody.get() && self.0.asked.get().is_multiple_of(2);
+        if now >= deaf_until && !moody {
             self.0.set(focus);
             self.0.taken.set(self.0.taken.get() + 1);
         }
@@ -316,7 +322,7 @@ fn a_focus_chosen_just_before_a_zoom_is_kept() {
             rig.run(gap);
             let chosen = rig.lens.get() - rig.real.focus();
             rig.zoom_to(160.0, 600);
-            for ms in [2500, 4000] {
+            for ms in [1500, 5000] {
                 rig.run(ms);
                 let off = rig.lens.get() - rig.real.focus() - chosen;
                 assert!(off.abs() < 0.004, "gap {gap}, phase {phase}: {off:.4}");
@@ -327,16 +333,43 @@ fn a_focus_chosen_just_before_a_zoom_is_kept() {
 
 #[test]
 fn nobody_pulls_the_lens_out_of_a_hand_that_also_touches_the_zoom() {
-    for at in [10, 15, 20] {
-        let mut rig = Rig::new(150.0, 0.0);
-        for i in 1..=40 {
-            rig.lens.set(START - 0.001 * f64::from(i));
-            if i == at {
-                rig.mm = 153.0;
+    for mm in [153.0, 190.0] {
+        for at in [10, 15, 20] {
+            let mut rig = Rig::new(150.0, 0.0);
+            for i in 1..=40 {
+                rig.lens.set(START - 0.001 * f64::from(i));
+                if i == at {
+                    rig.mm = mm;
+                }
+                let before = rig.lens.taken.get();
+                rig.run(100);
+                let pulled = rig.lens.taken.get() != before;
+                assert!(i < 5 || !pulled, "{mm} mm at {at}: step {i}");
             }
-            let before = rig.lens.taken.get();
-            rig.run(100);
-            assert!(i < 5 || rig.lens.taken.get() == before, "{at}: step {i}");
+        }
+    }
+}
+
+#[test]
+fn a_lens_that_obeys_only_now_and_then_is_not_a_hand() {
+    for (from, to) in [
+        (110.0, 200.0),
+        (200.0, 110.0),
+        (150.0, 280.0),
+        (280.0, 150.0),
+    ] {
+        for phase in 0..8 {
+            let mut rig = Rig::new(from, 0.002);
+            rig.lens.moody.set(1500);
+            rig.run(phase * 66);
+            rig.nearer = 0.05;
+            rig.zoom_to(to, 1500);
+            rig.run(2500);
+            assert!(
+                rig.away() < 0.8,
+                "{from} to {to}, phase {phase}: {:.2}",
+                rig.away()
+            );
         }
     }
 }
@@ -344,7 +377,8 @@ fn nobody_pulls_the_lens_out_of_a_hand_that_also_touches_the_zoom() {
 #[test]
 fn a_hand_on_the_focus_after_a_zoom_is_noticed() {
     // One quick turn, and slow ones, at every time between two readings.
-    for after in [800, 1000, 1400, 1800, 3000] {
+    // The zoom is read up to 0.5 s late, and the lens drifts. So any earlier nobody can tell.
+    for after in [1000, 1400, 1800, 3000] {
         for phase in 0..8 {
             for steps in [1, 8, 15] {
                 let mut rig = Rig::new(150.0, 0.0);

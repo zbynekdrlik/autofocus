@@ -306,6 +306,11 @@ impl Guide {
 
     /// The lens is at this position and not where it was sent. What was learnt still holds.
     pub fn lens_is_at(&mut self, now: u64, focus: f64) {
+        // A command of this moment was not sent.
+        while self.lens.back().is_some_and(|l| l.0 >= now) {
+            self.lens.pop_back();
+        }
+        self.next_command = self.next_command.min(now);
         self.lens
             .push_back((now.saturating_sub(self.cfg.delay_ms), focus));
         self.astray = true;
