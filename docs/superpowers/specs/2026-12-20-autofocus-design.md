@@ -30,7 +30,21 @@ Safety: focus never leaves a fixed travel around the position where autofocus wa
 - The camera's own `doAutoFocus`: one shot over the camera's own decision; hunts visibly and cannot be bounded. Not tried.
 - Everything on strih-snv: about 150 ms more delay per measurement.
 
-Existing software, searched on 20.12.2026 (crates.io, GitHub, web): nothing found that drives a Blackmagic lens from an HDMI picture. The `cameras` crate has a contrast autofocus example for USB cameras only; libcamera has one inside its Raspberry Pi driver. Neither was read in detail. HTTP and the frame tap use existing crates; the controller is ours.
+## Existing software (searched on 20.12.2026)
+
+No project was found that drives a Blackmagic lens from an HDMI picture; the GitHub hits for "autofocus" are small demos or other topics. The professional reference is the autofocus of libcamera for Raspberry Pi (`src/ipa/rpi/controller/rpi/af.cpp`), whose contrast part was read:
+
+| libcamera | Here |
+|---|---|
+| Parabola through three measurements | Same, on `1/S`, which fits the cam5 data |
+| Waits between a lens step and its measurement | Same, from the measured delay |
+| A change of brightness or colour is a scene change: wait until it is steady, then scan | Taken over for brightness: an iris or ISO change by shading never looks like lost focus |
+| Reports "failed" when the final contrast is poor | To do, with the status of the service |
+| Limits the speed of the lens | Bounded step now; a smooth move to do if jumps are visible on air |
+| Scans the whole range, starts from a 25 % loss | Not taken: a visible sweep is not acceptable on air, so a small search starts from an 8 % loss |
+| Phase detection | Not possible from an HDMI picture |
+
+The code is ours, written from the idea; nothing was copied.
 
 ## Simulated result
 

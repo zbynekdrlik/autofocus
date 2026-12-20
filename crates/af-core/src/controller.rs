@@ -1,6 +1,6 @@
 //! Decides when the lens moves and where.
 //!
-//! [`Controller::on_frame`] takes the sharpness of each frame and returns a focus position when
+//! [`Controller::on_frame`] takes the measurements of each frame and returns a focus position when
 //! the lens should move. Time is the capture time of the frame in milliseconds, on the same clock
 //! for every call.
 
@@ -25,6 +25,8 @@ pub struct Config {
     pub drop_ms: u64,
     /// Relative difference of sharpness that says nothing.
     pub noise: f64,
+    /// Relative change of brightness that makes sharpness before and after it incomparable.
+    pub light_change: f64,
     /// Rounds in a row without a peak before giving up until the next loss.
     pub max_lost: u32,
 }
@@ -42,9 +44,18 @@ impl Default for Config {
             drop: 0.08,
             drop_ms: 150,
             noise: 0.03,
+            light_change: 0.1,
             max_lost: 8,
         }
     }
+}
+
+/// What was measured in the chosen region of one frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub sharpness: f64,
+    /// Mean luma.
+    pub brightness: f64,
 }
 
 /// Mean sharpness at one focus position, without the frames that may not show it yet.
@@ -134,6 +145,10 @@ pub struct Controller {
     /// Where the subject moved last, `1.0` or `-1.0`. Positions are measured in this order, so the
     /// lens goes with the subject and not away from it.
     direction: f64,
+    /// Brightness since the last light change.
+    light: Option<f64>,
+    /// The light changed: search once it is steady, the subject may have moved meanwhile.
+    check: bool,
 }
 
 impl Controller {
@@ -144,6 +159,8 @@ impl Controller {
             anchor: 0.0,
             centre: 0.0,
             direction: 1.0,
+            light: None,
+            check: false,
         }
     }
 
@@ -152,6 +169,8 @@ impl Controller {
     pub fn enable(&mut self, focus: f64) {
         self.anchor = focus;
         self.centre = focus;
+        self.light = None;
+        self.check = false;
         self.state = State::Settle(Measurement::default());
     }
 
@@ -169,21 +188,35 @@ impl Controller {
     }
 
     /// Take one frame. Returns the position the lens should move to, if it should move.
-    pub fn on_frame(&mut self, now: u64, sharpness: f64) -> Option<f64> {
-        if !sharpness.is_finite() {
+    pub fn on_frame(&mut self, now: u64, frame: Frame) -> Option<f64> {
+        let Frame {
+            sharpness,
+            brightness,
+        } = frame;
+        if self.state == State::Off || !sharpness.is_finite() || !brightness.is_finite() {
             return None;
         }
         let cfg = self.cfg;
+        let light = *self.light.get_or_insert(brightness);
+        if (brightness - light).abs() > cfg.light_change * light {
+            self.light = Some(brightness);
+            self.check = true;
+            let searching = self.activity() == Activity::Searching;
+            let centre = self.rest(now);
+            return searching.then_some(centre);
+        }
         match &mut self.state {
             State::Off => None,
             State::Settle(m) => {
-                if let Some(mean) = m.add(now, sharpness, &cfg) {
-                    self.state = State::Hold {
-                        reference: mean,
-                        smooth: mean,
-                        low_since: None,
-                    };
+                let mean = m.add(now, sharpness, &cfg)?;
+                if std::mem::take(&mut self.check) {
+                    return Some(self.search(now, 0, Track::default()));
                 }
+                self.state = State::Hold {
+                    reference: mean,
+                    smooth: mean,
+                    low_since: None,
+                };
                 None
             }
             State::Hold {

@@ -1,6 +1,6 @@
 //! The controller against a simulated lens with the delay, curve and noise measured on cam5.
 
-use af_core::controller::{Activity, Config, Controller};
+use af_core::controller::{Activity, Config, Controller, Frame};
 use std::collections::VecDeque;
 
 /// Half width of the sharpness curve of the microphone stand.
@@ -13,6 +13,8 @@ struct Rig {
     pending: VecDeque<(u64, f64)>,
     focus: f64,
     random: u64,
+    /// Exposure: brightness grows with it, sharpness with its square.
+    light: f64,
     now: u64,
     commands: Vec<f64>,
 }
@@ -30,6 +32,7 @@ impl Rig {
             pending: VecDeque::new(),
             focus: START,
             random,
+            light: 1.0,
             now: 0,
             commands: Vec::new(),
         }
@@ -54,8 +57,11 @@ impl Rig {
             self.pending.pop_front();
         }
         let sharp = 1.0 / (1.0 + ((self.focus - subject) / WIDTH).powi(2));
-        let measured = 780.0 * detail * sharp * (1.0 + 0.025 * self.noise());
-        if let Some(focus) = self.controller.on_frame(self.now, measured) {
+        let frame = Frame {
+            sharpness: 780.0 * detail * sharp * self.light.powi(2) * (1.0 + 0.025 * self.noise()),
+            brightness: 60.0 * self.light,
+        };
+        if let Some(focus) = self.controller.on_frame(self.now, frame) {
             self.commands.push(focus);
             self.pending.push_back((self.now + 104, focus));
         }
@@ -175,7 +181,49 @@ fn a_broken_measurement_is_ignored() {
     let mut controller = Controller::new(Config::default());
     controller.enable(START);
     for i in 0..300 {
-        let s = if i % 2 == 0 { f64::NAN } else { 780.0 };
-        assert_eq!(controller.on_frame(i * 33, s), None);
+        let frame = Frame {
+            sharpness: if i % 2 == 0 { f64::NAN } else { 780.0 },
+            brightness: if i % 3 == 0 { f64::NAN } else { 60.0 },
+        };
+        assert_eq!(controller.on_frame(i * 33, frame), None);
     }
+}
+
+#[test]
+fn a_light_change_during_a_search_does_not_pull_the_focus() {
+    // Close the iris at every moment of a search that a small step of the subject started.
+    for delay in 0..40 {
+        for light in [0.6, 1.5] {
+            let mut rig = Rig::new();
+            rig.run(2, |_| START, 1.0);
+            for _ in 0..delay {
+                rig.frame(START + 0.006, 1.0);
+            }
+            let before = rig.commands.len();
+            rig.light = light;
+            rig.run(5, |_| START + 0.006, 1.0);
+            for c in &rig.commands[before..] {
+                assert!(
+                    (c - START - 0.006).abs() < 0.012,
+                    "delay {delay}, light {light}: {}",
+                    c - START
+                );
+            }
+            assert!((rig.focus - START - 0.006).abs() < 0.003);
+        }
+    }
+}
+
+#[test]
+fn a_slow_fade_ends_in_focus() {
+    let mut rig = Rig::new();
+    rig.run(2, |_| START, 1.0);
+    for i in 0..150 {
+        rig.light = 1.0 - 0.7 * f64::from(i) / 150.0;
+        rig.frame(START, 1.0);
+        assert!((rig.focus - START).abs() < 0.008, "{}", rig.focus - START);
+    }
+    rig.run(5, |_| START, 1.0);
+    assert!((rig.focus - START).abs() < 0.003);
+    assert_eq!(rig.controller.activity(), Activity::Holding);
 }
