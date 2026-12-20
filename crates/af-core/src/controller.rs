@@ -1,0 +1,310 @@
+//! Decides when the lens moves and where.
+//!
+//! [`Controller::on_frame`] takes the sharpness of each frame and returns a focus position when
+//! the lens should move. Time is the capture time of the frame in milliseconds, on the same clock
+//! for every call.
+
+use crate::peak::{Peak, find_peak};
+
+/// Tuning. Focus positions and distances are the camera's normalised `0..1`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Config {
+    /// Distance of the two outer measurements from the middle one.
+    pub probe: f64,
+    /// Largest single move of the middle.
+    pub max_step: f64,
+    /// Focus never leaves this distance from where autofocus was switched on.
+    pub max_travel: f64,
+    /// Frames captured this soon after a command may not show it yet.
+    pub settle_ms: u64,
+    /// How long one position is measured.
+    pub measure_ms: u64,
+    /// Relative loss of sharpness that starts a search.
+    pub drop: f64,
+    /// How long the loss must last.
+    pub drop_ms: u64,
+    /// Relative difference of sharpness that says nothing.
+    pub noise: f64,
+    /// Rounds in a row without a peak before giving up until the next loss.
+    pub max_lost: u32,
+}
+
+impl Default for Config {
+    /// Values for the cam5 lens at the short end of its zoom, measured on 20.12.2026. The delay
+    /// from a command to the picture was 65-104 ms.
+    fn default() -> Self {
+        Self {
+            probe: 0.004,
+            max_step: 0.012,
+            max_travel: 0.05,
+            settle_ms: 120,
+            measure_ms: 50,
+            drop: 0.08,
+            drop_ms: 150,
+            noise: 0.03,
+            max_lost: 8,
+        }
+    }
+}
+
+/// Mean sharpness at one focus position, without the frames that may not show it yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Measurement {
+    since: Option<u64>,
+    sum: f64,
+    frames: u32,
+}
+
+impl Measurement {
+    /// Measure the position commanded at `now`.
+    fn commanded(now: u64) -> Self {
+        Self {
+            since: Some(now),
+            ..Self::default()
+        }
+    }
+
+    /// Add a frame. Returns the mean once the position has been measured long enough.
+    fn add(&mut self, now: u64, sharpness: f64, cfg: &Config) -> Option<f64> {
+        let since = *self.since.get_or_insert(now);
+        let age = now.saturating_sub(since);
+        if age < cfg.settle_ms {
+            return None;
+        }
+        self.sum += sharpness;
+        self.frames += 1;
+        (age >= cfg.settle_ms + cfg.measure_ms).then(|| self.sum / f64::from(self.frames))
+    }
+}
+
+/// What the rounds before say about a moving subject.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Track {
+    /// The peak of the round before, if it found one.
+    peak: Option<f64>,
+    /// How far the peak moves from one measurement to the next.
+    drift: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum State {
+    Off,
+    /// The lens has just stopped: learn how sharp the picture is.
+    Settle(Measurement),
+    /// The lens stands still and the picture is watched.
+    Hold {
+        reference: f64,
+        smooth: f64,
+        low_since: Option<u64>,
+    },
+    /// Measuring before, at and behind `centre` in the direction of the subject; `done` holds the
+    /// finished measurements.
+    Search {
+        done: [f64; 3],
+        index: usize,
+        current: Measurement,
+        /// Rounds in a row that did not find the peak.
+        lost: u32,
+        track: Track,
+    },
+}
+
+/// What autofocus is doing, for the status display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Off,
+    Holding,
+    Searching,
+}
+
+/// A peak found this close to the middle, in probe widths, means the subject stands still. Farther
+/// away the subject is probably still moving, so the search goes on.
+const RESTING: f64 = 0.2;
+
+/// Weight of the newest frame in the watched sharpness.
+const SMOOTHING: f64 = 0.2;
+
+/// The autofocus controller. It starts switched off.
+#[derive(Debug, Clone)]
+pub struct Controller {
+    cfg: Config,
+    state: State,
+    anchor: f64,
+    centre: f64,
+    /// Where the subject moved last, `1.0` or `-1.0`. Positions are measured in this order, so the
+    /// lens goes with the subject and not away from it.
+    direction: f64,
+}
+
+impl Controller {
+    pub fn new(cfg: Config) -> Self {
+        Self {
+            cfg,
+            state: State::Off,
+            anchor: 0.0,
+            centre: 0.0,
+            direction: 1.0,
+        }
+    }
+
+    /// Switch on at the focus position the lens has now. Also call this when the operator changed
+    /// the focus: the new position becomes the starting point.
+    pub fn enable(&mut self, focus: f64) {
+        self.anchor = focus;
+        self.centre = focus;
+        self.state = State::Settle(Measurement::default());
+    }
+
+    /// Switch off. The lens stays where it is.
+    pub fn disable(&mut self) {
+        self.state = State::Off;
+    }
+
+    pub fn activity(&self) -> Activity {
+        match self.state {
+            State::Off => Activity::Off,
+            State::Settle(_) | State::Hold { .. } => Activity::Holding,
+            State::Search { .. } => Activity::Searching,
+        }
+    }
+
+    /// Take one frame. Returns the position the lens should move to, if it should move.
+    pub fn on_frame(&mut self, now: u64, sharpness: f64) -> Option<f64> {
+        if !sharpness.is_finite() {
+            return None;
+        }
+        let cfg = self.cfg;
+        match &mut self.state {
+            State::Off => None,
+            State::Settle(m) => {
+                if let Some(mean) = m.add(now, sharpness, &cfg) {
+                    self.state = State::Hold {
+                        reference: mean,
+                        smooth: mean,
+                        low_since: None,
+                    };
+                }
+                None
+            }
+            State::Hold {
+                reference,
+                smooth,
+                low_since,
+            } => {
+                *smooth += SMOOTHING * (sharpness - *smooth);
+                *reference = reference.max(*smooth);
+                if *smooth >= *reference * (1.0 - cfg.drop) {
+                    *low_since = None;
+                    return None;
+                }
+                let since = *low_since.get_or_insert(now);
+                if now.saturating_sub(since) < cfg.drop_ms {
+                    return None;
+                }
+                Some(self.search(now, 0, Track::default()))
+            }
+            State::Search {
+                done,
+                index,
+                current,
+                lost,
+                track,
+            } => {
+                done[*index] = current.add(now, sharpness, &cfg)?;
+                *index += 1;
+                *current = Measurement::commanded(now);
+                if *index < done.len() {
+                    let offset = (*index as f64 - 1.0) * cfg.probe * self.direction;
+                    return Some(self.limit(self.centre + offset));
+                }
+                let (done, lost, track) = (*done, *lost, *track);
+                Some(self.conclude(now, done, lost, track))
+            }
+        }
+    }
+
+    /// Start measuring around the current centre. Returns the first position.
+    fn search(&mut self, now: u64, lost: u32, track: Track) -> f64 {
+        // The outer positions must stay inside the travel, or the three are not evenly spaced.
+        let room = self.cfg.max_travel - self.cfg.probe;
+        let (low, high) = self.travel(room);
+        self.centre = self.centre.clamp(low, high);
+        self.state = State::Search {
+            done: [0.0; 3],
+            index: 0,
+            current: Measurement::commanded(now),
+            lost,
+            track,
+        };
+        self.limit(self.centre - self.cfg.probe * self.direction)
+    }
+
+    /// All three positions are measured: search on or stop. Returns the next position.
+    fn conclude(&mut self, now: u64, mut done: [f64; 3], lost: u32, track: Track) -> f64 {
+        let Config {
+            probe,
+            max_step,
+            noise,
+            max_lost,
+            ..
+        } = self.cfg;
+        if self.direction < 0.0 {
+            done.reverse();
+        }
+        // The peak moved by `drift` while the lens went the same way: seen from the subject, the
+        // three positions lie that much closer together.
+        match find_peak(self.centre, probe - track.drift.abs(), done, noise) {
+            Peak::At(peak) if (peak - self.centre).abs() > probe * RESTING => {
+                // The subject moves. The next round measures one round later, so aim where the
+                // subject will be then if it keeps its speed.
+                let limit = probe / 2.0;
+                let drift = track.peak.map_or(0.0, |p| {
+                    ((peak - p) / done.len() as f64).clamp(-limit, limit)
+                });
+                self.direction = (peak - self.centre).signum();
+                let drift = if drift * self.direction < 0.0 {
+                    0.0
+                } else {
+                    drift
+                };
+                let lead = drift * done.len() as f64;
+                self.shift(peak + lead - self.centre, max_step);
+                let peak = Some(peak);
+                self.search(now, 0, Track { peak, drift })
+            }
+            Peak::At(peak) => {
+                self.shift(peak - self.centre, max_step);
+                self.rest(now)
+            }
+            Peak::Towards(direction) if lost + 1 < max_lost => {
+                self.direction = direction;
+                self.shift(direction * max_step, max_step);
+                self.search(now, lost + 1, Track::default())
+            }
+            Peak::Towards(_) | Peak::Flat => self.rest(now),
+        }
+    }
+
+    /// Stop at the centre and learn how sharp the picture is there.
+    fn rest(&mut self, now: u64) -> f64 {
+        self.state = State::Settle(Measurement::commanded(now));
+        self.centre
+    }
+
+    fn shift(&mut self, by: f64, max_step: f64) {
+        self.centre = self.limit(self.centre + by.clamp(-max_step, max_step));
+    }
+
+    fn travel(&self, room: f64) -> (f64, f64) {
+        let room = room.max(0.0);
+        (
+            (self.anchor - room).clamp(0.0, 1.0),
+            (self.anchor + room).clamp(0.0, 1.0),
+        )
+    }
+
+    fn limit(&self, focus: f64) -> f64 {
+        let (low, high) = self.travel(self.cfg.max_travel);
+        focus.clamp(low, high)
+    }
+}

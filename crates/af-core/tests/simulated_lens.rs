@@ -1,0 +1,181 @@
+//! The controller against a simulated lens with the delay, curve and noise measured on cam5.
+
+use af_core::controller::{Activity, Config, Controller};
+use std::collections::VecDeque;
+
+/// Half width of the sharpness curve of the microphone stand.
+const WIDTH: f64 = 0.0129;
+const START: f64 = 0.8725;
+
+struct Rig {
+    controller: Controller,
+    /// Commands on their way to the picture: when they show, position.
+    pending: VecDeque<(u64, f64)>,
+    focus: f64,
+    random: u64,
+    now: u64,
+    commands: Vec<f64>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self::with_noise(1)
+    }
+
+    fn with_noise(random: u64) -> Self {
+        let mut controller = Controller::new(Config::default());
+        controller.enable(START);
+        Self {
+            controller,
+            pending: VecDeque::new(),
+            focus: START,
+            random,
+            now: 0,
+            commands: Vec::new(),
+        }
+    }
+
+    /// Uniform in -1..1, the same on every run.
+    fn noise(&mut self) -> f64 {
+        self.random = self
+            .random
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.random >> 33) as f64 / f64::from(1u32 << 30) - 1.0
+    }
+
+    /// One frame at 30 fps. Returns the true sharpness relative to the best possible.
+    fn frame(&mut self, subject: f64, detail: f64) -> f64 {
+        self.now += 33;
+        while let Some(&(at, focus)) = self.pending.front()
+            && at <= self.now
+        {
+            self.focus = focus;
+            self.pending.pop_front();
+        }
+        let sharp = 1.0 / (1.0 + ((self.focus - subject) / WIDTH).powi(2));
+        let measured = 780.0 * detail * sharp * (1.0 + 0.025 * self.noise());
+        if let Some(focus) = self.controller.on_frame(self.now, measured) {
+            self.commands.push(focus);
+            self.pending.push_back((self.now + 104, focus));
+        }
+        sharp
+    }
+
+    fn run(&mut self, seconds: u64, subject: impl Fn(f64) -> f64, detail: f64) -> Vec<f64> {
+        let start = self.now;
+        (0..seconds * 30)
+            .map(|_| {
+                let t = (self.now - start) as f64 / 1000.0;
+                self.frame(subject(t), detail)
+            })
+            .collect()
+    }
+}
+
+/// Share of frames that keep at least 70 % of the best sharpness.
+fn share_sharp(frames: &[f64]) -> f64 {
+    frames.iter().filter(|&&s| s > 0.7).count() as f64 / frames.len() as f64
+}
+
+/// Walking forth and back within +-0.02 of focus, once in `period` seconds.
+fn walk(period: f64) -> impl Fn(f64) -> f64 {
+    move |t| START + 0.02 * (t * std::f64::consts::TAU / period).sin()
+}
+
+#[test]
+fn a_still_subject_never_moves_the_lens() {
+    let mut rig = Rig::new();
+    rig.run(120, |_| START, 1.0);
+    assert_eq!(rig.commands, []);
+    assert_eq!(rig.controller.activity(), Activity::Holding);
+}
+
+#[test]
+fn a_walking_subject_stays_sharp() {
+    for (period, at_least) in [(15.0, 0.85), (20.0, 0.90), (30.0, 0.95)] {
+        let mean = |enabled: bool| {
+            let total: f64 = (1..=20)
+                .map(|noise| {
+                    let mut rig = Rig::with_noise(noise);
+                    if !enabled {
+                        rig.controller.disable();
+                    }
+                    share_sharp(&rig.run(60, walk(period), 1.0))
+                })
+                .sum();
+            total / 20.0
+        };
+        let (with, without) = (mean(true), mean(false));
+        println!("period {period}: with {with:.3}, without {without:.3}");
+        assert!(with > at_least, "period {period}: with autofocus {with}");
+        assert!(without < 0.45, "period {period}: without {without}");
+    }
+}
+
+#[test]
+fn after_one_step_of_the_subject_the_lens_finds_it_and_rests() {
+    for step in [-0.025, -0.01, 0.01, 0.025] {
+        let mut rig = Rig::new();
+        rig.run(2, |_| START, 1.0);
+        rig.run(5, |_| START + step, 1.0);
+        assert!(
+            (rig.focus - START - step).abs() < 0.003,
+            "step {step}: {}",
+            rig.focus - START
+        );
+        let moves = rig.commands.len();
+        rig.run(60, |_| START + step, 1.0);
+        assert!(rig.commands.len() - moves <= 4, "step {step}: still moving");
+    }
+}
+
+#[test]
+fn a_subject_that_turns_away_does_not_drag_the_focus() {
+    let mut rig = Rig::new();
+    rig.run(2, |_| START, 1.0);
+    rig.run(10, |_| START, 0.4);
+    assert!((rig.focus - START).abs() < 0.003, "{}", rig.focus);
+    assert_eq!(rig.controller.activity(), Activity::Holding);
+}
+
+#[test]
+fn focus_never_leaves_its_travel() {
+    let mut rig = Rig::new();
+    rig.run(2, |_| START, 1.0);
+    rig.run(30, |_| START - 0.08, 1.0);
+    let travel = Config::default().max_travel;
+    assert!(!rig.commands.is_empty());
+    for c in &rig.commands {
+        assert!((c - START).abs() <= travel + 1e-9, "{c}");
+    }
+}
+
+#[test]
+fn a_picture_without_detail_stops_the_search() {
+    let mut rig = Rig::new();
+    rig.run(2, |_| START, 1.0);
+    rig.run(10, |_| START, 0.0);
+    assert_eq!(rig.controller.activity(), Activity::Holding);
+    assert!((rig.focus - START).abs() < 1e-9);
+}
+
+#[test]
+fn switched_off_it_never_moves_the_lens() {
+    let mut rig = Rig::new();
+    rig.run(2, |_| START, 1.0);
+    rig.controller.disable();
+    rig.run(10, walk(20.0), 1.0);
+    assert_eq!(rig.commands, []);
+    assert_eq!(rig.controller.activity(), Activity::Off);
+}
+
+#[test]
+fn a_broken_measurement_is_ignored() {
+    let mut controller = Controller::new(Config::default());
+    controller.enable(START);
+    for i in 0..300 {
+        let s = if i % 2 == 0 { f64::NAN } else { 780.0 };
+        assert_eq!(controller.on_frame(i * 33, s), None);
+    }
+}

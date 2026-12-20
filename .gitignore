@@ -1,0 +1,8 @@
+/target
+/.mcp.json
+.env
+*.env.local
+credentials.json
+*.pem
+*.key
+TARGETS.md

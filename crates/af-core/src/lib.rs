@@ -1,0 +1,8 @@
+//! Autofocus logic without input or output.
+//!
+//! [`sharpness`] measures one region of a luma frame, [`peak`] finds the best focus position from
+//! three measurements, [`controller`] decides when to move the lens and where.
+
+pub mod controller;
+pub mod peak;
+pub mod sharpness;
