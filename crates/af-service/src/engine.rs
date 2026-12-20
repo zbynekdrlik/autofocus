@@ -4,7 +4,6 @@ use crate::eye::Sight;
 use crate::pilot::Pilot;
 use af_api::{Activity, Report};
 use af_core::controller;
-use std::collections::VecDeque;
 
 /// Something that can tell and set the focus position, `0..1`.
 pub trait Lens {
@@ -37,10 +36,6 @@ const ZOOM_LAG_MS: u64 = 700;
 /// up to 0.0007). What moved it farther was a hand.
 const DRIFT: f64 = 0.002;
 const DRIFT_PER_MM: f64 = 0.001;
-/// The hand has stopped when the position is the same for this long.
-const STOOD_MS: u64 = 250;
-/// So many commands fit into the time that the lens is deaf.
-const SENT: usize = 16;
 /// A smaller change of the focal length is no zooming.
 const ZOOMED_MM: f64 = 2.0;
 /// The lens settles within 0.0001 of a command and its smallest step is 0.0006. A bigger
@@ -69,15 +64,15 @@ pub struct Engine<L> {
     moved_with_zoom: bool,
     /// Where the lens and the zoom were before that.
     moved_from: (f64, Option<f64>),
-    /// The last position where the hand had stopped, and when the lens left it again.
-    chosen: Option<(u64, f64)>,
+    /// The hand has stopped, and the pilot knows the focus it chose.
+    settled: bool,
     /// Where the lens is for sure after a zoom: it has stopped drifting, or took a command. Any
     /// other position is the operator's.
     base: Option<f64>,
-    /// The lens has ignored the last command because of the zoom.
+    /// The last command since the zoom moved, until the lens is seen to have taken it.
+    untaken: Option<f64>,
+    /// It was seen not to take it.
     ignored: bool,
-    /// The commands since the zoom moved that the lens may have ignored.
-    sent: VecDeque<f64>,
     /// The focal length that changes are counted from.
     zoom: Option<f64>,
     /// When the last movement of the zoom was noticed.
@@ -107,10 +102,10 @@ impl<L: Lens> Engine<L> {
             moved_last: 0,
             moved_with_zoom: false,
             moved_from: (0.0, None),
-            chosen: None,
+            settled: false,
             base: None,
+            untaken: None,
             ignored: false,
-            sent: VecDeque::new(),
             zoom: None,
             zoomed_at: None,
             fresh: false,
@@ -128,6 +123,7 @@ impl<L: Lens> Engine<L> {
             self.fresh = on;
             self.hands_off = false;
             self.hands_off_until = 0;
+            self.forget_zoom();
             self.start_over();
             self.problem = None;
         }
@@ -163,14 +159,15 @@ impl<L: Lens> Engine<L> {
             self.start_over();
             self.last_move = 0;
             self.hands_off_until = 0;
+            self.forget_zoom();
         }
         self.last_frame = Some(now);
-        let zoom = match sight {
-            Sight::Measured(frame) => frame.zoom,
-            Sight::NoFace { zoom, .. } => zoom,
+        let (zoom, zooming) = match sight {
+            Sight::Measured(frame) => (frame.zoom, frame.zooming),
+            Sight::NoFace { zoom, zooming, .. } => (zoom, zooming),
         };
         if let Some(zoom) = zoom {
-            self.read_zoom(now, zoom);
+            self.read_zoom(now, zoom, zooming);
         }
         if self.read_is_due(now) && !self.read(now) {
             return;
@@ -183,6 +180,7 @@ impl<L: Lens> Engine<L> {
             return;
         }
         if std::mem::take(&mut self.hands_off)
+            && !self.settled
             && let Some(focus) = self.focus
         {
             tracing::info!(focus, "the operator chose this focus");
@@ -226,14 +224,18 @@ impl<L: Lens> Engine<L> {
 
     /// Take a reading of the zoom. It comes a little late, so what happened to the lens just before
     /// may have been the zoom.
-    fn read_zoom(&mut self, now: u64, focal_length: f64) {
+    fn read_zoom(&mut self, now: u64, focal_length: f64, zooming: bool) {
+        if self.zoom.is_none() && zooming {
+            // Switched on right after a zoom.
+            self.zoomed_at = Some(now);
+        }
         let from = *self.zoom.get_or_insert(focal_length);
         if (focal_length - from).abs() < ZOOMED_MM {
             self.pilot.read_zoom(focal_length);
             return;
         }
         if !self.just_zoomed(now) {
-            self.sent.clear();
+            self.untaken = None;
         }
         self.zoom = Some(focal_length);
         self.zoomed_at = Some(now);
@@ -243,23 +245,14 @@ impl<L: Lens> Engine<L> {
             self.pilot.read_zoom(focal_length);
             return;
         };
-        let recent = |at: u64| now < at.saturating_add(ZOOM_LAG_MS);
-        // What the operator had chosen before the zoom began.
-        let chosen = match self.chosen {
-            Some((left, position)) if left == u64::MAX || recent(left) => Some(position),
-            _ => (!recent(self.moved_last)).then_some(focus),
-        };
-        if let Some(chosen) = chosen {
-            tracing::info!(chosen, "the operator chose this focus, then zoomed");
-            self.pilot.operator(chosen);
+        if self.settled {
+            self.pilot.read_zoom(focal_length);
+            self.hands_on(now, focus);
+            return;
         }
         self.pilot.read_zoom(focal_length);
-        if chosen.is_some() {
-            self.hands_on(now, focus);
-        } else {
-            self.moved_with_zoom |= recent(self.moved_first);
-            self.forgive_drift(now);
-        }
+        self.moved_with_zoom |= now < self.moved_first + ZOOM_LAG_MS;
+        self.forgive_drift(now);
     }
 
     /// Autofocus keeps its hands off, but the zoom explains where the lens went: go on.
@@ -280,7 +273,6 @@ impl<L: Lens> Engine<L> {
         self.hands_off_until = 0;
         self.hands_off = false;
         self.moved_with_zoom = false;
-        self.chosen = None;
         self.pilot.lens_is_at(now, focus);
     }
 
@@ -291,13 +283,13 @@ impl<L: Lens> Engine<L> {
 
     /// After a zoom: learn where the lens is for sure, and whether it obeys.
     fn find_base(&mut self, now: u64, real: f64) {
-        let taken = self.sent.iter().rposition(|s| (s - real).abs() <= MOVED);
-        if let Some(i) = taken {
-            self.sent.drain(..=i);
+        let taken = self.untaken.is_some_and(|f| (f - real).abs() <= MOVED);
+        if taken {
+            self.untaken = None;
         }
-        self.ignored = !self.sent.is_empty();
+        self.ignored = self.untaken.is_some();
         let rests = self.zoomed_at.is_some_and(|at| now >= at + DRIFTS_MS);
-        if taken.is_some() || (self.base.is_none() && rests) {
+        if taken || (self.base.is_none() && rests) {
             self.base = Some(real);
         }
     }
@@ -339,10 +331,7 @@ impl<L: Lens> Engine<L> {
                 self.focus = Some(target);
                 if self.just_zoomed(now) {
                     self.next_read = self.next_read.min(now + READABLE_MS);
-                    self.sent.push_back(target);
-                    if self.sent.len() > SENT {
-                        self.sent.pop_front();
-                    }
+                    self.untaken = Some(target);
                 }
                 self.last_move = now;
                 self.moves += 1;
@@ -389,9 +378,12 @@ impl<L: Lens> Engine<L> {
         match self.focus {
             Some(expected) if (real - expected).abs() <= MOVED => {
                 self.find_base(now, real);
-                let stood = now >= self.moved_last + STOOD_MS && !self.just_zoomed(now);
-                if now < self.hands_off_until && stood {
-                    self.chosen = Some((u64::MAX, expected));
+                // Any sooner it may have been a zoom that is not noticed yet.
+                let stood = now >= self.moved_last + ZOOM_LAG_MS && !self.just_zoomed(now);
+                if now < self.hands_off_until && stood && !self.settled {
+                    tracing::info!(expected, "the operator chose this focus");
+                    self.settled = true;
+                    self.pilot.operator(expected);
                 }
             }
             Some(_) if by_itself => {
@@ -402,15 +394,13 @@ impl<L: Lens> Engine<L> {
             Some(expected) => {
                 // The operator, or the zoom: the next half second tells.
                 tracing::info!(real, expected, "the lens was moved");
-                if now >= self.hands_off_until {
+                if now >= self.hands_off_until || self.settled {
                     self.moved_first = now;
                     self.moved_with_zoom = false;
                     // After a zoom the lens may never have gone where it was sent.
-                    self.moved_from = (self.base.unwrap_or(expected), self.zoom);
-                    self.chosen = None;
-                }
-                if let Some((left, _)) = &mut self.chosen {
-                    *left = now.min(*left);
+                    let base = self.base.filter(|_| self.just_zoomed(now));
+                    self.moved_from = (base.unwrap_or(expected), self.zoom);
+                    self.settled = false;
                 }
                 self.moved_last = now;
                 self.focus = Some(real);
@@ -440,15 +430,19 @@ impl<L: Lens> Engine<L> {
         self.fail(why);
     }
 
+    fn forget_zoom(&mut self) {
+        self.zoom = None;
+        self.zoomed_at = None;
+    }
+
     fn start_over(&mut self) {
         self.pilot.disable();
         self.waiting = None;
         self.no_face = false;
         self.focus = None;
-        self.zoom = None;
-        self.zoomed_at = None;
+        self.base = None;
+        self.untaken = None;
         self.ignored = false;
-        self.chosen = None;
         self.sharpness = None;
         self.last_frame = None;
         self.next_read = 0;
