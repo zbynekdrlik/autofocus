@@ -25,7 +25,29 @@ pub struct Zoom {
     focal_length: Option<f64>,
     /// The farthest focal length in the direction of the last movement.
     turn: f64,
-    zooming_out: bool,
+    /// Not known before the first movement.
+    direction: Option<Direction>,
+    /// Added to the curve, so that learning the first reading or the direction moves nothing.
+    bias: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Direction {
+    In,
+    Out,
+}
+
+fn curve(mm: f64, direction: Direction) -> f64 {
+    let at = |p: &(f64, f64, f64)| match direction {
+        Direction::In => p.1,
+        Direction::Out => p.2,
+    };
+    let after = CURVE.partition_point(|p| p.0 < mm);
+    let (Some(b), Some(a)) = (CURVE.get(after), CURVE.get(after.wrapping_sub(1))) else {
+        let end = if after == 0 { 0 } else { CURVE.len() - 1 };
+        return at(&CURVE[end]);
+    };
+    at(a) + (at(b) - at(a)) * (mm - a.0) / (b.0 - a.0)
 }
 
 impl Zoom {
@@ -33,34 +55,39 @@ impl Zoom {
     pub fn read(&mut self, focal_length: f64) -> bool {
         let Some(old) = self.focal_length.replace(focal_length) else {
             self.turn = focal_length;
+            self.bias = -curve(focal_length, Direction::In);
             return false;
         };
-        let back = if self.zooming_out {
-            focal_length - self.turn
-        } else {
-            self.turn - focal_length
+        let moved = focal_length - self.turn;
+        let forward = match self.direction {
+            Some(Direction::In) => moved,
+            Some(Direction::Out) => -moved,
+            None => -moved.abs(),
         };
-        if back >= TURNED_MM {
-            self.zooming_out = !self.zooming_out;
+        if forward <= -TURNED_MM {
+            let new = if moved > 0.0 {
+                Direction::In
+            } else {
+                Direction::Out
+            };
+            if self.direction.is_none() {
+                // The lens was on this curve all the time.
+                self.bias += curve(old, Direction::In) - curve(old, new);
+            }
+            self.direction = Some(new);
             self.turn = focal_length;
-        } else if back < 0.0 {
+        } else if forward > 0.0 {
             self.turn = focal_length;
         }
         old != focal_length
     }
 
-    /// The part of the focus position that belongs to the zoom. Only differences count.
+    /// The part of the focus position that belongs to the zoom: 0 at the first reading. Only
+    /// differences count.
     pub fn focus(&self) -> f64 {
-        let Some(mm) = self.focal_length else {
-            return 0.0;
-        };
-        let at = |p: &(f64, f64, f64)| if self.zooming_out { p.2 } else { p.1 };
-        let after = CURVE.partition_point(|p| p.0 < mm);
-        let (Some(b), Some(a)) = (CURVE.get(after), CURVE.get(after.wrapping_sub(1))) else {
-            let end = if after == 0 { 0 } else { CURVE.len() - 1 };
-            return at(&CURVE[end]);
-        };
-        at(a) + (at(b) - at(a)) * (mm - a.0) / (b.0 - a.0)
+        self.focal_length.map_or(0.0, |mm| {
+            curve(mm, self.direction.unwrap_or(Direction::In)) + self.bias
+        })
     }
 
     /// How wide the sharp range is, compared with the usual focal length.
@@ -82,28 +109,46 @@ mod tests {
         zoom
     }
 
+    /// How far the focus moves from the first of two states to the second.
+    fn way(from: &[f64], to: &[f64]) -> f64 {
+        let mut zoom = after(from);
+        let start = zoom.focus();
+        for &mm in to {
+            zoom.read(mm);
+        }
+        zoom.focus() - start
+    }
+
     #[test]
     fn the_direction_chooses_the_curve() {
-        let zoomed_in = after(&[103.0, 150.0, 200.0]).focus();
-        let zoomed_out = after(&[290.0, 230.0, 200.0]).focus();
-        assert!((zoomed_in - 0.8961).abs() < 1e-9);
-        assert!((zoomed_out - 0.9090).abs() < 1e-9);
+        assert!((way(&[103.0, 150.0], &[200.0]) - (0.8961 - 0.8914)).abs() < 1e-9);
+        assert!((way(&[290.0, 231.0], &[200.0]) - (0.9090 - 0.9100)).abs() < 1e-9);
+        // Turning round at 200 mm costs the play.
+        assert!((way(&[103.0, 200.0], &[198.0]) - 0.0128).abs() < 0.0003);
     }
 
     #[test]
     fn a_step_of_one_millimetre_does_not_turn_the_direction() {
-        let zoom = after(&[103.0, 200.0, 199.0, 200.0, 199.0]);
-        assert!((zoom.focus() - 0.8960).abs() < 0.0002);
-        let turned = after(&[103.0, 200.0, 199.0, 198.0]);
-        assert!(turned.focus() > 0.908);
+        let jitter = [199.0, 200.0, 199.0, 200.0, 199.0];
+        assert!(way(&[103.0, 200.0], &jitter).abs() < 0.0003);
+        assert!(way(&[200.0], &jitter).abs() < 0.0003);
     }
 
     #[test]
-    fn between_and_beyond_the_measured_points_it_stays_sensible() {
-        assert!((after(&[100.0, 175.0]).focus() - 0.8934).abs() < 0.0002);
-        assert_eq!(after(&[60.0]).focus(), 0.8929);
-        assert_eq!(after(&[300.0]).focus(), 0.8954);
+    fn learning_the_direction_moves_nothing() {
+        // Switched on at 200 mm, reached by zooming in or out, nobody knows.
+        for (to, want) in [(197.0, 0.0), (203.0, 0.0003)] {
+            let moved = way(&[200.0], &[to]);
+            assert!((moved - want).abs() < 0.0006, "{to}: {moved}");
+        }
+    }
+
+    #[test]
+    fn the_first_reading_is_the_start_and_beyond_the_points_it_stays() {
+        assert_eq!(after(&[200.0]).focus(), 0.0);
         assert_eq!(Zoom::default().focus(), 0.0);
+        assert_eq!(way(&[60.0], &[90.0]), 0.0);
+        assert_eq!(way(&[295.0], &[300.0]), 0.0);
     }
 
     #[test]

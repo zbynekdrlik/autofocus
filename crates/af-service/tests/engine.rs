@@ -119,9 +119,7 @@ impl Rig {
             let sight = if found {
                 Sight::Measured(frame)
             } else {
-                Sight::NoFace {
-                    detail: Some(frame.sharpness),
-                }
+                Sight::no_face(Some(frame.sharpness))
             };
             self.engine.on_frame(self.now, sight);
         }

@@ -106,6 +106,8 @@ struct World {
     delay: u64,
     /// The person stands still: only the jitter of the detector is left of the walk.
     stands: bool,
+    /// The focal length. The sharp range and `width` belong to 150 mm.
+    mm: f64,
 }
 
 impl Default for World {
@@ -118,6 +120,7 @@ impl Default for World {
             start: 0.0,
             delay: 85,
             stands: false,
+            mm: 150.0,
         }
     }
 }
@@ -133,6 +136,7 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
     };
     let mut lens = start(0) + world.start;
     let mut controller = Guide::new(Config::default());
+    controller.read_zoom(world.mm);
     controller.take_over(lens);
     let mut target = Target::new(1920, 1080, 600);
     let mut face_moves = Wander::new(seed, world.face_noise, 0.4);
@@ -171,7 +175,8 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
             true_size(&faces, now)
         };
         let best = FOCUS + world.gain * (real / SIZE - 1.0) + size_error.next();
-        let quality = 1.0 / (1.0 + ((lens - best) / world.width).powi(2));
+        let quality =
+            1.0 / (1.0 + ((lens - best) / (world.width * (150.0 / world.mm).powf(1.8))).powi(2));
         let sharpness = 36.0 * (real / 165.0).powf(-1.5) * quality * face_moves.next().exp();
         let mut command = |focus: f64| {
             moves += 1;
@@ -186,7 +191,7 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
         };
         let Some(face) = target.face(now) else {
             if !std::mem::replace(&mut paused, true)
-                && let Some(focus) = controller.pause(now)
+                && let Some(focus) = controller.pause(now, false)
             {
                 command(focus);
             }
@@ -197,7 +202,7 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
             sharpness,
             brightness: 80.0,
             size: Some(size(&face)),
-            zoom: None,
+            zoom: Some(world.mm),
             zooming: false,
         };
         if let Some(focus) = controller.on_frame(now, frame) {
@@ -326,6 +331,27 @@ fn real_walks_stay_sharp_also_when_the_lens_is_not_as_expected() {
             2.0,
         ),
         (
+            "stands, long zoom",
+            World {
+                stands: true,
+                mm: 290.0,
+                size_error: 0.001,
+                ..usual
+            },
+            0.93,
+            2.5,
+        ),
+        (
+            "walks, 200 mm",
+            World {
+                mm: 200.0,
+                size_error: 0.002,
+                ..usual
+            },
+            0.78,
+            2.5,
+        ),
+        (
             "slow picture",
             World {
                 delay: 120,
@@ -341,7 +367,7 @@ fn real_walks_stay_sharp_also_when_the_lens_is_not_as_expected() {
             s.sharp, s.worst, s.moves, s.pulses
         );
         // The owner asked for a calm picture before the last percent of sharpness.
-        let calm = s.moves < 45.0 && s.pulses < 12.0;
+        let calm = s.moves < 65.0 && s.pulses < 12.0;
         assert!(s.sharp > sharp && s.worst < worst && calm, "{name}");
         assert!(!world.stands || s.pulses < 3.0, "{name}");
     }

@@ -77,3 +77,4 @@ Not yet tried on a camera.
 - Other lenses: the zoom curves and widths in `af-core/src/lens.rs` are those of the cam5 lens.
 - Follow a person from behind and from the side, not only a face.
 - Nothing of the new estimator was tried on a camera yet.
+- A person who walks far at 290 mm: the sharp range is about five times narrower than at 150 mm, and the replay keeps them sharp only a bit more than half of the time. Standing is fine (96 %).

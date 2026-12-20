@@ -108,6 +108,10 @@ const CONTENT: f64 = 0.65;
 const CONTENT_LOST_MS: u64 = 600;
 /// The zoom is noticed this late at most.
 const ZOOM_LAG_MS: u64 = 700;
+/// Smoothing of the face size, times how much narrower the sharp range is than usual, less one.
+const SIZE_SMOOTH_MS: f64 = 600.0;
+/// The jitter of the size part, in focus units.
+const SIZE_JITTER: f64 = 0.002;
 /// Less sharpness than this says only that it is blurred.
 const LEAST: f64 = 1.0;
 /// Bigger faces show coarser detail, see `controller`.
@@ -324,7 +328,10 @@ impl Guide {
     }
 
     /// There is no face. Returns where the lens should go if it stands on a test position.
-    pub fn pause(&mut self, now: u64) -> Option<f64> {
+    pub fn pause(&mut self, now: u64, zooming: bool) -> Option<f64> {
+        if self.on && zooming {
+            return self.zoom(now);
+        }
         self.last = None;
         if self.scan.is_some() {
             // The face may be back in a moment: go on then.
@@ -337,7 +344,11 @@ impl Guide {
     /// There is no face, since a while. `detail` is the sharpness of the place where it was last.
     /// When that place is blurred too, the lens looks where faces usually were sharp: a face that
     /// is blurred enough is not found, so nothing else would ever bring it back.
-    pub fn look_around(&mut self, now: u64, detail: Option<f64>) -> Option<f64> {
+    pub fn look_around(&mut self, now: u64, detail: Option<f64>, zooming: bool) -> Option<f64> {
+        if self.on && zooming {
+            self.blind = None;
+            return self.zoom(now);
+        }
         if !self.on || !self.met || self.content.is_some() {
             return None;
         }
@@ -412,26 +423,27 @@ impl Guide {
         self.offset + (trial as f64 - SIDE as f64) * self.step()
     }
 
+    /// The zoom may have moved unseen. Start over after this.
+    pub fn forget_zoom(&mut self) {
+        self.zoom = Zoom::default();
+    }
+
+    /// Take a reading of the zoom. Call it for every picture, also without a face and while the
+    /// guide does not steer: a focus position means something only together with the zoom.
+    pub fn read_zoom(&mut self, focal_length: f64) {
+        let width = self.zoom.width();
+        if self.zoom.read(focal_length) && self.zoom.width() != width {
+            // What was learnt in widths of the old zoom does not fit any more.
+            self.forget();
+        }
+    }
+
     /// Take one frame. Returns the position the lens should move to, if it should move.
     pub fn on_frame(&mut self, now: u64, frame: Frame) -> Option<f64> {
         if !self.on || !frame.sharpness.is_finite() {
             return None;
         }
         let size = frame.size.filter(|s| s.is_finite() && *s > 0.0);
-        if let Some(mm) = frame.zoom {
-            let before = (self.zoom, self.zoom.focus());
-            if self.zoom.read(mm) && self.zoom.width() != before.0.width() {
-                // What was learnt in widths of the old zoom does not fit any more.
-                self.forget();
-            }
-            if before.0 == Zoom::default() {
-                // The first reading: the same place, said with the zoom.
-                let by = self.zoom.focus() - before.1;
-                self.offset -= by;
-                self.sharp_offset -= by;
-                self.places.last = self.places.last.map(|p| p - by);
-            }
-        }
         if let Some(size) = size {
             if frame.zooming {
                 return self.zoom(now);
@@ -442,9 +454,22 @@ impl Guide {
                 self.forget();
             }
         }
+        let fresh = self.first_size.is_none();
         let grown = size.map_or(1.0, |s| s / *self.first_size.get_or_insert(s));
-        let shift = self.cfg.size_gain * (grown - 1.0);
-        self.shift = shift;
+        let wanted = self.cfg.size_gain * (grown - 1.0);
+        // The sharp range of a long zoom is narrower than the jitter of the face size.
+        // A real step is bigger than the jitter and is followed at once.
+        let step = (wanted - self.shift) / SIZE_JITTER;
+        let smooth_ms =
+            SIZE_SMOOTH_MS * (1.0 / self.zoom.width() - 1.0).max(0.0) / (1.0 + step.powi(4));
+        let since = self.last.map_or(33.0, |l| now.saturating_sub(l) as f64);
+        let share = if fresh {
+            1.0
+        } else {
+            since / (smooth_ms + since).max(1.0)
+        };
+        self.shift += share * (wanted - self.shift);
+        let shift = self.shift;
         self.shifts.push_back((now, shift));
         while self
             .shifts

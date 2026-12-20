@@ -42,6 +42,7 @@ pub struct Engine<L> {
     next_read: u64,
     /// The operator has moved the lens just now.
     hands_off_until: u64,
+    hands_off: bool,
     /// Switched on, but the focus was not checked yet.
     fresh: bool,
     sharpness: Option<f64>,
@@ -62,6 +63,7 @@ impl<L: Lens> Engine<L> {
             no_face: false,
             next_read: 0,
             hands_off_until: 0,
+            hands_off: false,
             fresh: false,
             sharpness: None,
             moves: 0,
@@ -112,11 +114,25 @@ impl<L: Lens> Engine<L> {
             self.hands_off_until = 0;
         }
         self.last_frame = Some(now);
+        let zoom = match sight {
+            Sight::Measured(frame) => frame.zoom,
+            Sight::NoFace { zoom, .. } => zoom,
+        };
+        if let Some(zoom) = zoom {
+            self.pilot.read_zoom(zoom);
+        }
         if self.read_is_due(now) && !self.read(now) {
             return;
         }
         if now < self.hands_off_until {
+            self.hands_off = true;
             return;
+        }
+        if std::mem::take(&mut self.hands_off)
+            && let Some(focus) = self.focus
+        {
+            // The zoom is read late. Only now it surely belongs to the operator's focus.
+            self.pilot.operator(focus);
         }
         if let Some(target) = self.waiting
             && now >= self.last_move + COMMAND_GAP_MS
@@ -133,11 +149,13 @@ impl<L: Lens> Engine<L> {
                 }
                 self.pilot.on_frame(now, frame, focus)
             }
-            Sight::NoFace { detail } => {
+            Sight::NoFace {
+                detail, zooming, ..
+            } => {
                 if std::mem::replace(&mut self.no_face, true) {
-                    self.pilot.look_around(now, detail)
+                    self.pilot.look_around(now, detail, zooming)
                 } else {
-                    self.pilot.pause(now)
+                    self.pilot.pause(now, zooming)
                 }
             }
         };

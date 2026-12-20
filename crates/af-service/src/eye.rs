@@ -12,7 +12,21 @@ pub enum Sight {
     /// The face, or the fixed area.
     Measured(Frame),
     /// No face. `detail` is the sharpness around the place where it was last.
-    NoFace { detail: Option<f64> },
+    NoFace {
+        detail: Option<f64>,
+        zoom: Option<f64>,
+        zooming: bool,
+    },
+}
+
+impl Sight {
+    pub fn no_face(detail: Option<f64>) -> Self {
+        Self::NoFace {
+            detail,
+            zoom: None,
+            zooming: false,
+        }
+    }
 }
 
 /// A picture of [`WIDTH`] x [`HEIGHT`] whose luma can be copied out.
@@ -72,7 +86,7 @@ impl Eye {
                         Some(place) => self.measure(picture, place)?.map(|(detail, _)| detail),
                         None => None,
                     };
-                    return Ok(Sight::NoFace { detail });
+                    return Ok(Sight::no_face(detail));
                 }
             }
         } else {
@@ -92,7 +106,7 @@ impl Eye {
                 zoom: None,
                 zooming: false,
             }),
-            None => Sight::NoFace { detail: None },
+            None => Sight::no_face(None),
         })
     }
 

@@ -8,6 +8,9 @@ use af_service::eye::Sight;
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// The sharp position at the start, as on cam5.
+const START: f64 = 0.89;
+
 struct Handle(Rc<Cell<f64>>);
 
 impl Lens for Handle {
@@ -33,13 +36,14 @@ struct Rig {
     read: (f64, u64, Option<u64>),
     /// How much nearer the person is, 0 = as far as at the start.
     nearer: f64,
+    face: bool,
 }
 
 impl Rig {
     fn new(mm: f64, error: f64) -> Self {
         let mut real = Zoom::default();
         real.read(mm);
-        let lens = Rc::new(Cell::new(real.focus()));
+        let lens = Rc::new(Cell::new(START));
         let mut engine = Engine::new(Handle(lens.clone()), Config::default());
         engine.set_on(true);
         let mut rig = Self {
@@ -51,6 +55,7 @@ impl Rig {
             error,
             read: (mm, 0, None),
             nearer: 0.0,
+            face: true,
         };
         rig.run(4000);
         rig
@@ -63,7 +68,7 @@ impl Rig {
 
     fn best(&self) -> f64 {
         // The error grows with the way from 150 mm.
-        self.real.focus() - 0.095 * self.nearer + self.error * (self.mm - 150.0) / 100.0
+        START + self.real.focus() - 0.095 * self.nearer + self.error * (self.mm - 150.0) / 100.0
     }
 
     /// Out of focus, in widths of the sharp range.
@@ -91,7 +96,16 @@ impl Rig {
             zoom: Some(self.read.0),
             zooming: self.read.2.is_some_and(|at| self.now < at + 1200),
         };
-        self.engine.on_frame(self.now, Sight::Measured(frame));
+        let sight = if self.face {
+            Sight::Measured(frame)
+        } else {
+            Sight::NoFace {
+                detail: Some(frame.sharpness),
+                zoom: frame.zoom,
+                zooming: frame.zooming,
+            }
+        };
+        self.engine.on_frame(self.now, sight);
     }
 
     fn run(&mut self, ms: u64) {
@@ -153,4 +167,71 @@ fn zooming_and_walking_at_once_ends_sharp() {
     rig.zoom_to(130.0, 2500);
     rig.run(6000);
     assert!(rig.away() < 0.8, "{:.2}", rig.away());
+}
+
+#[test]
+fn the_focus_of_the_operator_after_a_zoom_stays() {
+    // Without a face, and with the face in the picture all the time.
+    for face in [false, true] {
+        for (from, to) in [(150.0, 231.0), (290.0, 200.0), (200.0, 120.0)] {
+            let mut rig = Rig::new(from, 0.0);
+            rig.face = face;
+            rig.zoom_to(to, 1500);
+            // The operator turns the focus for a second, the last time right after the zoom.
+            for i in 0..10 {
+                rig.lens.set(rig.best() + 0.02 - 0.002 * f64::from(i + 1));
+                rig.run(100);
+            }
+            rig.run(3000);
+            rig.face = true;
+            for _ in 0..20 {
+                rig.run(300);
+                assert!(
+                    rig.away() < 0.5,
+                    "{from} to {to}, face {face}: {:.2}",
+                    rig.away()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn without_a_face_the_focus_goes_along_with_the_zoom() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.face = false;
+    rig.run(500);
+    rig.zoom_to(231.0, 2500);
+    rig.run(800);
+    assert!(rig.away() < 0.5, "{:.2}", rig.away());
+}
+
+#[test]
+fn switched_on_with_unknown_play_a_small_zoom_moves_little() {
+    for (reached_from, on) in [(290.0, 197.0), (103.0, 203.0)] {
+        let mut rig = Rig::new(reached_from, 0.0);
+        rig.zoom_to(200.0, 2500);
+        rig.run(5000);
+        rig.engine.set_on(false);
+        rig.engine.set_on(true);
+        rig.run(4000);
+        rig.zoom_to(on, 600);
+        for _ in 0..20 {
+            rig.run(300);
+            assert!(rig.away() < 0.8, "from {reached_from}: {:.2}", rig.away());
+        }
+    }
+}
+
+#[test]
+fn zoomed_while_off_it_starts_from_the_lens() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.engine.set_on(false);
+    rig.zoom_to(231.0, 1500);
+    rig.lens.set(rig.best());
+    rig.engine.set_on(true);
+    for _ in 0..20 {
+        rig.run(300);
+        assert!(rig.away() < 0.8, "{:.2}", rig.away());
+    }
 }
