@@ -4,6 +4,7 @@ use crate::eye::Sight;
 use crate::pilot::Pilot;
 use af_api::{Activity, Report};
 use af_core::controller;
+use std::collections::VecDeque;
 
 /// Something that can tell and set the focus position, `0..1`.
 pub trait Lens {
@@ -24,6 +25,16 @@ const WATCH_EVERY_MS: u64 = 200;
 const COMMAND_GAP_MS: u64 = 60;
 /// Frames farther apart than this are a break: what was learnt before no longer holds.
 const BREAK_MS: u64 = 1000;
+/// After a movement of the zoom was noticed, the lens may ignore commands for this long, without an
+/// error (measured on the cam5 lens: 2 s after the last step it took 99 %).
+const DEAF_MS: u64 = 2500;
+/// While the zoom moves, that lens also moves its focus by itself. It has stopped this long after
+/// the movement was noticed. If the position changes later, somebody turns the focus.
+const DRIFTS_MS: u64 = 300;
+/// So many commands fit into the time that the lens is deaf.
+const SENT: usize = 16;
+/// A smaller change of the focal length is no zooming.
+const ZOOMED_MM: f64 = 2.0;
 /// The lens settles within 0.0001 of a command and its smallest step is 0.0006. A bigger
 /// difference means that somebody else moved it.
 const MOVED: f64 = 0.0015;
@@ -43,6 +54,14 @@ pub struct Engine<L> {
     /// The operator has moved the lens just now.
     hands_off_until: u64,
     hands_off: bool,
+    /// The position as it was read last, and when.
+    real: Option<(u64, f64)>,
+    /// The last commands.
+    sent: VecDeque<f64>,
+    /// The focal length that changes are counted from.
+    zoom: Option<f64>,
+    /// When the last movement of the zoom was noticed.
+    zoomed_at: Option<u64>,
     /// Switched on, but the focus was not checked yet.
     fresh: bool,
     sharpness: Option<f64>,
@@ -64,6 +83,10 @@ impl<L: Lens> Engine<L> {
             next_read: 0,
             hands_off_until: 0,
             hands_off: false,
+            real: None,
+            sent: VecDeque::new(),
+            zoom: None,
+            zoomed_at: None,
             fresh: false,
             sharpness: None,
             moves: 0,
@@ -112,6 +135,7 @@ impl<L: Lens> Engine<L> {
             self.start_over();
             self.last_move = 0;
             self.hands_off_until = 0;
+            self.zoomed_at = None;
         }
         self.last_frame = Some(now);
         let zoom = match sight {
@@ -120,6 +144,7 @@ impl<L: Lens> Engine<L> {
         };
         if let Some(zoom) = zoom {
             self.pilot.read_zoom(zoom);
+            self.notice_zoom(now, zoom);
         }
         if self.read_is_due(now) && !self.read(now) {
             return;
@@ -131,7 +156,7 @@ impl<L: Lens> Engine<L> {
         if std::mem::take(&mut self.hands_off)
             && let Some(focus) = self.focus
         {
-            // The zoom is read late. Only now it surely belongs to the operator's focus.
+            tracing::info!(focus, "the operator chose this focus");
             self.pilot.operator(focus);
         }
         if let Some(target) = self.waiting
@@ -166,6 +191,36 @@ impl<L: Lens> Engine<L> {
         }
     }
 
+    fn notice_zoom(&mut self, now: u64, focal_length: f64) {
+        let from = *self.zoom.get_or_insert(focal_length);
+        if (focal_length - from).abs() < ZOOMED_MM {
+            return;
+        }
+        self.zoom = Some(focal_length);
+        self.zoomed_at = Some(now);
+        if now < self.hands_off_until
+            && let Some(focus) = self.focus
+        {
+            // It was not the operator's hand but the zoom, which is read a little late.
+            self.hands_off_until = 0;
+            self.hands_off = false;
+            self.pilot.lens_is_at(now, focus);
+        }
+    }
+
+    /// The lens is not where it was sent. Whether it does that by itself because of the zoom.
+    fn lens_went_by_itself(&self, now: u64, real: f64, before: Option<(u64, f64)>) -> bool {
+        let Some(zoomed) = self.zoomed_at.filter(|at| now < at + DEAF_MS) else {
+            return false;
+        };
+        let turned = before.is_some_and(|(at, position)| {
+            at >= zoomed + DRIFTS_MS && (position - real).abs() > MOVED
+        });
+        // It may also have taken one of the commands before the last one.
+        let sent = self.sent.iter().any(|s| (s - real).abs() <= MOVED);
+        !turned || sent
+    }
+
     /// Before a command: whether the lens still is where autofocus left it. The picture also
     /// changes when the operator turns the focus, and nobody may pull it out of their hand.
     fn lens_is_ours(&mut self, now: u64) -> bool {
@@ -174,7 +229,7 @@ impl<L: Lens> Engine<L> {
             return true;
         }
         let before = self.focus;
-        self.read(now) && self.focus == before
+        self.read(now) && (self.focus == before || now >= self.hands_off_until)
     }
 
     /// Send a command, or keep it until the camera takes it. A newer one replaces it.
@@ -192,6 +247,10 @@ impl<L: Lens> Engine<L> {
             Ok(()) => {
                 tracing::debug!(target, "focus moved");
                 self.focus = Some(target);
+                self.sent.push_back(target);
+                if self.sent.len() > SENT {
+                    self.sent.pop_front();
+                }
                 self.last_move = now;
                 self.moves += 1;
             }
@@ -232,11 +291,17 @@ impl<L: Lens> Engine<L> {
             }
         };
         self.problem = None;
+        let before = self.real.replace((now, real));
         match self.focus {
             Some(expected) if (real - expected).abs() <= MOVED => {}
+            Some(_) if self.lens_went_by_itself(now, real, before) => {
+                self.pilot.lens_is_at(now, real);
+                self.focus = Some(real);
+                self.waiting = None;
+            }
             Some(expected) => {
-                tracing::info!(real, expected, "the operator moved the focus");
-                self.pilot.operator(real);
+                // The operator, or the zoom: the next half second tells.
+                tracing::info!(real, expected, "the lens was moved");
                 self.focus = Some(real);
                 self.waiting = None;
                 self.hands_off_until = now + HANDS_OFF_MS;
@@ -269,6 +334,7 @@ impl<L: Lens> Engine<L> {
         self.waiting = None;
         self.no_face = false;
         self.focus = None;
+        self.real = None;
         self.sharpness = None;
         self.last_frame = None;
         self.next_read = 0;

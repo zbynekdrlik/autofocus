@@ -18,6 +18,10 @@ struct Focus {
     position: Cell<f64>,
     now: Cell<u64>,
     deaf_until: Cell<u64>,
+    /// How long it stays deaf after the last movement of the zoom, in milliseconds.
+    deaf: Cell<u64>,
+    /// Its own focus movement for each millimetre of zooming.
+    drift: Cell<f64>,
 }
 
 impl Focus {
@@ -45,11 +49,6 @@ impl Lens for Handle {
     }
 }
 
-/// How long the lens stays deaf after the last movement of the zoom.
-const DEAF_MS: u64 = 600;
-/// Its own focus movement for each millimetre of zooming.
-const DRIFT: f64 = 0.00024;
-
 struct Rig {
     engine: Engine<Handle>,
     lens: Rc<Focus>,
@@ -71,6 +70,8 @@ impl Rig {
         real.read(mm);
         let lens = Rc::new(Focus::default());
         lens.set(START);
+        lens.deaf.set(600);
+        lens.drift.set(0.00024);
         let mut engine = Engine::new(Handle(lens.clone()), Config::default());
         engine.set_on(true);
         let mut rig = Self {
@@ -147,8 +148,9 @@ impl Rig {
         for i in 1..=frames {
             let before = self.mm;
             self.mm = from + (mm - from) * i as f64 / frames as f64;
-            self.lens.set(self.lens.get() + DRIFT * (self.mm - before));
-            self.lens.deaf_until.set(self.now + DEAF_MS);
+            self.lens
+                .set(self.lens.get() + self.lens.drift.get() * (self.mm - before));
+            self.lens.deaf_until.set(self.now + self.lens.deaf.get());
             self.frame();
         }
     }
@@ -178,22 +180,24 @@ fn after_a_zoom_the_person_is_sharp_again() {
 
 #[test]
 fn soon_after_the_zoom_rests_the_picture_is_sharp() {
-    for (from, to) in [
-        (110.0, 200.0),
-        (200.0, 110.0),
-        (150.0, 280.0),
-        (280.0, 150.0),
-    ] {
-        for ms in [600, 1500, 5000] {
-            let mut rig = Rig::new(from, 0.0);
-            rig.zoom_to(to, ms);
-            // Deaf for 0.6 s, and the last zoom reading is up to 0.5 s old.
-            rig.run(1500);
-            assert!(
-                rig.away() < 0.6,
-                "{from} to {to} in {ms} ms: {:.2}",
-                rig.away()
-            );
+    // The usual lens, and ones that drift less, more, or stay deaf for longer.
+    for (deaf, drift) in [(600, 0.00024), (600, 0.0001), (600, 0.0005), (1000, 0.0)] {
+        for (from, to) in [
+            (110.0, 200.0),
+            (200.0, 110.0),
+            (150.0, 280.0),
+            (280.0, 150.0),
+        ] {
+            for ms in [600, 1500, 5000] {
+                let mut rig = Rig::new(from, 0.0);
+                rig.lens.deaf.set(deaf);
+                rig.lens.drift.set(drift);
+                rig.zoom_to(to, ms);
+                // The last zoom reading is up to 0.5 s old.
+                rig.run(deaf + 900);
+                let case = format!("deaf {deaf}, drift {drift}, {from} to {to} in {ms} ms");
+                assert!(rig.away() < 0.6, "{case}: {:.2}", rig.away());
+            }
         }
     }
 }

@@ -241,13 +241,16 @@ pub struct Guide {
     next_command: u64,
     /// The last move.
     going: f64,
+    /// The lens is not where it was sent: every correction is worth a move.
+    astray: bool,
     probe_since: Option<u64>,
     unsure: bool,
     content: Option<Content>,
     zoomed: bool,
     zoom: Zoom,
-    /// The shifts of the last moments, for when a zoom is noticed.
-    shifts: VecDeque<(u64, f64)>,
+    /// Time, shift and offset of the last moments. A zoom is noticed late, and what was learnt
+    /// meanwhile is wrong.
+    shifts: VecDeque<(u64, f64, f64)>,
 }
 
 /// The operator has chosen this focus: no test moves until it is clearly lost.
@@ -281,6 +284,7 @@ impl Guide {
             lens: VecDeque::new(),
             next_command: 0,
             going: 0.0,
+            astray: false,
             probe_since: None,
             unsure: true,
             content: None,
@@ -298,6 +302,13 @@ impl Guide {
             since: None,
             lost_since: None,
         });
+    }
+
+    /// The lens is at this position and not where it was sent. What was learnt still holds.
+    pub fn lens_is_at(&mut self, now: u64, focus: f64) {
+        self.lens
+            .push_back((now.saturating_sub(self.cfg.delay_ms), focus));
+        self.astray = true;
     }
 
     /// Measure the largest travel from here, not from where it was enabled last.
@@ -470,7 +481,7 @@ impl Guide {
         };
         self.shift += share * (wanted - self.shift);
         let shift = self.shift;
-        self.shifts.push_back((now, shift));
+        self.shifts.push_back((now, shift, self.offset));
         while self
             .shifts
             .front()
@@ -548,7 +559,10 @@ impl Guide {
         self.last = None;
         if !std::mem::replace(&mut self.zoomed, true) {
             self.scan = None;
-            self.shift = self.shifts.front().map_or(self.shift, |s| s.1);
+            if let Some(&(_, shift, offset)) = self.shifts.front() {
+                (self.shift, self.offset) = (shift, offset);
+            }
+            self.forget();
         }
         let target = self.offset + self.shift + self.zoom.focus();
         (now >= self.next_command)
@@ -595,11 +609,16 @@ impl Guide {
         let by = target - last;
         // Going on the same way is cheap, turning round is what the eye sees as pulsing.
         let same_way = by * self.going > 0.0 && now < self.next_command + SAME_WAY_MS;
-        let worth = if same_way || self.unsure { WORTH } else { TURN };
+        let worth = if same_way || self.unsure || self.astray {
+            WORTH
+        } else {
+            TURN
+        };
         if by.abs() < worth * self.half_width() {
             return None;
         }
         self.going = by;
+        self.astray = false;
         self.next_command = now + COMMAND_MS;
         self.lens.push_back((now, target));
         Some(target)
