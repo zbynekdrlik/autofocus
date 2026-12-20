@@ -44,7 +44,7 @@ impl Default for Config {
             probe: 0.004,
             max_step: 0.012,
             max_travel: 0.12,
-            size_gain: -0.109,
+            size_gain: -0.095,
             settle_ms: 120,
             measure_ms: 50,
             drop: 0.12,
@@ -160,11 +160,14 @@ const FIRST_STEP: f64 = 0.5;
 const PATIENCE_MS: u64 = 500;
 
 /// Below this part of the best sharpness the picture is out of focus.
-const BLURRED: f64 = 0.6;
+const BLURRED: f64 = 0.45;
 /// How much farther a search looks after one that ended out of focus.
 const WIDE: f64 = 2.5;
 /// The best sharpness is forgotten in this time.
-const FORGET_MS: f64 = 60_000.0;
+const FORGET_MS: f64 = 30_000.0;
+/// A face that looks bigger shows coarser detail. In focus on cam5 the sharpness was 36 at 165
+/// pixels and 24 at 215, so it is compared as `sharpness * size ^ 1.5`.
+const SIZE_POWER: f64 = 1.5;
 
 /// Weight of the newest frame in the watched sharpness.
 const SMOOTHING: f64 = 0.2;
@@ -192,6 +195,7 @@ pub struct Controller {
     /// The search looks farther, because the one before ended out of focus.
     wide: bool,
     size: Option<f64>,
+    first_size: Option<f64>,
     /// Focus position and face size of the last sharp picture.
     sharp: Option<(f64, f64)>,
     size_gain: f64,
@@ -219,6 +223,7 @@ impl Controller {
             seen: 0,
             wide: false,
             size: None,
+            first_size: None,
             sharp: None,
             size_gain: cfg.size_gain,
             followed: 0,
@@ -280,6 +285,13 @@ impl Controller {
             return None;
         }
         self.size = size.filter(|s| s.is_finite() && *s > 0.0);
+        let sharpness = match self.size {
+            Some(size) => {
+                let first = *self.first_size.get_or_insert(size);
+                sharpness * (size / first).powf(SIZE_POWER)
+            }
+            None => sharpness,
+        };
         let cfg = self.cfg;
         let expected = self.expected();
         let light = *self.light.get_or_insert(brightness);

@@ -62,8 +62,15 @@ impl Rig {
             self.pending.pop_front();
         }
         let sharp = 1.0 / (1.0 + ((self.focus - subject) / WIDTH).powi(2));
+        let size = 1.0 + (subject - START) / self.gain;
+        let coarser = if self.faces { size.powf(-1.5) } else { 1.0 };
         let frame = Frame {
-            sharpness: 780.0 * detail * sharp * self.light.powf(0.2) * (1.0 + 0.025 * self.noise()),
+            sharpness: 780.0
+                * coarser
+                * detail
+                * sharp
+                * self.light.powf(0.2)
+                * (1.0 + 0.025 * self.noise()),
             brightness: 60.0 * self.light,
             size: self.faces.then(|| {
                 190.0 * (1.0 + (subject - START) / self.gain) * (1.0 + 0.03 * self.noise())
