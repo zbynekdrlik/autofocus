@@ -3,7 +3,6 @@
 use af_api::Activity;
 use af_api::config::Config;
 use af_core::controller::Frame;
-use af_core::sharpness::Region;
 use af_service::api::{Service, Wanted};
 use af_service::engine::Lens;
 use af_service::runner::{Frames, run};
@@ -18,7 +17,7 @@ struct World {
     open: AtomicUsize,
     time: AtomicU64,
     no_picture: AtomicBool,
-    region: Mutex<Option<Region>>,
+    config: Mutex<Option<Config>>,
 }
 
 struct Source(Arc<World>);
@@ -37,17 +36,17 @@ impl Drop for Source {
 }
 
 impl Frames for Source {
-    fn next(&mut self, region: Region) -> Result<(u64, Frame), String> {
+    fn next(&mut self, config: &Config) -> Result<(u64, Option<Frame>), String> {
         std::thread::sleep(Duration::from_millis(1));
         if self.0.no_picture.load(Ordering::SeqCst) {
             return Err("no picture".into());
         }
-        *self.0.region.lock().unwrap() = Some(region);
+        *self.0.config.lock().unwrap() = Some(*config);
         let frame = Frame {
             sharpness: 780.0,
             brightness: 60.0,
         };
-        Ok((self.0.time.fetch_add(33, Ordering::SeqCst), frame))
+        Ok((self.0.time.fetch_add(33, Ordering::SeqCst), Some(frame)))
     }
 }
 
@@ -103,7 +102,11 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
         wanted.config.area.x = 100;
         service.want(wanted);
         until("new area", || {
-            world.region.lock().unwrap().is_some_and(|r| r.x == 100)
+            world
+                .config
+                .lock()
+                .unwrap()
+                .is_some_and(|c| c.area.x == 100)
         });
 
         world.no_picture.store(true, Ordering::SeqCst);

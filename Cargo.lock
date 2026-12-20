@@ -29,6 +29,7 @@ version = "0.3.0"
 dependencies = [
  "af-api",
  "af-core",
+ "af-face",
  "axum",
  "rig-service",
  "rust-embed",

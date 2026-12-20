@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 af-api = { path = "../af-api" }
+af-face = { path = "../af-face" }
 af-core = { path = "../af-core" }
 axum = { version = "0.8", features = ["ws"] }
 rig-service = { git = "https://github.com/zbynekdrlik/vstack", tag = "v1.9.17" }

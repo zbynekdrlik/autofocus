@@ -35,6 +35,8 @@ impl From<Area> for Region {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
+    /// Measure the face nearest to the middle of `area` and follow it. Otherwise measure `area`.
+    pub follow_face: bool,
     pub area: Area,
     /// Distance of the outer measurements, see [`controller::Config::probe`].
     pub probe: f64,
@@ -46,6 +48,7 @@ impl Default for Config {
     fn default() -> Self {
         let core = controller::Config::default();
         Self {
+            follow_face: true,
             area: Area {
                 x: 720,
                 y: 270,
@@ -105,6 +108,7 @@ impl Config {
             "type": "object",
             "title": "Autofocus",
             "properties": {
+                "follow_face": {"type": "boolean", "title": "Follow the face"},
                 "area": {
                     "type": "object",
                     "title": "Area kept sharp",

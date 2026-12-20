@@ -3,8 +3,8 @@
 use crate::api::{Service, Wanted};
 use crate::engine::{Engine, Lens};
 use af_api::Report;
+use af_api::config::Config;
 use af_core::controller::Frame;
-use af_core::sharpness::Region;
 use rig_service::PowerState;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 /// Where frames come from. Dropped while autofocus is off.
 pub trait Frames {
-    /// Wait for the next frame and measure `region`. Returns its capture time in milliseconds,
-    /// monotonic. An error (also no frame for a while) closes the source.
-    fn next(&mut self, region: Region) -> Result<(u64, Frame), String>;
+    /// Wait for the next frame and measure it as `config` says. Returns its capture time in
+    /// milliseconds, monotonic, and the measurement if there was something to measure. An error (also no frame for a while) closes the source.
+    fn next(&mut self, config: &Config) -> Result<(u64, Option<Frame>), String>;
 }
 
 /// Sharpness changes with every frame; nobody reads it that fast.
@@ -60,8 +60,9 @@ pub fn run<F: Frames>(
         }
 
         let result = match &mut frames {
-            Some(source) => F::next(source, now.config.area.into())
-                .map(|(at, frame)| engine.on_frame(at, frame)),
+            Some(source) => {
+                F::next(source, &now.config).map(|(at, frame)| engine.on_frame(at, frame))
+            }
             None => open().map(|source| frames = Some(source)),
         };
         if let Err(why) = result {

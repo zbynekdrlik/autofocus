@@ -9,6 +9,8 @@ use std::rc::Rc;
 #[derive(Default)]
 struct FakeLens {
     focus: Cell<f64>,
+    time: Cell<u64>,
+    moved_at: Cell<u64>,
     broken: Cell<bool>,
     reads: Cell<u32>,
     moves: RefCell<Vec<f64>>,
@@ -29,7 +31,12 @@ impl Lens for Handle {
         if self.0.broken.get() {
             return Err("camera gone".into());
         }
-        self.0.focus.set(focus);
+        // As the real camera: too soon after another command it is lost without an error.
+        let soon = self.0.time.get() < self.0.moved_at.get() + 45;
+        if !soon || self.0.moves.borrow().is_empty() {
+            self.0.focus.set(focus);
+            self.0.moved_at.set(self.0.time.get());
+        }
         self.0.moves.borrow_mut().push(focus);
         Ok(())
     }
@@ -40,6 +47,7 @@ struct Rig {
     engine: Engine<Handle>,
     now: u64,
     subject: f64,
+    face: bool,
     /// Moves of the check after switching on.
     checked: usize,
 }
@@ -53,6 +61,7 @@ impl Rig {
             lens,
             now: 0,
             subject: 0.5,
+            face: true,
             checked: 0,
         }
     }
@@ -69,13 +78,14 @@ impl Rig {
     fn run(&mut self, ms: u64) {
         for _ in 0..ms / 33 {
             self.now += 33;
+            self.lens.time.set(self.now);
             let away = (self.lens.focus.get() - self.subject) / 0.0129;
             self.engine.on_frame(
                 self.now,
-                Frame {
+                self.face.then_some(Frame {
                     sharpness: 780.0 / (1.0 + away * away),
                     brightness: 60.0,
-                },
+                }),
             );
         }
     }
@@ -218,4 +228,46 @@ fn after_a_break_in_the_frames_the_lens_is_read_again() {
     rig.run(33);
     assert_eq!(rig.lens.reads.get(), reads + 1);
     assert_eq!(rig.moves(), 0);
+}
+
+#[test]
+fn without_a_face_the_lens_goes_back_and_rests() {
+    // The face disappears at every moment of a search.
+    for frames in 1..25 {
+        let mut rig = Rig::switched_on();
+        let start = rig.lens.focus.get();
+        rig.subject = 0.515;
+        while rig.engine.report().activity != Activity::Searching {
+            rig.run(33);
+        }
+        rig.face = false;
+        rig.run(33 * frames);
+        rig.run(200);
+        assert_eq!(rig.engine.report().activity, Activity::NoFace);
+        assert!((rig.lens.focus.get() - start).abs() < 0.0015, "{frames}");
+        let moves = rig.moves();
+        rig.run(5000);
+        assert_eq!(rig.moves(), moves);
+        rig.face = true;
+        rig.run(5000);
+        assert!((rig.lens.focus.get() - 0.515).abs() < 0.002, "{frames}");
+    }
+}
+
+#[test]
+fn no_command_comes_too_soon_for_the_camera() {
+    let mut rig = Rig::switched_on();
+    rig.subject = 0.515;
+    while rig.engine.report().activity != Activity::Searching {
+        rig.run(33);
+    }
+    // One frame after a probing move the face is gone, so the lens has to go back at once.
+    let start = rig.engine.report().focus.unwrap() + Config::default().probe;
+    rig.face = false;
+    rig.run(150);
+    assert!(
+        (rig.lens.focus.get() - start).abs() < 0.001,
+        "{}",
+        rig.lens.focus.get()
+    );
 }

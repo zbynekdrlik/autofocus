@@ -3,8 +3,8 @@
 //! `cargo run -p af-service --features ui --example simulated -- <listen> <settings dir>`
 //! The subject walks forth and back, once in 20 seconds.
 
+use af_api::config::Config;
 use af_core::controller::Frame;
-use af_core::sharpness::Region;
 use af_service::api::{Service, Wanted, router};
 use af_service::engine::Lens;
 use af_service::runner::{Frames, run};
@@ -34,7 +34,7 @@ impl Lens for Stage {
 }
 
 impl Frames for Stage {
-    fn next(&mut self, _: Region) -> Result<(u64, Frame), String> {
+    fn next(&mut self, _: &Config) -> Result<(u64, Option<Frame>), String> {
         std::thread::sleep(Duration::from_millis(33));
         let t = self.began.elapsed();
         let subject = START + 0.02 * (t.as_secs_f64() * std::f64::consts::TAU / 20.0).sin();
@@ -43,7 +43,7 @@ impl Frames for Stage {
             sharpness: 780.0 / (1.0 + away * away),
             brightness: 60.0,
         };
-        Ok((t.as_millis() as u64, frame))
+        Ok((t.as_millis() as u64, Some(frame)))
     }
 }
 

@@ -11,8 +11,13 @@ pub trait Lens {
 
 /// How often the position of a resting lens is read, and a lost lens is tried again.
 const READ_EVERY_MS: u64 = 1000;
+/// The position read this long after a command is the final one (measured: 40-80 ms).
+const READABLE_MS: u64 = 150;
 /// The lens has surely arrived this long after a command.
 const ARRIVED_MS: u64 = 500;
+/// The camera drops a command that comes sooner after another one, although it answers as if it
+/// had taken it: at 30 ms one of 8 was lost on cam5, at 45 ms none.
+const COMMAND_GAP_MS: u64 = 60;
 /// Frames farther apart than this are a break: what was learnt before no longer holds.
 const BREAK_MS: u64 = 1000;
 /// The lens settles within 0.0001 of a command and its smallest step is 0.0006. A bigger
@@ -26,6 +31,10 @@ pub struct Engine<L> {
     focus: Option<f64>,
     last_frame: Option<u64>,
     last_move: u64,
+    /// A command that has to wait for [`COMMAND_GAP_MS`].
+    waiting: Option<f64>,
+    /// There is no face to measure.
+    no_face: bool,
     next_read: u64,
     /// Switched on, but the focus was not checked yet.
     fresh: bool,
@@ -43,6 +52,8 @@ impl<L: Lens> Engine<L> {
             focus: None,
             last_frame: None,
             last_move: 0,
+            waiting: None,
+            no_face: false,
             next_read: 0,
             fresh: false,
             sharpness: None,
@@ -76,12 +87,13 @@ impl<L: Lens> Engine<L> {
         }
     }
 
-    /// Take one frame captured at `now` (milliseconds, monotonic).
-    pub fn on_frame(&mut self, now: u64, frame: Frame) {
+    /// Take one frame captured at `now` (milliseconds, monotonic), without a measurement when
+    /// there was no face in it.
+    pub fn on_frame(&mut self, now: u64, frame: Option<Frame>) {
         if !self.on {
             return;
         }
-        self.sharpness = Some(frame.sharpness);
+        self.sharpness = frame.map(|f| f.sharpness);
         let gap = self.last_frame.map_or(0, |last| now.abs_diff(last));
         self.last_frame = Some(now);
         if gap > BREAK_MS {
@@ -89,11 +101,26 @@ impl<L: Lens> Engine<L> {
             self.start_over();
             self.last_frame = Some(now);
         }
+        if let Some(target) = self.waiting
+            && now >= self.last_move + COMMAND_GAP_MS
+        {
+            self.move_to(now, target);
+        }
         if self.read_is_due(now) && !self.read(now) {
             return;
         }
-        if self.focus.is_none() {
+        let Some(focus) = self.focus else {
             return;
+        };
+        let Some(frame) = frame else {
+            self.no_face = true;
+            if let Some(centre) = self.controller.pause() {
+                self.command(now, centre);
+            }
+            return;
+        };
+        if std::mem::take(&mut self.no_face) {
+            self.controller.take_over(self.waiting.unwrap_or(focus));
         }
         let rested = self.controller.activity() == controller::Activity::Holding;
         let Some(target) = self.controller.on_frame(now, frame) else {
@@ -101,12 +128,27 @@ impl<L: Lens> Engine<L> {
         };
         // Sharpness also drops when the operator turns the focus. Never pull it back.
         let before = self.focus;
-        if rested && (!self.read(now) || self.focus != before) {
+        let arrived = self.waiting.is_none() && now >= self.last_move + READABLE_MS;
+        if rested && arrived && (!self.read(now) || self.focus != before) {
             return;
         }
+        self.command(now, target);
+    }
+
+    /// Send a command, or keep it until the camera takes it. A newer one replaces it.
+    fn command(&mut self, now: u64, target: f64) {
+        if self.moves > 0 && now < self.last_move + COMMAND_GAP_MS {
+            self.waiting = Some(target);
+        } else {
+            self.move_to(now, target);
+        }
+    }
+
+    fn move_to(&mut self, now: u64, target: f64) {
+        self.waiting = None;
         match self.lens.move_to(target) {
             Ok(()) => {
-                tracing::debug!(target, sharpness = frame.sharpness, "focus moved");
+                tracing::debug!(target, "focus moved");
                 self.focus = Some(target);
                 self.last_move = now;
                 self.moves += 1;
@@ -118,6 +160,7 @@ impl<L: Lens> Engine<L> {
     pub fn report(&self) -> Report {
         let activity = match (self.on, self.focus, self.controller.activity()) {
             (false, _, _) => Activity::Off,
+            (true, Some(_), _) if self.no_face => Activity::NoFace,
             (true, None, _) | (true, _, controller::Activity::Off) => Activity::Waiting,
             (true, _, controller::Activity::Holding) => Activity::Holding,
             (true, _, controller::Activity::Searching) => Activity::Searching,
@@ -134,7 +177,8 @@ impl<L: Lens> Engine<L> {
     fn read_is_due(&self, now: u64) -> bool {
         now >= self.next_read
             && (self.focus.is_none()
-                || (self.controller.activity() == controller::Activity::Holding
+                || (self.waiting.is_none()
+                    && self.controller.activity() != controller::Activity::Searching
                     && now >= self.last_move + ARRIVED_MS))
     }
 
@@ -172,6 +216,8 @@ impl<L: Lens> Engine<L> {
 
     fn start_over(&mut self) {
         self.controller.disable();
+        self.waiting = None;
+        self.no_face = false;
         self.focus = None;
         self.sharpness = None;
         self.last_frame = None;

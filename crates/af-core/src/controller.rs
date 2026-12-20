@@ -25,6 +25,8 @@ pub struct Config {
     pub drop_ms: u64,
     /// Relative difference of sharpness that says nothing.
     pub noise: f64,
+    /// The longest rest between two searches that found nothing better.
+    pub max_patience_ms: u64,
     /// Relative change of brightness that makes sharpness before and after it incomparable.
     pub light_change: f64,
     /// Rounds in a row without a peak before giving up until the next loss.
@@ -41,10 +43,11 @@ impl Default for Config {
             max_travel: 0.05,
             settle_ms: 120,
             measure_ms: 50,
-            drop: 0.08,
+            drop: 0.12,
             drop_ms: 150,
             noise: 0.03,
-            light_change: 0.1,
+            max_patience_ms: 4000,
+            light_change: 0.25,
             max_lost: 8,
         }
     }
@@ -132,6 +135,12 @@ pub enum Activity {
 /// away the subject is probably still moving, so the search goes on.
 const RESTING: f64 = 0.2;
 
+/// Part of the largest step taken when the peak is first found to be farther away.
+const FIRST_STEP: f64 = 0.5;
+
+/// The rest after the first search in vain. It doubles with each further one.
+const PATIENCE_MS: u64 = 500;
+
 /// Weight of the newest frame in the watched sharpness.
 const SMOOTHING: f64 = 0.2;
 
@@ -147,6 +156,12 @@ pub struct Controller {
     direction: f64,
     /// Brightness since the last light change.
     light: Option<f64>,
+    /// Searches that found nothing better, in a row, and the time before which none follows. A
+    /// face that turns or talks changes its sharpness all the time without losing focus.
+    in_vain: u32,
+    not_before: u64,
+    /// Where the running search began.
+    began: f64,
     /// Search as soon as the picture is steady: after a take-over, or because the subject may have
     /// moved during a light change.
     check: bool,
@@ -161,6 +176,9 @@ impl Controller {
             centre: 0.0,
             direction: 1.0,
             light: None,
+            in_vain: 0,
+            not_before: 0,
+            began: 0.0,
             check: false,
         }
     }
@@ -177,8 +195,18 @@ impl Controller {
         self.anchor = focus;
         self.centre = focus;
         self.light = None;
+        self.in_vain = 0;
+        self.not_before = 0;
         self.check = false;
         self.state = State::Settle(Measurement::default());
+    }
+
+    /// There is nothing to measure. Returns where the lens should go, if a search is cut short.
+    /// Goes on with [`Controller::take_over`].
+    pub fn pause(&mut self) -> Option<f64> {
+        let searching = self.activity() == Activity::Searching;
+        self.state = State::Off;
+        searching.then_some(self.centre)
     }
 
     /// Switch off. The lens stays where it is.
@@ -217,6 +245,7 @@ impl Controller {
             State::Settle(m) => {
                 let mean = m.add(now, sharpness, &cfg)?;
                 if std::mem::take(&mut self.check) {
+                    self.began = self.centre;
                     return Some(self.search(now, 0, Track::default()));
                 }
                 self.state = State::Hold {
@@ -238,9 +267,10 @@ impl Controller {
                     return None;
                 }
                 let since = *low_since.get_or_insert(now);
-                if now.saturating_sub(since) < cfg.drop_ms {
+                if now.saturating_sub(since) < cfg.drop_ms || now < self.not_before {
                     return None;
                 }
+                self.began = self.centre;
                 Some(self.search(now, 0, Track::default()))
             }
             State::Search {
@@ -314,15 +344,29 @@ impl Controller {
             }
             Peak::At(peak) => {
                 self.shift(peak - self.centre, max_step);
-                self.rest(now)
+                self.finish(now)
             }
             Peak::Towards(direction) if lost + 1 < max_lost => {
                 self.direction = direction;
-                self.shift(direction * max_step, max_step);
+                // One odd measurement must not throw the lens far; a second one that agrees may.
+                let reach = if lost == 0 { FIRST_STEP } else { 1.0 };
+                self.shift(direction * max_step * reach, max_step);
                 self.search(now, lost + 1, Track::default())
             }
-            Peak::Towards(_) | Peak::Flat => self.rest(now),
+            Peak::Towards(_) | Peak::Flat => self.finish(now),
         }
+    }
+
+    /// End a search. One that stayed where it began was in vain, and the next one waits longer.
+    fn finish(&mut self, now: u64) -> f64 {
+        if (self.centre - self.began).abs() > self.cfg.probe / 2.0 {
+            self.in_vain = 0;
+        } else {
+            let wait = PATIENCE_MS << self.in_vain.min(10);
+            self.not_before = now + wait.min(self.cfg.max_patience_ms);
+            self.in_vain += 1;
+        }
+        self.rest(now)
     }
 
     /// Stop at the centre and learn how sharp the picture is there.

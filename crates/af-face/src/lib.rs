@@ -100,7 +100,7 @@ impl Detector {
         for o in &self.outputs {
             let (class, object, bounds) = (values(o.class)?, values(o.object)?, values(o.bounds)?);
             let columns = WIDTH / o.stride;
-            let cells = class.iter().zip(&object).zip(bounds.chunks_exact(4));
+            let cells = class.iter().zip(&object).zip(bounds.as_chunks::<4>().0);
             for (i, ((&c, &b), rect)) in cells.enumerate() {
                 let score = (c.clamp(0.0, 1.0) * b.clamp(0.0, 1.0)).sqrt();
                 if score < SCORE {

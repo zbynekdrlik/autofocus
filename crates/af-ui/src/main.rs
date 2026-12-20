@@ -115,6 +115,7 @@ fn describe(status: Option<&Status>) -> (&'static str, &'static str) {
         None => ("lost", "Služba neodpovedá"),
         Some(Activity::Off) => ("off", "Vypnuté, objektív sa nehýbe"),
         Some(Activity::Waiting) => ("waiting", "Čaká na kameru alebo obraz"),
+        Some(Activity::NoFace) => ("waiting", "Nevidí tvár, objektív stojí"),
         Some(Activity::Holding) => ("holding", "Ostré, objektív stojí"),
         Some(Activity::Searching) => ("searching", "Doostruje"),
     }
@@ -279,7 +280,7 @@ fn AreaEditor(message: RwSignal<String>) -> impl IntoView {
     view! {
         <section>
             <h2>"Oblasť, ktorá má byť ostrá"</h2>
-            <span class="soft">"Potiahni rámik tam, kde je v zábere tvár."</span>
+            <span class="soft">"Autofocus sleduje tvár najbližšie k stredu rámika."</span>
             <div id="picture">
                 <Show when=move || config.with(Option::is_some)>
                     <div

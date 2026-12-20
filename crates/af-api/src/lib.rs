@@ -13,6 +13,8 @@ pub enum Activity {
     Off,
     /// On, but without a lens or without frames.
     Waiting,
+    /// No face to measure. The lens rests.
+    NoFace,
     /// The picture is sharp and the lens rests.
     Holding,
     Searching,
