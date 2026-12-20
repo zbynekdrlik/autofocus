@@ -11,8 +11,10 @@ pub trait Lens {
     fn move_to(&self, focus: f64) -> Result<(), String>;
 }
 
-/// How often the position of a resting lens is read, and a lost lens is tried again.
-const READ_EVERY_MS: u64 = 1000;
+/// A lens that does not answer is tried again after this long.
+const RETRY_MS: u64 = 1000;
+/// How often the position of a resting lens is read. The operator's hand is noticed this late.
+const READ_EVERY_MS: u64 = 500;
 /// The position read this long after a command is the final one (measured: 40-80 ms).
 const READABLE_MS: u64 = 150;
 /// After the operator moved the lens, autofocus keeps its hands off for this long, and reads the
@@ -162,12 +164,12 @@ impl<L: Lens> Engine<L> {
             self.forget_zoom();
         }
         self.last_frame = Some(now);
-        let (zoom, zooming) = match sight {
-            Sight::Measured(frame) => (frame.zoom, frame.zooming),
-            Sight::NoFace { zoom, zooming, .. } => (zoom, zooming),
+        let zoom = match sight {
+            Sight::Measured(frame) => frame.zoom,
+            Sight::NoFace { zoom, .. } => zoom,
         };
         if let Some(zoom) = zoom {
-            self.read_zoom(now, zoom, zooming);
+            self.read_zoom(now, zoom);
         }
         if self.read_is_due(now) && !self.read(now) {
             return;
@@ -224,9 +226,9 @@ impl<L: Lens> Engine<L> {
 
     /// Take a reading of the zoom. It comes a little late, so what happened to the lens just before
     /// may have been the zoom.
-    fn read_zoom(&mut self, now: u64, focal_length: f64, zooming: bool) {
-        if self.zoom.is_none() && zooming {
-            // Switched on right after a zoom.
+    fn read_zoom(&mut self, now: u64, focal_length: f64) {
+        if self.zoom.is_none() {
+            // Switched on, maybe right after a zoom.
             self.zoomed_at = Some(now);
         }
         let from = *self.zoom.get_or_insert(focal_length);
@@ -426,7 +428,7 @@ impl<L: Lens> Engine<L> {
     fn lose_lens(&mut self, now: u64, why: String) {
         self.start_over();
         self.last_frame = Some(now);
-        self.next_read = now + READ_EVERY_MS;
+        self.next_read = now + RETRY_MS;
         self.fail(why);
     }
 

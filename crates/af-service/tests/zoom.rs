@@ -349,9 +349,10 @@ fn a_focus_chosen_just_before_a_zoom_is_kept() {
 #[test]
 fn nobody_pulls_the_lens_out_of_a_hand_that_also_touches_the_zoom() {
     for mm in [153.0, 190.0] {
-        for at in [10, 15, 20] {
+        for (at, phase) in (0..32).map(|n| (15 + n % 2 * 5, n / 2)) {
             let mut rig = Rig::new(150.0, 0.0);
-            for i in 1..=40 {
+            rig.run(u64::from(phase) * 33);
+            for i in 1..=40_u32 {
                 rig.lens.set(START - 0.001 * f64::from(i));
                 if i == at {
                     rig.mm = mm;
@@ -359,7 +360,7 @@ fn nobody_pulls_the_lens_out_of_a_hand_that_also_touches_the_zoom() {
                 let before = rig.lens.taken.get();
                 rig.run(100);
                 let pulled = rig.lens.taken.get() != before;
-                assert!(i < 5 || !pulled, "{mm} mm at {at}: step {i}");
+                assert!(i < 5 || !pulled, "{mm} mm at {at}, phase {phase}: step {i}");
             }
         }
     }
@@ -468,7 +469,7 @@ fn one_lost_reading_after_a_zoom_does_not_leave_it_blurred() {
 
 #[test]
 fn switched_on_right_after_a_zoom_it_gets_sharp() {
-    for deaf in [600, 1500, 2000] {
+    for (deaf, after) in [(600, 600), (1500, 600), (2000, 600), (2000, 1500)] {
         for (from, to) in ZOOMS {
             for phase in 0..8 {
                 let mut rig = Rig::new(from, 0.0);
@@ -476,10 +477,10 @@ fn switched_on_right_after_a_zoom_it_gets_sharp() {
                 rig.engine.set_on(false);
                 rig.run(phase * 66);
                 rig.zoom_to(to, 1500);
-                rig.run(600);
+                rig.run(after);
                 rig.engine.set_on(true);
                 rig.run(8000);
-                let case = format!("deaf {deaf}, {from} to {to}, phase {phase}");
+                let case = format!("deaf {deaf}, on after {after}, {from} to {to}, phase {phase}");
                 assert!(rig.away() < FOUND, "{case}: {:.2}", rig.away());
             }
         }
