@@ -22,6 +22,8 @@ struct Focus {
     deaf: Cell<u64>,
     /// Its own focus movement for each millimetre of zooming.
     drift: Cell<f64>,
+    /// How many commands it carried out.
+    taken: Cell<u32>,
 }
 
 impl Focus {
@@ -44,6 +46,7 @@ impl Lens for Handle {
     fn move_to(&self, focus: f64) -> Result<(), String> {
         if self.0.now.get() >= self.0.deaf_until.get() {
             self.0.set(focus);
+            self.0.taken.set(self.0.taken.get() + 1);
         }
         Ok(())
     }
@@ -181,7 +184,14 @@ fn after_a_zoom_the_person_is_sharp_again() {
 #[test]
 fn soon_after_the_zoom_rests_the_picture_is_sharp() {
     // The usual lens, and ones that drift less, more, or stay deaf for longer.
-    for (deaf, drift) in [(600, 0.00024), (600, 0.0001), (600, 0.0005), (1000, 0.0)] {
+    for (deaf, drift) in [
+        (600, 0.00024),
+        (600, 0.0001),
+        (600, 0.0005),
+        (1000, 0.0),
+        (1500, 0.00024),
+        (2000, 0.0001),
+    ] {
         for (from, to) in [
             (110.0, 200.0),
             (200.0, 110.0),
@@ -290,5 +300,91 @@ fn zoomed_while_off_it_starts_from_the_lens() {
     for _ in 0..20 {
         rig.run(300);
         assert!(rig.away() < 0.8, "{:.2}", rig.away());
+    }
+}
+
+#[test]
+fn a_focus_chosen_just_before_a_zoom_is_kept() {
+    for gap in [300, 500, 700, 1000, 1300, 1600, 2500] {
+        for phase in 0..5 {
+            let mut rig = Rig::new(150.0, 0.0);
+            rig.run(phase * 100);
+            for i in 1..=10 {
+                rig.lens.set(rig.best() - 0.003 * f64::from(i));
+                rig.run(100);
+            }
+            rig.run(gap);
+            let chosen = rig.lens.get() - rig.real.focus();
+            rig.zoom_to(160.0, 600);
+            for ms in [2500, 4000] {
+                rig.run(ms);
+                let off = rig.lens.get() - rig.real.focus() - chosen;
+                assert!(off.abs() < 0.004, "gap {gap}, phase {phase}: {off:.4}");
+            }
+        }
+    }
+}
+
+#[test]
+fn nobody_pulls_the_lens_out_of_a_hand_that_also_touches_the_zoom() {
+    for at in [10, 15, 20] {
+        let mut rig = Rig::new(150.0, 0.0);
+        for i in 1..=40 {
+            rig.lens.set(START - 0.001 * f64::from(i));
+            if i == at {
+                rig.mm = 153.0;
+            }
+            let before = rig.lens.taken.get();
+            rig.run(100);
+            assert!(i < 5 || rig.lens.taken.get() == before, "{at}: step {i}");
+        }
+    }
+}
+
+#[test]
+fn a_hand_on_the_focus_after_a_zoom_is_noticed() {
+    // One quick turn, and slow ones, at every time between two readings.
+    for after in [800, 1000, 1400, 1800, 3000] {
+        for phase in 0..8 {
+            for steps in [1, 8, 15] {
+                let mut rig = Rig::new(150.0, 0.0);
+                rig.zoom_to(200.0, 1500);
+                rig.run(after + phase * 66);
+                let from = rig.lens.get();
+                let case = format!("{after} ms, phase {phase}, {steps} steps");
+                for i in 1..=steps {
+                    rig.lens.set(from - 0.03 * f64::from(i) / f64::from(steps));
+                    let before = rig.lens.taken.get();
+                    rig.run(100);
+                    let pulled = rig.lens.taken.get() != before;
+                    assert!(i < 4 || !pulled, "{case}: pulled at step {i}");
+                }
+                rig.lens.set(from - 0.03);
+                rig.run(4000);
+                let off = rig.lens.get() - (from - 0.03);
+                assert!(off.abs() < 0.004, "{case}: {off:.4}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zoom_while_it_was_off_does_not_hide_the_hand() {
+    for after in [300, 600, 900] {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.engine.set_on(false);
+        rig.zoom_to(200.0, 1500);
+        rig.run(5000);
+        rig.lens.set(rig.best());
+        rig.engine.set_on(true);
+        rig.run(after);
+        let from = rig.lens.get();
+        for i in 1..=20 {
+            rig.lens.set(from - 0.002 * f64::from(i));
+            let before = rig.lens.taken.get();
+            rig.run(100);
+            let pulled = rig.lens.taken.get() != before;
+            assert!(i < 5 || !pulled, "after {after} ms: pulled at step {i}");
+        }
     }
 }
