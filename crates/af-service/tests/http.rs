@@ -4,7 +4,7 @@ use af_api::config::Config;
 use af_api::{Activity, Report};
 use af_service::api::{Service, Wanted, router};
 use af_service::engine::Lens;
-use af_service::relay::Relay;
+use af_service::relay::{Assist, Relay};
 use af_service::store::Store;
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -248,15 +248,36 @@ async fn the_relay_client_speaks_the_agreed_route() {
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(
-        async move { axum::serve(listener, Router::new().route("/api/focus", route)).await },
-    );
+    let answers = [
+        r#"{"displays":{"LCD":true,"HDMI":false},"unread":[]}"#,
+        r#"{"displays":{"HDMI":false},"unread":["LCD"],"focalLength":null}"#,
+        r#"{"displays":{"LCD":false,"HDMI":false},"unread":[],"focalLength":162}"#,
+    ];
+    let asked = Arc::new(Mutex::new(0));
+    let assist = get(move || async move {
+        let mut n = asked.lock().unwrap();
+        *n += 1;
+        answers[*n - 1]
+    });
+    let app = Router::new()
+        .route("/api/focus", route)
+        .route("/api/focus-assist", assist);
+    tokio::spawn(async move { axum::serve(listener, app).await });
 
     tokio::task::spawn_blocking(move || {
         let relay = Relay::new(&format!("http://{address}/"));
         assert_eq!(relay.position(), Ok(0.865));
         assert_eq!(relay.move_to(0.87), Ok(()));
         assert!(relay.move_to(0.0).unwrap_err().contains("503"));
+        let assist = |peaking, focal_length| {
+            Ok(Assist {
+                peaking,
+                focal_length,
+            })
+        };
+        assert_eq!(relay.assist(), assist(Some(true), None));
+        assert_eq!(relay.assist(), assist(None, None));
+        assert_eq!(relay.assist(), assist(Some(false), Some(162.0)));
         let nobody = Relay::new("http://127.0.0.1:1");
         assert!(nobody.position().is_err());
     })

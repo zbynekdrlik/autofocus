@@ -3,8 +3,11 @@
 use crate::engine::Lens;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
+/// The relay reads the displays one after another, each for up to 300 ms.
+const ASSIST_TIMEOUT: Duration = Duration::from_millis(1500);
 /// The relay gives the camera 300 ms and drops what waited longer, so this is a dead relay.
 const TIMEOUT: Duration = Duration::from_millis(700);
 
@@ -13,24 +16,63 @@ struct Position {
     normalised: f64,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistAnswer {
+    displays: BTreeMap<String, bool>,
+    #[serde(default)]
+    unread: Vec<String>,
+    focal_length: Option<f64>,
+}
+
+/// What the cameraman sees and does on the camera.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Assist {
+    /// Peaking is on, on any display. `None` when a display could not be read.
+    pub peaking: Option<bool>,
+    /// In millimetres. `None` while the relay does not tell it.
+    pub focal_length: Option<f64>,
+}
+
 /// The relay's focus route.
 #[derive(Debug, Clone)]
 pub struct Relay {
     agent: ureq::Agent,
     url: String,
+    assist_url: String,
 }
 
 impl Relay {
     /// `base` is the relay's address, `http://127.0.0.1:8771` on a camera box.
     pub fn new(base: &str) -> Self {
+        let base = base.trim_end_matches('/');
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(TIMEOUT))
             .build()
             .into();
         Self {
             agent,
-            url: format!("{}/api/focus", base.trim_end_matches('/')),
+            url: format!("{base}/api/focus"),
+            assist_url: format!("{base}/api/focus-assist"),
         }
+    }
+
+    /// Read the peaking state and the focal length.
+    pub fn assist(&self) -> Result<Assist, String> {
+        let answer: AssistAnswer = self
+            .agent
+            .get(&self.assist_url)
+            .config()
+            .timeout_global(Some(ASSIST_TIMEOUT))
+            .build()
+            .call()
+            .and_then(|mut r| r.body_mut().read_json())
+            .map_err(|e| format!("cannot read the peaking state from the shading relay: {e}"))?;
+        let known = answer.unread.is_empty() && !answer.displays.is_empty();
+        Ok(Assist {
+            peaking: known.then(|| answer.displays.values().any(|&on| on)),
+            focal_length: answer.focal_length.filter(|f| *f > 0.0),
+        })
     }
 }
 

@@ -1,6 +1,7 @@
 //! The autofocus service: [`engine`] joins the controller with the lens, [`relay`] reaches the lens
 //! through the shading relay, [`eye`] measures the face in a
-//! picture, [`runner`] feeds the engine with frames, [`store`] keeps the settings, [`button`] follows the camera's
+//! picture, [`runner`] feeds the engine with frames, [`tap`] is where the frames come from,
+//! [`store`] keeps the settings, [`button`] follows the camera's
 //! peaking button, [`api`] is the HTTP side.
 
 pub mod api;
@@ -10,3 +11,4 @@ pub mod eye;
 pub mod relay;
 pub mod runner;
 pub mod store;
+pub mod tap;
