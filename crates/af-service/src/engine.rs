@@ -1,8 +1,9 @@
 //! Joins the controller with the lens: follows the operator and survives a lost camera.
 
+use crate::eye::Sight;
 use crate::pilot::Pilot;
 use af_api::{Activity, Report};
-use af_core::controller::{self, Frame};
+use af_core::controller;
 
 /// Something that can tell and set the focus position, `0..1`.
 pub trait Lens {
@@ -88,13 +89,15 @@ impl<L: Lens> Engine<L> {
         }
     }
 
-    /// Take one frame captured at `now` (milliseconds, monotonic), without a measurement when
-    /// there was no face in it.
-    pub fn on_frame(&mut self, now: u64, frame: Option<Frame>) {
+    /// Take one frame captured at `now` (milliseconds, monotonic).
+    pub fn on_frame(&mut self, now: u64, sight: Sight) {
         if !self.on {
             return;
         }
-        self.sharpness = frame.map(|f| f.sharpness);
+        self.sharpness = match sight {
+            Sight::Measured(frame) => Some(frame.sharpness),
+            Sight::NoFace { .. } => None,
+        };
         let gap = self.last_frame.map_or(0, |last| now.abs_diff(last));
         self.last_frame = Some(now);
         if gap > BREAK_MS {
@@ -113,12 +116,24 @@ impl<L: Lens> Engine<L> {
         let Some(focus) = self.focus else {
             return;
         };
-        let Some(frame) = frame else {
-            self.no_face = true;
-            if let Some(centre) = self.pilot.pause(now) {
-                self.command(now, centre);
+        let frame = match sight {
+            Sight::Measured(frame) => frame,
+            Sight::NoFace { detail } => {
+                let target = if std::mem::replace(&mut self.no_face, true) {
+                    self.pilot.look_around(now, detail)
+                } else {
+                    self.pilot.pause(now)
+                };
+                let Some(target) = target else {
+                    return;
+                };
+                // The picture is also blurred when the operator turns the focus to something else.
+                let rested = now >= self.last_move + ARRIVED_MS;
+                if !rested || (self.read(now) && self.focus == Some(focus)) {
+                    self.command(now, target);
+                }
+                return;
             }
-            return;
         };
         if std::mem::take(&mut self.no_face) {
             self.pilot.resume(self.waiting.unwrap_or(focus));
@@ -179,7 +194,7 @@ impl<L: Lens> Engine<L> {
         now >= self.next_read
             && (self.focus.is_none()
                 || (self.waiting.is_none()
-                    && self.pilot.activity() != controller::Activity::Searching
+                    && (self.no_face || self.pilot.activity() != controller::Activity::Searching)
                     && now >= self.last_move + ARRIVED_MS))
     }
 

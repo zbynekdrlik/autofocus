@@ -69,20 +69,83 @@ const SCAN_STEP: f64 = 0.9;
 const SCAN_PLACES: usize = 11;
 const SCAN_SETTLE_MS: u64 = 35;
 const SCAN_MEASURE_MS: u64 = 60;
+/// Without a face for this long, and with a blurred picture, the lens looks around. If it finds
+/// nobody it waits twice as long before the next time.
+const BLIND_AFTER_MS: u64 = 1500;
+const BLIND_MAX_MS: u64 = 30_000;
+const BLIND_PICTURES: u32 = 10;
+/// Time at one place: the picture has to show it and the face has to be found there.
+const BLIND_PLACE_MS: u64 = 420;
+/// Distance of two places in half widths. A face is found also when it is a little blurred.
+const BLIND_APART: f64 = 1.6;
+/// So many usual places, and so many on each side of the last one.
+const BLIND_USUAL: usize = 4;
+const BLIND_BESIDE: usize = 3;
+/// Usual places are forgotten in this time.
+const PLACES_MS: f64 = 900_000.0;
 /// How much bigger the test moves are then.
 const LOST_PROBE: f64 = 2.0;
 /// Smoothing of the sharpness for that.
 const SEEN_MS: f64 = 400.0;
 /// Above this uncertainty, in half widths, the lens makes test moves.
-const UNSURE: f64 = 0.45;
+const UNSURE: f64 = 0.6;
 /// A test position is held this long.
 const PROBE_MS: u64 = 400;
 /// Smaller corrections, in half widths, are not worth a move.
 const WORTH: f64 = 0.2;
+/// A move against the last one, or after a rest, has to be worth this much.
+const TURN: f64 = 0.45;
+/// How long after a move the next one counts as going on.
+const SAME_WAY_MS: u64 = 600;
 /// Time between two corrections.
 const COMMAND_MS: u64 = 120;
 /// Bigger faces show coarser detail, see `controller`.
 const SIZE_POWER: f64 = 1.5;
+
+/// Where the lens was while a face was sharp: the places to look when it is lost.
+#[derive(Debug, Clone, Default)]
+struct Places {
+    /// Focus position and for how long it was sharp there, in milliseconds.
+    seen: Vec<(f64, f64)>,
+    last: Option<f64>,
+}
+
+impl Places {
+    fn sharp_at(&mut self, focus: f64, dt: f64, apart: f64) {
+        self.last = Some(focus);
+        for place in &mut self.seen {
+            place.1 *= (-dt / PLACES_MS).exp();
+        }
+        let near = self
+            .seen
+            .iter_mut()
+            .find(|place| (place.0 - focus).abs() < apart / 2.0);
+        match near {
+            Some(place) => place.1 += dt,
+            None => self.seen.push((focus, dt)),
+        }
+    }
+
+    /// The last one first, then the usual ones, then the ones beside the last.
+    fn in_order(&self, apart: f64) -> Vec<f64> {
+        let Some(last) = self.last else {
+            return Vec::new();
+        };
+        let mut usual = self.seen.clone();
+        usual.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let beside = (1..=BLIND_BESIDE).flat_map(|n| {
+            let by = n as f64 * apart;
+            [last + by, last - by]
+        });
+        let mut order: Vec<f64> = vec![last];
+        for focus in usual.iter().map(|p| p.0).take(BLIND_USUAL).chain(beside) {
+            if order.iter().all(|o| (o - focus).abs() > 0.8 * apart) {
+                order.push(focus);
+            }
+        }
+        order
+    }
+}
 
 /// How one possible offset explains what was seen.
 #[derive(Debug, Clone, Copy, Default)]
@@ -91,6 +154,18 @@ struct Trial {
     /// offset always gives the same one.
     mean: f64,
     variance: f64,
+}
+
+/// The search without a face.
+#[derive(Debug, Clone)]
+struct Blind {
+    since: u64,
+    /// The time before the next search.
+    wait_ms: u64,
+    /// The places still to look at, the next one last.
+    order: Vec<f64>,
+    /// Blurred pictures in a row.
+    blurred: u32,
 }
 
 /// A walk through the positions around the last sharp one, nearest first.
@@ -136,6 +211,10 @@ pub struct Guide {
     /// The last offset that gave a sharp picture.
     sharp_offset: f64,
     scan: Option<Scan>,
+    places: Places,
+    blind: Option<Blind>,
+    /// A face was measured since the start. Before that the operator knows better where to look.
+    met: bool,
     first_size: Option<f64>,
     /// The part of the focus position that follows the face size.
     shift: f64,
@@ -145,6 +224,8 @@ pub struct Guide {
     /// Commands and when they show in the picture.
     lens: VecDeque<(u64, f64)>,
     next_command: u64,
+    /// The last move.
+    going: f64,
     probe_since: Option<u64>,
     unsure: bool,
 }
@@ -163,12 +244,16 @@ impl Guide {
             lost_since: None,
             sharp_offset: 0.0,
             scan: None,
+            places: Places::default(),
+            blind: None,
+            met: false,
             first_size: None,
             shift: 0.0,
             last: None,
             now_seen: cfg.usual.ln(),
             lens: VecDeque::new(),
             next_command: 0,
+            going: 0.0,
             probe_since: None,
             unsure: true,
         }
@@ -183,6 +268,9 @@ impl Guide {
         self.shift = 0.0;
         self.offset = focus;
         self.sharp_offset = focus;
+        self.places.last = Some(focus);
+        self.blind = None;
+        self.met = false;
         self.scan = None;
         self.forget();
         self.best = self.cfg.usual.ln();
@@ -196,6 +284,45 @@ impl Guide {
         self.lost_since = None;
         let rest = self.offset + self.shift;
         self.on.then(|| self.command(now, rest)).flatten()
+    }
+
+    /// There is no face, since a while. `detail` is the sharpness of the place where it was last.
+    /// When that place is blurred too, the lens looks where faces usually were sharp: a face that
+    /// is blurred enough is not found, so nothing else would ever bring it back.
+    pub fn look_around(&mut self, now: u64, detail: Option<f64>) -> Option<f64> {
+        if !self.on || !self.met {
+            return None;
+        }
+        let Some(blind) = &mut self.blind else {
+            self.blind = Some(Blind {
+                since: now,
+                wait_ms: BLIND_AFTER_MS,
+                order: Vec::new(),
+                blurred: 0,
+            });
+            return None;
+        };
+        if blind.order.is_empty() {
+            let sharp = detail.is_none_or(|d| d.ln() > self.best + LOST.ln());
+            blind.blurred = if sharp { 0 } else { blind.blurred + 1 };
+            let ready = now - blind.since >= blind.wait_ms && blind.blurred >= BLIND_PICTURES;
+            if !ready {
+                return None;
+            }
+            blind.order = self.places.in_order(BLIND_APART * self.cfg.half_width);
+            blind.order.reverse();
+            // The last sharp place once more at the end: it stays there if nobody is found.
+            blind.order.splice(0..0, self.places.last);
+            blind.since = now;
+        } else if now - blind.since < BLIND_PLACE_MS {
+            return None;
+        }
+        let next = blind.order.pop()?;
+        (blind.since, blind.blurred) = (now, 0);
+        if blind.order.is_empty() {
+            blind.wait_ms = (2 * blind.wait_ms).min(BLIND_MAX_MS);
+        }
+        self.command(now, next)
     }
 
     pub fn disable(&mut self) {
@@ -240,6 +367,8 @@ impl Guide {
         self.shift = shift;
         let seen = (frame.sharpness * grown.powf(SIZE_POWER)).ln();
 
+        self.blind = None;
+        self.met = true;
         while self.lens.len() > 1 && self.lens[1].0 + self.cfg.delay_ms <= now {
             self.lens.pop_front();
         }
@@ -255,6 +384,8 @@ impl Guide {
         self.lost = self.now_seen < self.best + LOST.ln();
         if self.now_seen > self.best + SHARP.ln() {
             self.sharp_offset = self.offset;
+            let apart = BLIND_APART * self.cfg.half_width;
+            self.places.sharp_at(shown, dt.min(200.0), apart);
         }
         if self.lost {
             if now - *self.lost_since.get_or_insert(now) >= PATIENCE_MS {
@@ -302,9 +433,14 @@ impl Guide {
             .clamp(self.anchor - travel, self.anchor + travel)
             .clamp(0.0, 1.0);
         let last = self.lens.back()?.1;
-        if (target - last).abs() < WORTH * self.cfg.half_width {
+        let by = target - last;
+        // Going on the same way is cheap, turning round is what the eye sees as pulsing.
+        let same_way = by * self.going > 0.0 && now < self.next_command + SAME_WAY_MS;
+        let worth = if same_way || self.unsure { WORTH } else { TURN };
+        if by.abs() < worth * self.cfg.half_width {
             return None;
         }
+        self.going = by;
         self.next_command = now + COMMAND_MS;
         self.lens.push_back((now, target));
         Some(target)

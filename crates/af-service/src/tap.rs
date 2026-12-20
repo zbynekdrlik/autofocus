@@ -1,9 +1,8 @@
 //! Frames from vcapture's frame tap (zbynekdrlik/vstack#114).
 
-use crate::eye::{Eye, Picture};
+use crate::eye::{Eye, Picture, Sight};
 use crate::runner::Frames;
 use af_api::config::{Config, HEIGHT, WIDTH};
-use af_core::controller::Frame;
 use af_core::sharpness::Region;
 use frame_tap::{TapError, TapFrame, TapReader};
 use std::path::Path;
@@ -73,7 +72,7 @@ impl Picture for Shared<'_> {
 }
 
 impl Frames for Tap {
-    fn next(&mut self, config: &Config) -> Result<(u64, Option<Frame>), String> {
+    fn next(&mut self, config: &Config) -> Result<(u64, Sight), String> {
         let asked = Instant::now();
         loop {
             let left = NO_PICTURE.saturating_sub(asked.elapsed());
@@ -94,7 +93,7 @@ impl Frames for Tap {
             let mut picture = Shared { frame, late: false };
             match self.eye.look(now, &mut picture, config) {
                 Ok(mut measured) => {
-                    if let Some(frame) = &mut measured {
+                    if let Sight::Measured(frame) = &mut measured {
                         let zoom = self.focal_length.get();
                         frame.size = frame.size.zip(zoom).map(|(size, zoom)| size / zoom);
                     }

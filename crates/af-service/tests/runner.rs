@@ -5,6 +5,7 @@ use af_api::config::Config;
 use af_core::controller::Frame;
 use af_service::api::{Service, Wanted};
 use af_service::engine::Lens;
+use af_service::eye::Sight;
 use af_service::runner::{Frames, run};
 use af_service::store::Store;
 use rig_service::{Machine, PowerState};
@@ -36,7 +37,7 @@ impl Drop for Source {
 }
 
 impl Frames for Source {
-    fn next(&mut self, config: &Config) -> Result<(u64, Option<Frame>), String> {
+    fn next(&mut self, config: &Config) -> Result<(u64, Sight), String> {
         std::thread::sleep(Duration::from_millis(1));
         if self.0.no_picture.load(Ordering::SeqCst) {
             return Err("no picture".into());
@@ -47,7 +48,10 @@ impl Frames for Source {
             brightness: 60.0,
             size: None,
         };
-        Ok((self.0.time.fetch_add(33, Ordering::SeqCst), Some(frame)))
+        Ok((
+            self.0.time.fetch_add(33, Ordering::SeqCst),
+            Sight::Measured(frame),
+        ))
     }
 }
 

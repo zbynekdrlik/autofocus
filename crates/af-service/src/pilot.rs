@@ -51,6 +51,16 @@ impl Pilot {
         }
     }
 
+    /// There is still nothing to measure. `detail` is the sharpness of the place where the person
+    /// was. Returns where the lens should look.
+    pub fn look_around(&mut self, now: u64, detail: Option<f64>) -> Option<f64> {
+        if self.guided {
+            self.guide.look_around(now, detail)
+        } else {
+            None
+        }
+    }
+
     /// There is something to measure again, with the lens at this position.
     pub fn resume(&mut self, focus: f64) {
         // The guide remembers the person, the controller has to look again.

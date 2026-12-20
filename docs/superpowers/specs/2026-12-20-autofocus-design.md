@@ -26,6 +26,9 @@ The first version rested, searched with three positions when sharpness dropped, 
 3. **The rest is estimated.** For each possible offset the last two seconds are asked how well it explains the sharpness that was seen at the lens positions that were taken. The moves that follow the person are the measurement. Only when they do not tell enough, the lens makes small test moves.
 4. **Lost for a second:** the positions around the last sharp one are tried, nearest first, until one is sharp.
 
+5. **Calm before sharp to the last percent** (owner, 20.12.2026: the focus pulsed): turning round has to be worth 0.45 half widths, going on the same way only 0.2. A person who stands still sees about 6 moves a minute instead of 97.
+6. **No face for 1.5 seconds and the place is blurred:** the lens looks at the last sharp position, the usual ones of the last quarter of an hour and the ones beside, until a face is found. If the place is sharp (a person who turned round), it stays. If nobody is found it waits longer each time. After the operator moved the focus it does not look around before it has seen a face.
+
 Sharpness is fine detail in percent of coarse detail, so that a turned head and the light cancel out, and it is compared between near and far faces as `sharpness * size^1.5`.
 
 Without the face size (a fixed area, or no focal length from the relay) the first version still steers (`controller.rs`).
@@ -62,12 +65,13 @@ The code is ours, written from the idea; nothing was copied.
 | | Sharp | Longest blur | Moves a minute |
 |---|---|---|---|
 | first version with the face size | 85 % | about 1.5 s | 177 |
-| now | 95 % | 1 s | about 95 |
-| now, with wrong assumptions about lens, face or delay | 85-99 % | 2 s | about 100 |
+| now | 92 % | 1 s | 28 |
+| now, with wrong assumptions about lens, face or delay | 82-98 % | 2 s | 21-38 |
 
 Not yet tried on a camera.
 
 ## Open
 
-- Numbers are from the short end of the zoom. The probe size has to grow or shrink with the zoom.
-- The region is fixed at first. Face finding comes after its cost on the N150 is measured.
+- Zooming: the lens is not parfocal. The sharp position has to follow the focal length by a curve of this lens, which has to be measured first.
+- Follow a person from behind and from the side, not only a face.
+- Nothing of the new estimator was tried on a camera yet.

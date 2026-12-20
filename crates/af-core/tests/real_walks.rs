@@ -17,6 +17,8 @@ const WALKS: [&str; 3] = [
 const FOCUS: f64 = 0.868;
 const SIZE: f64 = 190.0;
 const GAIN: f64 = -0.095;
+/// Smaller moves back are not seen: they change the sharpness by less than 3 %.
+const PULSE: f64 = 0.0022;
 /// Half width of the sharpness curve.
 const WIDTH: f64 = 0.0129;
 
@@ -88,6 +90,9 @@ struct Result {
     /// The longest time below 50 %, in seconds.
     worst: f64,
     moves_per_minute: f64,
+    /// Moves back against the one before, within two seconds and bigger than the eye forgives, a
+    /// minute: the picture pulses.
+    pulses: f64,
 }
 
 /// How the lens, the camera and the person really are, unknown to the controller.
@@ -99,6 +104,8 @@ struct World {
     face_noise: f64,
     start: f64,
     delay: u64,
+    /// The person stands still: only the jitter of the detector is left of the walk.
+    stands: bool,
 }
 
 impl Default for World {
@@ -110,19 +117,27 @@ impl Default for World {
             face_noise: 0.12,
             start: 0.0,
             delay: 85,
+            stands: false,
         }
     }
 }
 
 fn follow(walk: &str, seed: u64, world: &World) -> Result {
     let faces = read(walk);
-    let start = |now| FOCUS + world.gain * (true_size(&faces, now) / SIZE - 1.0);
+    let start = |now| {
+        if world.stands {
+            FOCUS
+        } else {
+            FOCUS + world.gain * (true_size(&faces, now) / SIZE - 1.0)
+        }
+    };
     let mut lens = start(0) + world.start;
     let mut controller = Guide::new(Config::default());
     controller.enable(lens);
     let mut target = Target::new(1920, 1080, 600);
     let mut face_moves = Wander::new(seed, world.face_noise, 0.4);
     let mut size_error = Wander::new(seed + 100, world.size_error, 6.0);
+    let (mut last_move, mut pulses) = ((0, 0.0), 0);
     let mut pending: VecDeque<(u64, f64)> = VecDeque::new();
     let (mut next_find, mut paused, mut last) = (0, false, lens);
     let (mut good, mut seen, mut moves) = (0, 0, 0);
@@ -135,20 +150,37 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
         if now >= next_find {
             next_find = now + 260;
             let i = faces.partition_point(|f| f.0 + 16 < now);
-            let found: Vec<Face> = faces[i..]
+            let mut found: Vec<Face> = faces[i..]
                 .iter()
                 .take(1)
                 .filter(|f| f.0 < now + 34)
                 .map(|f| f.1)
                 .collect();
+            if world.stands {
+                let walked = true_size(&faces, now) / SIZE;
+                for f in &mut found {
+                    f.width /= walked;
+                    f.height /= walked;
+                }
+            }
             target.found(now, &found, 960.0, 540.0);
         }
-        let real = true_size(&faces, now);
+        let real = if world.stands {
+            SIZE
+        } else {
+            true_size(&faces, now)
+        };
         let best = FOCUS + world.gain * (real / SIZE - 1.0) + size_error.next();
         let quality = 1.0 / (1.0 + ((lens - best) / world.width).powi(2));
         let sharpness = 36.0 * (real / 165.0).powf(-1.5) * quality * face_moves.next().exp();
         let mut command = |focus: f64| {
             moves += 1;
+            let by = focus - last;
+            let (at, before) = last_move;
+            if by * before < 0.0 && now - at < 2000 && by.abs().min(before.abs()) > PULSE {
+                pulses += 1;
+            }
+            last_move = (now, by);
             last = focus;
             pending.push_back((now + world.delay, focus));
         };
@@ -179,6 +211,7 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
         sharp: f64::from(good) / f64::from(seen),
         worst: worst as f64 / 1000.0,
         moves_per_minute: f64::from(moves) / minutes,
+        pulses: f64::from(pulses) / minutes,
     }
 }
 
@@ -187,6 +220,7 @@ struct Summary {
     sharp: f64,
     worst: f64,
     moves: f64,
+    pulses: f64,
 }
 
 fn summary(world: &World) -> Summary {
@@ -199,6 +233,7 @@ fn summary(world: &World) -> Summary {
         sharp: mean(|r| r.sharp),
         worst: all.iter().map(|r| r.worst).fold(0.0, f64::max),
         moves: mean(|r| r.moves_per_minute),
+        pulses: mean(|r| r.pulses),
     }
 }
 
@@ -280,6 +315,15 @@ fn real_walks_stay_sharp_also_when_the_lens_is_not_as_expected() {
             3.0,
         ),
         (
+            "stands still",
+            World {
+                stands: true,
+                ..usual
+            },
+            0.95,
+            2.0,
+        ),
+        (
             "slow picture",
             World {
                 delay: 120,
@@ -291,12 +335,12 @@ fn real_walks_stay_sharp_also_when_the_lens_is_not_as_expected() {
     ] {
         let s = summary(&world);
         println!(
-            "{name}: sharp {:.3}, blurred for {:.1} s at most, {:.0} moves a minute",
-            s.sharp, s.worst, s.moves
+            "{name}: sharp {:.3}, blurred for {:.1} s at most, {:.0} moves and {:.1} pulses a minute",
+            s.sharp, s.worst, s.moves, s.pulses
         );
-        assert!(
-            s.sharp > sharp && s.worst < worst && s.moves < 130.0,
-            "{name}"
-        );
+        // The owner asked for a calm picture before the last percent of sharpness.
+        let calm = s.moves < 45.0 && s.pulses < 12.0;
+        assert!(s.sharp > sharp && s.worst < worst && calm, "{name}");
+        assert!(!world.stands || s.pulses < 3.0, "{name}");
     }
 }

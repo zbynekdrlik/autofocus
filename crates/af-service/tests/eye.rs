@@ -1,8 +1,9 @@
 //! The eye on a real portrait, made six times bigger.
 
 use af_api::config::{Area, Config, HEIGHT, WIDTH};
+use af_core::controller::Frame;
 use af_core::sharpness::Region;
-use af_service::eye::{Eye, Picture};
+use af_service::eye::{Eye, Picture, Sight};
 
 static PORTRAIT: &[u8] = include_bytes!("../../af-face/tests/astronaut_320x180.gray");
 
@@ -40,6 +41,13 @@ fn photo() -> Photo {
     }
 }
 
+fn measured(sight: Sight) -> Frame {
+    match sight {
+        Sight::Measured(frame) => frame,
+        nothing => panic!("{nothing:?}"),
+    }
+}
+
 #[test]
 fn it_measures_the_face_and_follows_it() {
     let (mut eye, mut photo) = (Eye::new().unwrap(), photo());
@@ -48,7 +56,7 @@ fn it_measures_the_face_and_follows_it() {
         let r = photo.copied.last().unwrap();
         (r.x + r.width / 2, r.y + r.height / 2)
     };
-    let frame = eye.look(0, &mut photo, &config).unwrap().unwrap();
+    let frame = measured(eye.look(0, &mut photo, &config).unwrap());
     assert!(
         frame.sharpness > 10.0 && frame.brightness > 50.0,
         "{frame:?}"
@@ -57,7 +65,7 @@ fn it_measures_the_face_and_follows_it() {
     assert!(x.abs_diff(1074) < 60 && y.abs_diff(250) < 60, "{x},{y}");
 
     photo.shift = 240;
-    eye.look(300, &mut photo, &config).unwrap().unwrap();
+    measured(eye.look(300, &mut photo, &config).unwrap());
     assert!(
         middle(&photo).0.abs_diff(x - 240) < 30,
         "{:?}",
@@ -69,10 +77,12 @@ fn it_measures_the_face_and_follows_it() {
 fn without_a_face_it_measures_nothing() {
     let (mut eye, mut photo) = (Eye::new().unwrap(), photo());
     let config = Config::default();
-    assert!(eye.look(0, &mut photo, &config).unwrap().is_some());
+    measured(eye.look(0, &mut photo, &config).unwrap());
     photo.black = true;
-    assert!(eye.look(300, &mut photo, &config).unwrap().is_some());
-    assert_eq!(eye.look(900, &mut photo, &config).unwrap(), None);
+    measured(eye.look(300, &mut photo, &config).unwrap());
+    // The place where the face was is still measured: there is nothing sharp.
+    let nobody = Sight::NoFace { detail: Some(0.0) };
+    assert_eq!(eye.look(900, &mut photo, &config).unwrap(), nobody);
 }
 
 #[test]
@@ -88,6 +98,6 @@ fn a_fixed_area_is_measured_as_it_is() {
         },
         ..Config::default()
     };
-    eye.look(0, &mut photo, &config).unwrap().unwrap();
+    measured(eye.look(0, &mut photo, &config).unwrap());
     assert_eq!(photo.copied, [Region::from(config.area)]);
 }

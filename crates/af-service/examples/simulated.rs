@@ -7,6 +7,7 @@ use af_api::config::Config;
 use af_core::controller::Frame;
 use af_service::api::{Service, Wanted, router};
 use af_service::engine::Lens;
+use af_service::eye::Sight;
 use af_service::runner::{Frames, run};
 use af_service::store::Store;
 use rig_service::Machine;
@@ -34,7 +35,7 @@ impl Lens for Stage {
 }
 
 impl Frames for Stage {
-    fn next(&mut self, _: &Config) -> Result<(u64, Option<Frame>), String> {
+    fn next(&mut self, _: &Config) -> Result<(u64, Sight), String> {
         std::thread::sleep(Duration::from_millis(33));
         let t = self.began.elapsed();
         let subject = START + 0.02 * (t.as_secs_f64() * std::f64::consts::TAU / 20.0).sin();
@@ -44,7 +45,7 @@ impl Frames for Stage {
             brightness: 60.0,
             size: None,
         };
-        Ok((t.as_millis() as u64, Some(frame)))
+        Ok((t.as_millis() as u64, Sight::Measured(frame)))
     }
 }
 

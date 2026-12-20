@@ -3,6 +3,7 @@
 use af_api::Activity;
 use af_core::controller::{Config, Frame};
 use af_service::engine::{Engine, Lens};
+use af_service::eye::Sight;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -50,6 +51,8 @@ struct Rig {
     face: bool,
     /// The face size is known.
     sizes: bool,
+    /// A face farther out of focus, in half widths, is not found.
+    visible: f64,
     /// Moves of the check after switching on.
     checked: usize,
 }
@@ -65,6 +68,7 @@ impl Rig {
             subject: 0.5,
             face: true,
             sizes: false,
+            visible: f64::INFINITY,
             checked: 0,
         }
     }
@@ -83,15 +87,25 @@ impl Rig {
             self.now += 33;
             self.lens.time.set(self.now);
             let away = (self.lens.focus.get() - self.subject) / 0.0129;
-            self.engine.on_frame(
-                self.now,
-                self.face.then_some(Frame {
-                    sharpness: 780.0 / (1.0 + away * away),
-                    brightness: 60.0,
-                    // As seen on cam5: 0.095 nearer focus for a face twice as big.
-                    size: self.sizes.then(|| 1.0 + (0.5 - self.subject) / 0.095),
-                }),
-            );
+            let bigger = 1.0 + (0.5 - self.subject) / 0.095;
+            // A near face shows coarser detail.
+            let coarser = if self.sizes { bigger.powf(-1.5) } else { 1.0 };
+            let frame = Frame {
+                sharpness: 30.0 * coarser / (1.0 + away * away),
+                brightness: 60.0,
+                // As seen on cam5: 0.095 nearer focus for a face twice as big.
+                size: self.sizes.then_some(bigger),
+            };
+            // A face that is too blurred is not found.
+            let found = self.face && away.abs() < self.visible;
+            let sight = if found {
+                Sight::Measured(frame)
+            } else {
+                Sight::NoFace {
+                    detail: Some(frame.sharpness),
+                }
+            };
+            self.engine.on_frame(self.now, sight);
         }
     }
 
@@ -287,7 +301,8 @@ fn with_the_face_size_it_follows_at_once() {
         rig.subject = subject;
         rig.run(700);
         let focus = rig.lens.focus.get();
-        assert!((focus - subject).abs() < 0.006, "{subject}: {focus}");
+        // Closer than 0.45 half widths of 0.015 is not worth turning round.
+        assert!((focus - subject).abs() < 0.0075, "{subject}: {focus}");
     }
 }
 
@@ -308,4 +323,57 @@ fn with_the_face_size_the_operator_and_a_lost_face_are_respected() {
     rig.lens.focus.set(0.6);
     rig.run(1500);
     assert_eq!(rig.lens.focus.get(), 0.6);
+}
+
+#[test]
+fn a_person_who_turned_away_and_moved_far_is_found_again() {
+    for away in [-0.07, -0.05, 0.05] {
+        let mut rig = Rig::new();
+        (rig.sizes, rig.visible) = (true, 2.5);
+        rig.engine.set_on(true);
+        rig.run(5000);
+        // Turned away, walks far, turns back: too blurred for the detector by now.
+        rig.face = false;
+        rig.subject = 0.5 + away;
+        rig.run(1000);
+        rig.face = true;
+        rig.run(8000);
+        let focus = rig.lens.focus.get();
+        assert!((focus - rig.subject).abs() < 0.006, "{away}: {focus}");
+    }
+}
+
+#[test]
+fn a_sharp_picture_without_a_face_is_left_alone() {
+    let mut rig = Rig::new();
+    rig.sizes = true;
+    rig.engine.set_on(true);
+    rig.run(5000);
+    // The person turns round and stays where they are.
+    rig.face = false;
+    rig.run(500);
+    let moves = rig.moves();
+    rig.run(60_000);
+    assert_eq!(rig.moves(), moves);
+}
+
+#[test]
+fn it_does_not_look_around_for_ever_when_nobody_is_there() {
+    let mut rig = Rig::new();
+    (rig.sizes, rig.visible) = (true, 2.5);
+    rig.engine.set_on(true);
+    rig.run(5000);
+    rig.face = false;
+    rig.subject = 0.8;
+    rig.run(300);
+    let moves = rig.moves();
+    rig.run(60_000);
+    assert!(rig.moves() - moves < 70, "{}", rig.moves() - moves);
+    // Between the looks it waits at the last sharp place.
+    let waits = (0..60).filter(|_| {
+        rig.run(1000);
+        (rig.lens.focus.get() - 0.5).abs() < 0.01
+    });
+    let waits = waits.count();
+    assert!(waits > 45, "{waits} of 60 seconds");
 }

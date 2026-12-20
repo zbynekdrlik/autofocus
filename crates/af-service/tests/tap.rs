@@ -1,6 +1,7 @@
 //! The real frame tap: vcapture's end publishes the portrait, the service reads it.
 
 use af_api::config::{Config, HEIGHT, WIDTH};
+use af_service::eye::Sight;
 use af_service::runner::Frames;
 use af_service::tap::{FocalLength, Tap};
 use frame_tap::{Offer, Publisher, SourceFrame};
@@ -35,7 +36,9 @@ fn it_measures_the_face_from_the_frame_tap() {
 
     publish(5, 1);
     let (at, frame) = tap.next(&config).unwrap();
-    let frame = frame.expect("a face");
+    let Sight::Measured(frame) = frame else {
+        panic!("no face: {frame:?}");
+    };
     assert_eq!(at, 5000);
     assert!(
         frame.sharpness > 1.0 && frame.brightness > 50.0,
@@ -45,7 +48,10 @@ fn it_measures_the_face_from_the_frame_tap() {
 
     zoom.set(Some(200.0));
     publish(6, 2);
-    let size = tap.next(&config).unwrap().1.unwrap().size.unwrap();
+    let Sight::Measured(frame) = tap.next(&config).unwrap().1 else {
+        panic!("no face");
+    };
+    let size = frame.size.unwrap();
     assert!((0.5..1.8).contains(&size), "{size}");
 
     // The same picture again, then nothing.

@@ -6,6 +6,15 @@ use af_core::sharpness::{Region, sharpness};
 use af_core::target::Target;
 use af_face::{Detector, SHRINK};
 
+/// What the eye saw in a picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sight {
+    /// The face, or the fixed area.
+    Measured(Frame),
+    /// No face. `detail` is the sharpness around the place where it was last.
+    NoFace { detail: Option<f64> },
+}
+
 /// A picture of [`WIDTH`] x [`HEIGHT`] whose luma can be copied out.
 pub trait Picture {
     /// Copy the luma of `region` into `luma`, row after row without gaps.
@@ -24,6 +33,8 @@ pub struct Eye {
     next_find: u64,
     luma: Vec<u8>,
     small: Vec<u8>,
+    /// Head and shoulders, where the face was last.
+    place: Option<Region>,
 }
 
 impl Eye {
@@ -34,24 +45,34 @@ impl Eye {
             next_find: 0,
             luma: Vec::new(),
             small: Vec::new(),
+            place: None,
         })
     }
 
-    /// Measure the picture captured at `now`. `None` when there is no face to measure.
+    /// Measure the picture captured at `now`.
     pub fn look(
         &mut self,
         now: u64,
         picture: &mut impl Picture,
         config: &Config,
-    ) -> Result<Option<Frame>, String> {
+    ) -> Result<Sight, String> {
         let region = if config.follow_face {
             if now >= self.next_find {
                 self.next_find = now + FIND_EVERY_MS;
                 self.find(now, picture, config)?;
             }
             match self.target.region(now) {
-                Some(region) => region,
-                None => return Ok(None),
+                Some(region) => {
+                    self.place = Some(around(region));
+                    region
+                }
+                None => {
+                    let detail = match self.place {
+                        Some(place) => self.measure(picture, place)?.map(|(detail, _)| detail),
+                        None => None,
+                    };
+                    return Ok(Sight::NoFace { detail });
+                }
             }
         } else {
             config.area.into()
@@ -61,6 +82,23 @@ impl Eye {
             .then(|| self.target.face(now))
             .flatten()
             .map(|f| (f.width * f.height).sqrt());
+        let measured = self.measure(picture, region)?;
+        Ok(match measured {
+            Some((sharpness, brightness)) => Sight::Measured(Frame {
+                sharpness,
+                brightness,
+                size,
+            }),
+            None => Sight::NoFace { detail: None },
+        })
+    }
+
+    /// Sharpness and mean luma of a region.
+    fn measure(
+        &mut self,
+        picture: &mut impl Picture,
+        region: Region,
+    ) -> Result<Option<(f64, f64)>, String> {
         picture.copy(region, &mut self.luma)?;
         let whole = Region {
             x: 0,
@@ -68,13 +106,8 @@ impl Eye {
             ..region
         };
         let total: u64 = self.luma.iter().map(|&p| u64::from(p)).sum();
-        Ok(
-            sharpness(&self.luma, region.width, whole).map(|sharpness| Frame {
-                sharpness,
-                brightness: total as f64 / self.luma.len() as f64,
-                size,
-            }),
-        )
+        let brightness = total as f64 / self.luma.len() as f64;
+        Ok(sharpness(&self.luma, region.width, whole).map(|s| (s, brightness)))
     }
 
     fn find(
@@ -106,5 +139,21 @@ impl Eye {
         self.target
             .found(now, &faces, middle(a.x, a.width), middle(a.y, a.height));
         Ok(())
+    }
+}
+
+/// The region with half of its size more on each side, inside the picture.
+fn around(r: Region) -> Region {
+    let side = |start: usize, size: usize, limit: usize| {
+        let from = start.saturating_sub(size / 2);
+        (from, (start + size + size / 2).min(limit) - from)
+    };
+    let (x, width) = side(r.x, r.width, WIDTH);
+    let (y, height) = side(r.y, r.height, HEIGHT);
+    Region {
+        x,
+        y,
+        width,
+        height,
     }
 }
