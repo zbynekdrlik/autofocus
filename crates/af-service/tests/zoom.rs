@@ -139,7 +139,9 @@ impl Rig {
         }
         let size = self.head * (1.0 + self.nearer) * self.mm / self.read.0;
         let frame = Frame {
-            sharpness: 30.0 * self.detail * size.powf(-1.5) / (1.0 + self.away().powi(2)),
+            // A face that is bigger in the picture shows coarser detail, also when it was zoomed.
+            sharpness: 30.0 * self.detail * (size * self.read.0 / 150.0).powf(-1.5)
+                / (1.0 + self.away().powi(2)),
             brightness: 60.0,
             size: Some(size),
             zoom: Some(self.read.0),
@@ -681,4 +683,44 @@ fn a_face_lost_under_the_hand_of_the_operator_is_told() {
     rig.face = false;
     rig.run(100);
     assert_eq!(rig.engine.report().activity, af_api::Activity::NoFace);
+}
+
+#[test]
+fn a_blurred_focus_of_the_operator_does_not_turn_green_by_zooming() {
+    for (from, to) in [
+        (150.0, 190.0),
+        (110.0, 130.0),
+        (110.0, 150.0),
+        (290.0, 200.0),
+    ] {
+        for off in [1.2, 1.5, 1.8] {
+            let mut rig = Rig::new(from, 0.0);
+            rig.lens.set(rig.best() + off * rig.width());
+            rig.run(4000);
+            rig.zoom_to(to, 1000);
+            rig.run(1500);
+            let mut wrong = 0;
+            for _ in 0..200 {
+                rig.run(100);
+                let (shown, real) = shown_and_real(&rig);
+                wrong += u32::from(shown.is_some_and(|s| s >= 0.75) && real < 0.5);
+            }
+            assert!(wrong < 15, "{from} to {to}, {off} off: {wrong}");
+        }
+    }
+}
+
+#[test]
+fn a_sharp_face_stays_sharp_on_the_panel_when_it_is_zoomed() {
+    for (from, to) in ZOOMS {
+        let mut rig = Rig::new(from, 0.0);
+        rig.zoom_to(to, 1500);
+        rig.run(1800);
+        for i in 0..80 {
+            rig.run(100);
+            let (shown, real) = shown_and_real(&rig);
+            let wrong = shown.is_some_and(|s| s < 0.75) && real > 0.9;
+            assert!(!wrong, "{from} to {to}, {i}: {shown:?} {real:.2}");
+        }
+    }
 }
