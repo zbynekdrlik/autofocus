@@ -121,6 +121,11 @@ impl Pilot {
         }
     }
 
+    /// How sharp the face is, as a part of what is known as sharp for it.
+    pub fn quality(&self) -> Option<f64> {
+        self.guided.then(|| self.guide.quality()).flatten()
+    }
+
     pub fn activity(&self) -> Activity {
         if self.guided {
             self.guide.activity()

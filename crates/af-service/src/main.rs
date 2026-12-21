@@ -49,7 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), %args.listen, ?wanted, "starting");
     let service = Service::new(store, machine, run_id, wanted);
     let relay = Relay::new(&args.relay);
-    let focal_length = FocalLength::default();
+    let focal_length = service.focal_length().clone();
 
     let runtime = tokio::runtime::Handle::current();
     let (looped, lens, zoom) = (service.clone(), relay.clone(), focal_length.clone());

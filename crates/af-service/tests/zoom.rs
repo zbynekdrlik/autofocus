@@ -592,3 +592,26 @@ fn the_next_person_with_an_unusual_head_does_not_stay_blurred() {
         }
     }
 }
+
+#[test]
+fn the_shown_sharpness_tells_a_blurred_picture_from_a_sharp_one() {
+    let mut rig = Rig::new(150.0, 0.0);
+    let quality = |rig: &Rig| rig.engine.report().quality.unwrap();
+    assert!(quality(&rig) > 0.85, "{}", quality(&rig));
+    // Also while the zoom moves and autofocus only follows the curve.
+    rig.lens.deaf.set(2000);
+    rig.lens.drift.set(0.0005);
+    rig.zoom_to(260.0, 1500);
+    rig.run(500);
+    assert!(
+        rig.away() > 1.0 && quality(&rig) < 0.6,
+        "{:.2} {}",
+        rig.away(),
+        quality(&rig)
+    );
+    rig.run(8000);
+    assert!(quality(&rig) > 0.85, "{}", quality(&rig));
+    rig.face = false;
+    rig.run(100);
+    assert_eq!(rig.engine.report().quality, None);
+}

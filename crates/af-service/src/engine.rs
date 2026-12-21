@@ -366,6 +366,7 @@ impl<L: Lens> Engine<L> {
             activity,
             focus: self.focus,
             sharpness: self.sharpness,
+            quality: self.sharpness.and_then(|_| self.pilot.quality()),
             moves: self.moves,
             problem: self.problem.clone(),
         }

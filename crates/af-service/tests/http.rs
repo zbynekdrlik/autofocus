@@ -101,7 +101,7 @@ async fn the_status_follows_the_contract() {
             "machine": {"name": "cam5", "addresses": ["192.0.2.5"]},
             "state": "off",
             "switchable": true,
-            "autofocus": {"activity": "off", "focus": null, "sharpness": null, "moves": 0, "problem": null},
+            "autofocus": {"activity": "off", "focus": null, "sharpness": null, "quality": null, "moves": 0, "problem": null},
         })
     );
 }
@@ -113,9 +113,8 @@ async fn a_problem_makes_the_service_bad_only_while_it_is_on() {
     service.publish(Report {
         activity: Activity::Waiting,
         focus: None,
-        sharpness: None,
-        moves: 0,
         problem: Some("camera gone".into()),
+        ..Report::default()
     });
     let off = call(&service, "GET", "/api/status", None, "").await.body;
     assert_eq!(
@@ -352,4 +351,58 @@ async fn the_faces_are_shown_only_while_it_is_on() {
     tokio::time::sleep(std::time::Duration::from_millis(650)).await;
     let old = call(&service, "GET", "/api/faces", None, "").await.body;
     assert_eq!((&old["faces"], &old["locked"]), (&json!([]), &json!(null)));
+}
+
+#[tokio::test]
+async fn the_panels_are_sent_again_only_when_they_look_different() {
+    let dir = Dir::new("panels");
+    let service = service(&dir);
+    let ask = async |etag: Option<&str>| {
+        let mut request = Request::builder().uri("/api/panels");
+        if let Some(etag) = etag {
+            request = request.header("if-none-match", etag);
+        }
+        let request = request.body(Body::empty()).unwrap();
+        let answer = router(service.clone()).oneshot(request).await.unwrap();
+        let (head, body) = answer.into_parts();
+        let header = |name| {
+            head.headers
+                .get(name)
+                .map(|v| v.to_str().unwrap().to_owned())
+        };
+        let size = [
+            "x-panel-width",
+            "x-panel-height",
+            "x-panel-count",
+            "x-panel-format",
+        ]
+        .map(header);
+        let body = to_bytes(body, 1 << 22).await.unwrap();
+        (head.status, header("etag").unwrap(), size, body)
+    };
+    let (code, etag, size, off) = ask(None).await;
+    assert_eq!((code, off.len()), (StatusCode::OK, 240 * 810 * 4 * 2));
+    assert_eq!(size.map(Option::unwrap), ["240", "810", "2", "BGRA"]);
+    let (code, same, _, nothing) = ask(Some(&etag)).await;
+    assert_eq!(
+        (code, &same, nothing.len()),
+        (StatusCode::NOT_MODIFIED, &etag, 0)
+    );
+
+    service.switch(PowerState::On, "test").unwrap();
+    let report = |quality| Report {
+        activity: Activity::Holding,
+        focus: Some(0.893),
+        quality: Some(quality),
+        ..Report::default()
+    };
+    service.publish(report(0.9));
+    let (code, sharp, _, on) = ask(Some(&etag)).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_ne!(on, off);
+    // Less than a percent is not worth new pixels.
+    service.publish(report(0.902));
+    assert_eq!(ask(Some(&sharp)).await.0, StatusCode::NOT_MODIFIED);
+    service.publish(report(0.6));
+    assert_eq!(ask(Some(&sharp)).await.0, StatusCode::OK);
 }
