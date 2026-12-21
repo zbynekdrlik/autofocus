@@ -75,6 +75,8 @@ struct Rig {
     read: (f64, u64, Option<u64>),
     /// How much nearer the person is, 0 = as far as at the start.
     nearer: f64,
+    /// How big the head is, 1 = as the one at the start.
+    head: f64,
     face: bool,
 }
 
@@ -97,6 +99,7 @@ impl Rig {
             error,
             read: (mm, 0, None),
             nearer: 0.0,
+            head: 1.0,
             face: true,
         };
         rig.run(4000);
@@ -131,7 +134,7 @@ impl Rig {
             };
             self.read = (mm, self.now, changed);
         }
-        let size = (1.0 + self.nearer) * self.mm / self.read.0;
+        let size = self.head * (1.0 + self.nearer) * self.mm / self.read.0;
         let frame = Frame {
             sharpness: 30.0 * size.powf(-1.5) / (1.0 + self.away().powi(2)),
             brightness: 60.0,
@@ -546,6 +549,46 @@ fn turned_sharp_and_then_zoomed_far_it_does_not_stay_blurred() {
             rig.run(9000);
             let case = format!("{turn} steps, {pause} ms, phase {phase}");
             assert!(rig.away() < FOUND, "{case}: {:.2}", rig.away());
+        }
+    }
+}
+
+#[test]
+fn the_next_person_gets_sharp_wherever_they_stand() {
+    // How big their head is nobody knows, so at a long zoom the lens has to search.
+    for (mm, ms) in [(150.0, 2000), (230.0, 5000)] {
+        for (nearer, head) in [
+            (-0.25, 1.0),
+            (-0.25, 0.85),
+            (0.3, 1.15),
+            (0.0, 0.85),
+            (0.0, 1.15),
+        ] {
+            for phase in 0..8 {
+                let mut rig = Rig::new(mm, 0.0);
+                rig.run(phase * 66);
+                (rig.nearer, rig.head) = (nearer, head);
+                rig.run(ms);
+                let case = format!("{mm} mm, {nearer} nearer, head {head}, phase {phase}");
+                assert!(rig.away() < FOUND, "{case}: {:.2}", rig.away());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_next_person_with_an_unusual_head_does_not_stay_blurred() {
+    // The size in the picture says the same distance or the wrong one.
+    for (nearer, head) in [(0.3, 0.77), (-0.25, 1.3), (0.2, 0.85), (-0.2, 1.2)] {
+        for mm in [230.0, 260.0, 290.0] {
+            for phase in 0..8 {
+                let mut rig = Rig::new(mm, 0.0);
+                rig.run(phase * 66);
+                (rig.nearer, rig.head) = (nearer, head);
+                rig.run(9000);
+                let case = format!("{mm} mm, {nearer} nearer, head {head}, phase {phase}");
+                assert!(rig.away() < FOUND, "{case}: {:.2}", rig.away());
+            }
         }
     }
 }

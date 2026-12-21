@@ -47,6 +47,10 @@ pub struct Target {
     height: usize,
     keep_ms: u64,
     last: Option<(u64, Face)>,
+    /// The faces of the last detection from left to right, and which of them is followed.
+    seen: Vec<Face>,
+    followed: Option<usize>,
+    seen_at: u64,
 }
 
 /// The bigger size divided by the smaller one.
@@ -63,12 +67,19 @@ impl Target {
             height,
             keep_ms,
             last: None,
+            seen: Vec::new(),
+            followed: None,
+            seen_at: 0,
         }
     }
 
     /// Take the faces found at `now`. Without a face to follow, the one nearest to `x`, `y` is
     /// chosen.
     pub fn found(&mut self, now: u64, faces: &[Face], x: f64, y: f64) {
+        let followed = self.followed.take();
+        let before = std::mem::replace(&mut self.seen, faces.to_vec());
+        self.seen.sort_by(|a, b| a.x.total_cmp(&b.x));
+        self.seen_at = now;
         if self
             .last
             .is_some_and(|(seen, _)| now.saturating_sub(seen) > LOYAL_MS)
@@ -79,13 +90,21 @@ impl Target {
         let (x, y) = old.map_or((x, y), |f| (f.x, f.y));
         let nearest = faces
             .iter()
-            .filter(|f| old.is_none_or(|old| size_ratio(f, &old) < OTHER))
+            .filter(|f| {
+                old.is_none_or(|old| {
+                    // Somebody who stood beside the followed one is not taken for them.
+                    let neighbour = before.iter().enumerate().any(|(i, b)| {
+                        Some(i) != followed && b.distance(f.x, f.y) < old.distance(f.x, f.y)
+                    });
+                    size_ratio(f, &old) < OTHER && !neighbour
+                })
+            })
             .min_by(|a, b| a.distance(x, y).total_cmp(&b.distance(x, y)));
         let Some(&new) = nearest else {
             return;
         };
         let Some(old) = old else {
-            self.last = Some((now, new));
+            self.follow(now, new, new);
             return;
         };
         if new.distance(x, y) <= NEAR * old.width {
@@ -95,8 +114,41 @@ impl Target {
                 height: size(old.height, new.height),
                 ..new
             };
-            self.last = Some((now, face));
+            self.follow(now, new, face);
         }
+    }
+
+    /// `found` is one of the faces of the last detection, `face` the same one with a smooth size.
+    fn follow(&mut self, now: u64, found: Face, face: Face) {
+        self.last = Some((now, face));
+        self.followed = self.seen.iter().position(|f| *f == found);
+    }
+
+    /// The operator wants somebody else: go on to the next face on the right, after the last one
+    /// to the first. Returns whether there was another one.
+    pub fn next(&mut self, now: u64) -> bool {
+        let (faces, followed) = self.faces(now);
+        let next = match (followed, self.last) {
+            (Some(i), _) => (i + 1) % faces.len(),
+            // The followed face is not found just now.
+            (None, Some((_, old))) => faces.iter().position(|f| f.x > old.x).unwrap_or(0),
+            (None, None) => 0,
+        };
+        match faces.get(next) {
+            Some(&face) if followed != Some(next) => {
+                self.follow(now, face, face);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The faces seen lately from left to right, and which of them is followed.
+    pub fn faces(&self, now: u64) -> (&[Face], Option<usize>) {
+        if now.saturating_sub(self.seen_at) > self.keep_ms {
+            return (&[], None);
+        }
+        (&self.seen, self.followed)
     }
 
     /// The region to measure at `now`, while there is a face.
@@ -182,6 +234,86 @@ mod tests {
         assert_eq!(middle(&t, 600), None);
         t.found(3001, &[face(1500.0, 300.0)], 400.0, 300.0);
         assert_eq!(middle(&t, 3001), Some((1500, 300)));
+    }
+
+    #[test]
+    fn the_next_face_is_the_one_on_the_right_and_then_the_first() {
+        let mut t = target();
+        let all = [face(1500.0, 300.0), face(300.0, 500.0), face(900.0, 300.0)];
+        t.found(0, &all, 960.0, 540.0);
+        assert_eq!(t.faces(0), (&[all[1], all[2], all[0]][..], Some(1)));
+        for (i, x) in [(2, 1500), (0, 300), (1, 900)] {
+            assert!(t.next(100));
+            assert_eq!(t.faces(100).1, Some(i));
+            assert_eq!(middle(&t, 100).unwrap().0, x);
+        }
+        // It stays with the picked one, although another one is nearer to the wish.
+        assert!(t.next(100));
+        t.found(300, &all, 960.0, 540.0);
+        assert_eq!(
+            (t.faces(300).1, middle(&t, 300)),
+            (Some(2), Some((1500, 300)))
+        );
+    }
+
+    #[test]
+    fn a_picked_face_that_is_gone_gives_way_to_the_own_choice() {
+        let mut t = target();
+        let (left, right) = (face(900.0, 300.0), face(1500.0, 300.0));
+        t.found(0, &[left, right], 960.0, 540.0);
+        assert!(t.next(0));
+        t.found(200, &[left], 960.0, 540.0);
+        assert_eq!(t.faces(200), (&[left][..], None));
+        t.found(3001, &[left], 960.0, 540.0);
+        assert_eq!(t.faces(3001).1, Some(0));
+    }
+
+    #[test]
+    fn a_neighbour_does_not_take_over_when_the_picked_face_is_missed_once() {
+        for apart in [220.0, 260.0, 290.0] {
+            let mut t = target();
+            let (left, right) = (face(900.0, 300.0), face(900.0 + apart, 300.0));
+            t.found(0, &[left, right], 900.0, 300.0);
+            assert!(t.next(0));
+            t.found(200, &[left], 960.0, 540.0);
+            t.found(400, &[left], 960.0, 540.0);
+            assert_eq!(t.faces(400).1, None, "{apart}");
+            t.found(600, &[left, right], 960.0, 540.0);
+            assert_eq!(t.faces(600).1, Some(1), "{apart}");
+        }
+    }
+
+    #[test]
+    fn a_lost_face_is_left_for_the_next_one_at_once() {
+        let mut t = target();
+        t.found(0, &[face(900.0, 300.0)], 960.0, 540.0);
+        t.found(
+            200,
+            &[face(300.0, 300.0), face(1500.0, 300.0)],
+            960.0,
+            540.0,
+        );
+        assert_eq!(t.faces(200).1, None);
+        assert!(t.next(200));
+        assert_eq!(middle(&t, 200), Some((1500, 300)));
+    }
+
+    #[test]
+    fn without_another_face_nothing_happens() {
+        let mut t = target();
+        assert!(!t.next(0));
+        t.found(0, &[face(900.0, 300.0)], 960.0, 540.0);
+        assert!(!t.next(100));
+        assert_eq!(middle(&t, 100), Some((900, 300)));
+        // An old list is worth nothing.
+        t.found(
+            200,
+            &[face(900.0, 300.0), face(1500.0, 300.0)],
+            960.0,
+            540.0,
+        );
+        assert!(!t.next(701));
+        assert_eq!(t.faces(701), (&[][..], None));
     }
 
     #[test]

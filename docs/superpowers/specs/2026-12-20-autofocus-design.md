@@ -80,3 +80,7 @@ Not yet tried on a camera.
 - Follow a person from behind and from the side, not only a face.
 - Nothing of the new estimator was tried on a camera yet.
 - A person who walks far at 290 mm: the sharp range is about three times narrower than at 150 mm, and the replay keeps them sharp only a bit more than half of the time. Standing is fine (96 %).
+
+## Picking the face (#5)
+
+The cameraman sees the found faces on the monitor (vcapture draws them from `GET /api/faces`) and goes on to the next one, from left to right, with the camera's HFR button. The relay tells the button's state, autofocus counts its changes. A picked face that is lost for 3 s gives way to autofocus' own choice. The next person's head may have another size, so at a long zoom it takes up to about 4 s until they are sharp.

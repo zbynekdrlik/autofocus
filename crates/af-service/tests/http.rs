@@ -2,6 +2,7 @@
 
 use af_api::config::Config;
 use af_api::{Activity, Report};
+use af_core::target::Face;
 use af_service::api::{Service, Wanted, router};
 use af_service::engine::Lens;
 use af_service::relay::{Assist, Relay};
@@ -270,8 +271,8 @@ async fn the_relay_client_speaks_the_agreed_route() {
     let address = listener.local_addr().unwrap();
     let answers = [
         r#"{"displays":{"LCD":true,"HDMI":false},"unread":[]}"#,
-        r#"{"displays":{"HDMI":false},"unread":["LCD"],"focalLength":null}"#,
-        r#"{"displays":{"LCD":false,"HDMI":false},"unread":[],"focalLength":162}"#,
+        r#"{"displays":{"HDMI":false},"unread":["LCD"],"focalLength":null,"offSpeed":null}"#,
+        r#"{"displays":{"LCD":false,"HDMI":false},"unread":[],"focalLength":162,"offSpeed":true}"#,
     ];
     let asked = Arc::new(Mutex::new(0));
     let assist = get(move || async move {
@@ -292,15 +293,16 @@ async fn the_relay_client_speaks_the_agreed_route() {
         let before = std::time::Instant::now();
         assert!(relay.move_to(0.0).unwrap_err().contains("503"));
         assert!(before.elapsed().as_millis() >= 55);
-        let assist = |peaking, focal_length| {
+        let assist = |peaking, focal_length, off_speed| {
             Ok(Assist {
                 peaking,
                 focal_length,
+                off_speed,
             })
         };
-        assert_eq!(relay.assist(), assist(Some(true), None));
-        assert_eq!(relay.assist(), assist(None, None));
-        assert_eq!(relay.assist(), assist(Some(false), Some(162.0)));
+        assert_eq!(relay.assist(), assist(Some(true), None, None));
+        assert_eq!(relay.assist(), assist(None, None, None));
+        assert_eq!(relay.assist(), assist(Some(false), Some(162.0), Some(true)));
         let nobody = Relay::new("http://127.0.0.1:1");
         assert!(nobody.position().is_err());
     })
@@ -310,4 +312,44 @@ async fn the_relay_client_speaks_the_agreed_route() {
         *sent.lock().unwrap(),
         [json!({"normalised": 0.87}), json!({"normalised": 0.0})]
     );
+}
+
+#[tokio::test]
+async fn the_faces_are_shown_only_while_it_is_on() {
+    let dir = Dir::new("faces");
+    let service = service(&dir);
+    let face = |x, y| Face {
+        x,
+        y,
+        width: 180.0,
+        height: 220.0,
+    };
+    // The second one is cut by the edge of the picture.
+    let found = [face(902.0, 350.0), face(1900.0, 100.0)];
+    service.faces().found(&found, Some(1));
+    let nothing = json!({"activity": "off", "faces": [], "locked": null});
+    assert_eq!(
+        call(&service, "GET", "/api/faces", None, "").await.body,
+        nothing
+    );
+
+    service.switch(PowerState::On, "test").unwrap();
+    service.publish(Report {
+        activity: Activity::NoFace,
+        ..Report::default()
+    });
+    assert_eq!(
+        call(&service, "GET", "/api/faces", None, "").await.body,
+        json!({
+            "activity": "noface",
+            "faces": [
+                {"x": 812, "y": 240, "width": 180, "height": 220},
+                {"x": 1810, "y": 0, "width": 110, "height": 210},
+            ],
+            "locked": 1,
+        })
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+    let old = call(&service, "GET", "/api/faces", None, "").await.body;
+    assert_eq!((&old["faces"], &old["locked"]), (&json!([]), &json!(null)));
 }

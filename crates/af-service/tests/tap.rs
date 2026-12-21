@@ -2,6 +2,7 @@
 
 use af_api::config::{Config, HEIGHT, WIDTH};
 use af_service::eye::Sight;
+use af_service::faces::Faces;
 use af_service::runner::Frames;
 use af_service::tap::{FocalLength, Tap};
 use frame_tap::{Offer, Publisher, SourceFrame};
@@ -17,7 +18,7 @@ fn it_measures_the_face_from_the_frame_tap() {
         .flat_map(|i| [PORTRAIT[i / WIDTH / 6 * 320 + i % WIDTH / 6], 128])
         .collect();
     let zoom = FocalLength::default();
-    let mut tap = Tap::open(&socket, zoom.clone()).unwrap();
+    let mut tap = Tap::open(&socket, zoom.clone(), Faces::default()).unwrap();
     while !publisher.attached() {
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -60,5 +61,5 @@ fn it_measures_the_face_from_the_frame_tap() {
 
     drop(publisher);
     assert!(tap.next(&config).is_err());
-    assert!(Tap::open(&socket, zoom).is_err());
+    assert!(Tap::open(&socket, zoom, Faces::default()).is_err());
 }

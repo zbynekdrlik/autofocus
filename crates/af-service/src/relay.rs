@@ -28,6 +28,7 @@ struct AssistAnswer {
     #[serde(default)]
     unread: Vec<String>,
     focal_length: Option<f64>,
+    off_speed: Option<bool>,
 }
 
 /// What the cameraman sees and does on the camera.
@@ -37,6 +38,8 @@ pub struct Assist {
     pub peaking: Option<bool>,
     /// In millimetres. `None` while the relay does not tell it.
     pub focal_length: Option<f64>,
+    /// The HFR button is on. `None` while the relay does not tell it.
+    pub off_speed: Option<bool>,
 }
 
 /// The relay's focus route.
@@ -80,6 +83,7 @@ impl Relay {
         Ok(Assist {
             peaking: known.then(|| answer.displays.values().any(|&on| on)),
             focal_length: answer.focal_length.filter(|f| *f > 0.0),
+            off_speed: answer.off_speed,
         })
     }
 }
