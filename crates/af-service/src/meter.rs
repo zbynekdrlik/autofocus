@@ -36,7 +36,8 @@ impl Meter {
             *self = Self::default();
             return;
         };
-        let grown = SIZE_POWER * size.ln();
+        // As big as it is in the picture, however it got there.
+        let grown = SIZE_POWER * (size * frame.zoom.unwrap_or(1.0)).ln();
         let seen = frame.sharpness.max(1.0).ln() + grown;
         let shown = self.shown.map_or(seen, |old| old + WEIGHT * (seen - old));
         self.shown = Some(shown);

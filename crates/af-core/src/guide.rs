@@ -235,6 +235,12 @@ pub struct Guide {
     /// A face was measured since the start. Before that the operator knows better where to look.
     met: bool,
     first_size: Option<f64>,
+    /// How big it was in the picture then, which also depends on the zoom.
+    first_shown: Option<f64>,
+    /// How much bigger it is now.
+    bigger: f64,
+    /// The operator chose the last focus, so what counts as sharp may be blurred.
+    chosen: bool,
     /// The part of the focus position that follows the face size.
     shift: f64,
     last: Option<u64>,
@@ -282,6 +288,9 @@ impl Guide {
             blind: None,
             met: false,
             first_size: None,
+            first_shown: None,
+            bigger: 1.0,
+            chosen: false,
             shift: 0.0,
             last: None,
             now_seen: cfg.usual.ln(),
@@ -302,6 +311,7 @@ impl Guide {
     pub fn enable(&mut self, focus: f64) {
         self.take_over(focus);
         self.unsure = false;
+        self.chosen = true;
         self.content = Some(Content {
             since: None,
             lost_since: None,
@@ -335,6 +345,9 @@ impl Guide {
         self.anchor = focus;
         self.lens = VecDeque::from([(0, focus)]);
         self.first_size = None;
+        self.first_shown = None;
+        self.bigger = 1.0;
+        self.chosen = false;
         self.shift = 0.0;
         self.offset = focus - self.zoom.focus();
         self.sharp_offset = self.offset;
@@ -382,7 +395,9 @@ impl Guide {
             return None;
         };
         if blind.order.is_empty() {
-            let sharp = detail.is_none_or(|d| d.max(LEAST).ln() > self.best + LOST.ln());
+            let coarser = self.bigger.powf(SIZE_POWER);
+            let sharp =
+                detail.is_none_or(|d| (d.max(LEAST) * coarser).ln() > self.best + LOST.ln());
             blind.blurred = if sharp { 0 } else { blind.blurred + 1 };
             let ready =
                 now.saturating_sub(blind.since) >= blind.wait_ms && blind.blurred >= BLIND_PICTURES;
@@ -414,7 +429,7 @@ impl Guide {
 
     /// Sure of a focus that it found by itself, not one that the operator chose.
     pub fn sure(&self) -> bool {
-        self.on && !self.unsure && !self.zoomed && self.content.is_none() && self.scan.is_none()
+        self.on && !self.unsure && !self.zoomed && !self.chosen && self.scan.is_none()
     }
 
     pub fn activity(&self) -> Activity {
@@ -503,7 +518,11 @@ impl Guide {
         {
             self.shifts.pop_front();
         }
-        let seen = (frame.sharpness.max(LEAST) * grown.powf(SIZE_POWER)).ln();
+        self.bigger = size.map_or(1.0, |s| {
+            let shown = s * frame.zoom.unwrap_or(1.0);
+            shown / *self.first_shown.get_or_insert(shown)
+        });
+        let seen = (frame.sharpness.max(LEAST) * self.bigger.powf(SIZE_POWER)).ln();
 
         self.blind = None;
         self.met = true;
