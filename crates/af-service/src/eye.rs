@@ -1,5 +1,6 @@
 //! Measures what has to be sharp in a picture: the face it follows, or a fixed area.
 
+use crate::faces::Faces;
 use af_api::config::{Config, HEIGHT, WIDTH};
 use af_core::controller::Frame;
 use af_core::sharpness::{Region, sharpness};
@@ -42,6 +43,7 @@ const FIND_EVERY_MS: u64 = 260;
 const KEEP_MS: u64 = 600;
 
 pub struct Eye {
+    faces: Faces,
     detector: Detector,
     target: Target,
     next_find: u64,
@@ -52,8 +54,12 @@ pub struct Eye {
 }
 
 impl Eye {
-    pub fn new() -> Result<Self, String> {
+    /// `faces` is where the found faces are shown, and where the next one is asked for.
+    pub fn new(faces: Faces) -> Result<Self, String> {
+        // Asked for before there was a picture.
+        faces.pressed();
         Ok(Self {
+            faces,
             detector: Detector::new()?,
             target: Target::new(WIDTH, HEIGHT, KEEP_MS),
             next_find: 0,
@@ -70,6 +76,13 @@ impl Eye {
         picture: &mut impl Picture,
         config: &Config,
     ) -> Result<Sight, String> {
+        for _ in 0..self.faces.pressed() {
+            let changed = config.follow_face && self.target.next(now);
+            tracing::info!(changed, "the next face was asked for");
+            if changed {
+                self.show(now);
+            }
+        }
         let region = if config.follow_face {
             // Also when the clock went back.
             if now >= self.next_find || now + FIND_EVERY_MS < self.next_find {
@@ -155,7 +168,13 @@ impl Eye {
         let middle = |start: usize, size: usize| start as f64 + size as f64 / 2.0;
         self.target
             .found(now, &faces, middle(a.x, a.width), middle(a.y, a.height));
+        self.show(now);
         Ok(())
+    }
+
+    fn show(&self, now: u64) {
+        let (faces, followed) = self.target.faces(now);
+        self.faces.found(faces, followed);
     }
 }
 

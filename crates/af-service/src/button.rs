@@ -29,6 +29,20 @@ impl Button {
     }
 }
 
+/// The HFR button switches off-speed recording. Only that it was pressed counts.
+#[derive(Debug, Default)]
+pub struct Presses {
+    last: Option<bool>,
+}
+
+impl Presses {
+    /// Take one reading, `None` when it failed. Returns whether the button was pressed since the
+    /// last one.
+    pub fn read(&mut self, off_speed: Option<bool>) -> bool {
+        off_speed.is_some_and(|new| self.last.replace(new).is_some_and(|old| old != new))
+    }
+}
+
 /// Follow the button for good, on a thread of its own. `peaking` reads whether any display of the
 /// camera shows peaking.
 pub fn watch(service: &Service, mut peaking: impl FnMut() -> Option<bool>) -> Infallible {
@@ -59,6 +73,22 @@ mod tests {
             switches(&[Some(true), Some(true), Some(false), Some(false), Some(true)]),
             [None, None, Some(On), None, Some(Off)]
         );
+    }
+
+    #[test]
+    fn every_change_of_off_speed_is_one_press() {
+        let mut presses = Presses::default();
+        let pressed = [
+            None,
+            Some(true),
+            Some(true),
+            Some(false),
+            None,
+            Some(false),
+            Some(true),
+        ]
+        .map(|r| presses.read(r));
+        assert_eq!(pressed, [false, false, false, true, false, false, true]);
     }
 
     #[test]

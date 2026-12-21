@@ -2,12 +2,13 @@
 //! through the shading relay, [`eye`] measures the face in a
 //! picture, [`runner`] feeds the engine with frames, [`tap`] is where the frames come from,
 //! [`store`] keeps the settings, [`button`] follows the camera's
-//! peaking button, [`api`] is the HTTP side.
+//! buttons, [`faces`] shows the found faces, [`api`] is the HTTP side.
 
 pub mod api;
 pub mod button;
 pub mod engine;
 pub mod eye;
+pub mod faces;
 pub mod pilot;
 pub mod relay;
 pub mod runner;

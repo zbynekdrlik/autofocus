@@ -1,7 +1,7 @@
 //! The autofocus service on a camera box.
 
 use af_service::api::{Service, Wanted, router};
-use af_service::button;
+use af_service::button::{self, Presses};
 use af_service::relay::{Assist, Relay};
 use af_service::runner::run;
 use af_service::store::Store;
@@ -53,11 +53,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let runtime = tokio::runtime::Handle::current();
     let (looped, lens, zoom) = (service.clone(), relay.clone(), focal_length.clone());
+    let faces = service.faces().clone();
     std::thread::Builder::new()
         .name("engine".into())
         .spawn(move || {
             let _entered = runtime.enter();
-            run(&looped, lens, || Tap::open(&args.tap, zoom.clone()))
+            run(&looped, lens, || {
+                Tap::open(&args.tap, zoom.clone(), faces.clone())
+            })
         })?;
     let switched = service.clone();
     std::thread::Builder::new()
@@ -75,10 +78,14 @@ fn reader(
     relay: Relay,
     focal_length: FocalLength,
 ) -> impl FnMut() -> Option<bool> {
+    let mut presses = Presses::default();
     move || {
         let (problem, peaking) = match relay.assist() {
             Ok(assist) => {
                 focal_length.set(assist.focal_length);
+                if presses.read(assist.off_speed) {
+                    service.faces().press();
+                }
                 let problem = match assist {
                     Assist { peaking: None, .. } => Some("the camera button cannot be read"),
                     Assist {

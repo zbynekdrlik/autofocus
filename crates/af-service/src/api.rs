@@ -1,8 +1,9 @@
 //! The HTTP side: dcontroller's rig-service contract, version 2.
 
+use crate::faces::{Faces, Shown};
 use crate::store::Store;
-use af_api::Report;
 use af_api::config::Config;
+use af_api::{Activity, Report};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -32,6 +33,7 @@ pub struct Service {
     report: watch::Sender<Report>,
     /// What does not work beside the engine, by its source.
     notes: watch::Sender<BTreeMap<&'static str, String>>,
+    faces: Faces,
     /// One change at a time.
     changing: Mutex<()>,
 }
@@ -46,8 +48,14 @@ impl Service {
             wanted: watch::Sender::new(wanted),
             report: watch::Sender::new(Report::default()),
             notes: watch::Sender::default(),
+            faces: Faces::default(),
             changing: Mutex::new(()),
         })
+    }
+
+    /// The faces in the picture, and the button that picks the next one.
+    pub fn faces(&self) -> &Faces {
+        &self.faces
     }
 
     /// For the engine: what the operator wants, now and later.
@@ -151,6 +159,7 @@ type Shared = State<Arc<Service>>;
 pub fn router(service: Arc<Service>) -> Router {
     let router = Router::new()
         .route("/api/status", get(status))
+        .route("/api/faces", get(faces))
         .route("/api/state", put(put_state))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/schema", get(|| async { Json(Config::schema()) }))
@@ -189,6 +198,15 @@ async fn page(uri: axum::http::Uri) -> Response {
 
 async fn status(State(service): Shared) -> Json<Value> {
     Json(service.status())
+}
+
+async fn faces(State(service): Shared) -> Json<Shown> {
+    // The report may still be from before it was switched off.
+    let activity = match service.wanted.borrow().state {
+        PowerState::On => service.report.borrow().activity,
+        PowerState::Off => Activity::Off,
+    };
+    Json(service.faces.shown(activity))
 }
 
 fn refuse(code: StatusCode, error: impl Into<String>) -> Response {

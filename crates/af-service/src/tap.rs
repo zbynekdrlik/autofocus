@@ -1,6 +1,7 @@
 //! Frames from vcapture's frame tap (zbynekdrlik/vstack#114).
 
 use crate::eye::{Eye, Picture, Sight};
+use crate::faces::Faces;
 use crate::runner::Frames;
 use af_api::config::{Config, HEIGHT, WIDTH};
 use af_core::sharpness::Region;
@@ -73,7 +74,7 @@ pub struct Tap {
 }
 
 impl Tap {
-    pub fn open(socket: &Path, focal_length: FocalLength) -> Result<Self, String> {
+    pub fn open(socket: &Path, focal_length: FocalLength, faces: Faces) -> Result<Self, String> {
         let reader = TapReader::connect(socket).map_err(|e| e.to_string())?;
         let size = (reader.width(), reader.height());
         if size != (WIDTH, HEIGHT) {
@@ -81,7 +82,7 @@ impl Tap {
         }
         Ok(Self {
             reader,
-            eye: Eye::new()?,
+            eye: Eye::new(faces)?,
             focal_length,
             last_picture: 0,
         })
