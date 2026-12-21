@@ -235,6 +235,10 @@ pub struct Guide {
     /// A face was measured since the start. Before that the operator knows better where to look.
     met: bool,
     first_size: Option<f64>,
+    /// How much bigger it was last.
+    grown: f64,
+    /// The operator chose the last focus, so what counts as sharp may be blurred.
+    chosen: bool,
     /// The part of the focus position that follows the face size.
     shift: f64,
     last: Option<u64>,
@@ -282,6 +286,8 @@ impl Guide {
             blind: None,
             met: false,
             first_size: None,
+            grown: 1.0,
+            chosen: false,
             shift: 0.0,
             last: None,
             now_seen: cfg.usual.ln(),
@@ -302,6 +308,7 @@ impl Guide {
     pub fn enable(&mut self, focus: f64) {
         self.take_over(focus);
         self.unsure = false;
+        self.chosen = true;
         self.content = Some(Content {
             since: None,
             lost_since: None,
@@ -335,6 +342,8 @@ impl Guide {
         self.anchor = focus;
         self.lens = VecDeque::from([(0, focus)]);
         self.first_size = None;
+        self.grown = 1.0;
+        self.chosen = false;
         self.shift = 0.0;
         self.offset = focus - self.zoom.focus();
         self.sharp_offset = self.offset;
@@ -372,6 +381,7 @@ impl Guide {
         if !self.on || !self.met || self.content.is_some() {
             return None;
         }
+        let coarser = self.coarser();
         let Some(blind) = &mut self.blind else {
             self.blind = Some(Blind {
                 since: now,
@@ -382,7 +392,8 @@ impl Guide {
             return None;
         };
         if blind.order.is_empty() {
-            let sharp = detail.is_none_or(|d| d.max(LEAST).ln() > self.best + LOST.ln());
+            let sharp =
+                detail.is_none_or(|d| (d.max(LEAST) * coarser).ln() > self.best + LOST.ln());
             blind.blurred = if sharp { 0 } else { blind.blurred + 1 };
             let ready =
                 now.saturating_sub(blind.since) >= blind.wait_ms && blind.blurred >= BLIND_PICTURES;
@@ -410,6 +421,16 @@ impl Guide {
 
     pub fn disable(&mut self) {
         self.on = false;
+    }
+
+    /// By how much the zoom makes the detail of a face coarser.
+    pub fn zoom_coarser(&self) -> f64 {
+        self.zoom.coarser()
+    }
+
+    /// Sure of a focus that it found by itself, not one that the operator chose.
+    pub fn sure(&self) -> bool {
+        self.on && !self.unsure && !self.zoomed && !self.chosen && self.scan.is_none()
     }
 
     pub fn activity(&self) -> Activity {
@@ -441,6 +462,11 @@ impl Guide {
 
     fn offset_of(&self, trial: usize) -> f64 {
         self.offset + (trial as f64 - SIDE as f64) * self.step()
+    }
+
+    /// What the sharpness is multiplied with to compare it with the usual one.
+    fn coarser(&self) -> f64 {
+        self.grown.powf(SIZE_POWER) * self.zoom.coarser()
     }
 
     /// The zoom may have moved unseen. Start over after this.
@@ -498,7 +524,8 @@ impl Guide {
         {
             self.shifts.pop_front();
         }
-        let seen = (frame.sharpness.max(LEAST) * grown.powf(SIZE_POWER)).ln();
+        self.grown = grown;
+        let seen = (frame.sharpness.max(LEAST) * self.coarser()).ln();
 
         self.blind = None;
         self.met = true;

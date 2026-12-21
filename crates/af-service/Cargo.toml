@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ab_glyph = "0.2"
 af-api = { path = "../af-api" }
 clap = { version = "4", features = ["derive"] }
 frame-tap = { git = "https://github.com/zbynekdrlik/vstack", tag = "v1.9.18" }

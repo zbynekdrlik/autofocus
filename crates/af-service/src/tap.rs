@@ -59,7 +59,7 @@ impl FocalLength {
     }
 
     /// The focal length and whether the zoom is moving, if it was read lately.
-    fn get(&self) -> Option<(f64, bool)> {
+    pub fn get(&self) -> Option<(f64, bool)> {
         let reading = (*self.lock())?;
         let zooming = reading.changed.is_some_and(|c| c.elapsed() < ZOOMING);
         (reading.read.elapsed() < OLD).then_some((reading.millimetres, zooming))

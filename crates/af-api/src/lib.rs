@@ -6,7 +6,7 @@ pub mod config;
 use serde::{Deserialize, Serialize};
 
 /// What autofocus is doing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Activity {
     #[default]
@@ -28,6 +28,9 @@ pub struct Report {
     pub focus: Option<f64>,
     /// Sharpness of the last frame.
     pub sharpness: Option<f64>,
+    /// The same as a part of what is known as sharp for this face, `0..`.
+    #[serde(default)]
+    pub quality: Option<f64>,
     /// Lens moves since the service started.
     pub moves: u64,
     /// Why autofocus cannot work now.

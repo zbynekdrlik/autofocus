@@ -1,7 +1,9 @@
 //! The HTTP side: dcontroller's rig-service contract, version 2.
 
 use crate::faces::{Faces, Shown};
+use crate::panels::{self, Travel, View};
 use crate::store::Store;
+use crate::tap::FocalLength;
 use af_api::config::Config;
 use af_api::{Activity, Report};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -13,9 +15,14 @@ use axum::{Json, Router};
 use rig_service::{Machine, PowerState, state_from_json};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
+
+/// The engine reports five times a second while pictures come.
+const SILENT: Duration = Duration::from_millis(800);
 
 /// What the operator wants. The engine follows every change of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,6 +41,10 @@ pub struct Service {
     /// What does not work beside the engine, by its source.
     notes: watch::Sender<BTreeMap<&'static str, String>>,
     faces: Faces,
+    focal_length: FocalLength,
+    travel: Mutex<Travel>,
+    /// When the engine said last what it is doing.
+    published: Mutex<Instant>,
     /// One change at a time.
     changing: Mutex<()>,
 }
@@ -49,6 +60,9 @@ impl Service {
             report: watch::Sender::new(Report::default()),
             notes: watch::Sender::default(),
             faces: Faces::default(),
+            focal_length: FocalLength::default(),
+            travel: Mutex::default(),
+            published: Mutex::new(Instant::now()),
             changing: Mutex::new(()),
         })
     }
@@ -56,6 +70,38 @@ impl Service {
     /// The faces in the picture, and the button that picks the next one.
     pub fn faces(&self) -> &Faces {
         &self.faces
+    }
+
+    /// The zoom, as it was read last.
+    pub fn focal_length(&self) -> &FocalLength {
+        &self.focal_length
+    }
+
+    fn shown(&self) -> Shown {
+        // The report may still be from before it was switched off.
+        let activity = match self.wanted.borrow().state {
+            PowerState::On => self.report.borrow().activity,
+            PowerState::Off => Activity::Off,
+        };
+        self.faces.shown(activity)
+    }
+
+    fn view(&self) -> View {
+        let mut travel = self.travel.lock().unwrap_or_else(PoisonError::into_inner);
+        let zoom = self.focal_length.get().map(|(mm, _)| mm);
+        let (mut shown, mut report) = (self.shown(), self.report());
+        if shown.activity != Activity::Off && self.published().elapsed() > SILENT {
+            // No pictures come, so nobody knows how it looks now.
+            shown.activity = Activity::Waiting;
+            report.quality = None;
+        }
+        View::new(&shown, &report, zoom, &mut travel)
+    }
+
+    fn published(&self) -> MutexGuard<'_, Instant> {
+        self.published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// For the engine: what the operator wants, now and later.
@@ -75,6 +121,7 @@ impl Service {
 
     /// From the engine: what it is doing.
     pub fn publish(&self, report: Report) {
+        *self.published() = Instant::now();
         self.report.send_if_modified(|old| {
             let changed = *old != report;
             *old = report;
@@ -160,6 +207,7 @@ pub fn router(service: Arc<Service>) -> Router {
     let router = Router::new()
         .route("/api/status", get(status))
         .route("/api/faces", get(faces))
+        .route("/api/panels", get(panels))
         .route("/api/state", put(put_state))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/schema", get(|| async { Json(Config::schema()) }))
@@ -201,12 +249,29 @@ async fn status(State(service): Shared) -> Json<Value> {
 }
 
 async fn faces(State(service): Shared) -> Json<Shown> {
-    // The report may still be from before it was switched off.
-    let activity = match service.wanted.borrow().state {
-        PowerState::On => service.report.borrow().activity,
-        PowerState::Off => Activity::Off,
-    };
-    Json(service.faces.shown(activity))
+    Json(service.shown())
+}
+
+/// The cameraman's panels as pixels. Nothing is sent while they look the same.
+async fn panels(State(service): Shared, headers: HeaderMap) -> Response {
+    let view = service.view();
+    let mut hasher = DefaultHasher::new();
+    // An update of the program may draw the same view differently.
+    (env!("CARGO_PKG_VERSION"), view).hash(&mut hasher);
+    let etag = format!("\"{:x}\"", hasher.finish());
+    let known = headers.get(header::IF_NONE_MATCH);
+    if known.is_some_and(|known| known.as_bytes() == etag.as_bytes()) {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    let size = [
+        ("x-panel-width", panels::WIDTH.to_string()),
+        ("x-panel-height", panels::HEIGHT.to_string()),
+        ("x-panel-count", panels::COUNT.to_string()),
+        ("x-panel-format", "BGRA".to_owned()),
+        ("etag", etag),
+        ("content-type", "application/octet-stream".to_owned()),
+    ];
+    (size, panels::draw(&view)).into_response()
 }
 
 fn refuse(code: StatusCode, error: impl Into<String>) -> Response {
