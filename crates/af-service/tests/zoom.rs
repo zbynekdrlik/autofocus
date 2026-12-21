@@ -75,6 +75,8 @@ struct Rig {
     read: (f64, u64, Option<u64>),
     /// How much nearer the person is, 0 = as far as at the start.
     nearer: f64,
+    /// How much detail the face has, 1 = as usual.
+    detail: f64,
     /// How big the head is, 1 = as the one at the start.
     head: f64,
     face: bool,
@@ -99,6 +101,7 @@ impl Rig {
             error,
             read: (mm, 0, None),
             nearer: 0.0,
+            detail: 1.0,
             head: 1.0,
             face: true,
         };
@@ -136,7 +139,7 @@ impl Rig {
         }
         let size = self.head * (1.0 + self.nearer) * self.mm / self.read.0;
         let frame = Frame {
-            sharpness: 30.0 * size.powf(-1.5) / (1.0 + self.away().powi(2)),
+            sharpness: 30.0 * self.detail * size.powf(-1.5) / (1.0 + self.away().powi(2)),
             brightness: 60.0,
             size: Some(size),
             zoom: Some(self.read.0),
@@ -614,4 +617,67 @@ fn the_shown_sharpness_tells_a_blurred_picture_from_a_sharp_one() {
     rig.face = false;
     rig.run(100);
     assert_eq!(rig.engine.report().quality, None);
+}
+
+/// What the panel says and how sharp the picture really is, both `0..1`.
+fn shown_and_real(rig: &Rig) -> (Option<f64>, f64) {
+    (
+        rig.engine.report().quality,
+        1.0 / (1.0 + rig.away().powi(2)),
+    )
+}
+
+#[test]
+fn the_shown_sharpness_follows_the_hand_of_the_operator() {
+    let mut rig = Rig::new(150.0, 0.0);
+    for i in 1..=30 {
+        rig.lens.set(START + 0.001 * f64::from(i));
+        rig.run(100);
+        let (shown, real) = shown_and_real(&rig);
+        assert!(
+            (shown.unwrap() - real).abs() < 0.2,
+            "step {i}: {shown:?} {real:.2}"
+        );
+    }
+    // They let go, out of focus. As long as it stays there, nobody may call it sharp.
+    for _ in 0..60 {
+        rig.run(100);
+        let (shown, real) = shown_and_real(&rig);
+        assert!((shown.unwrap() - real).abs() < 0.25, "{shown:?} {real:.2}");
+    }
+}
+
+#[test]
+fn a_sharp_face_with_little_detail_is_not_called_blurred() {
+    for detail in [0.5, 0.7] {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.detail = detail;
+        rig.engine.set_on(false);
+        rig.engine.set_on(true);
+        for i in 0..120 {
+            rig.run(100);
+            let (shown, real) = shown_and_real(&rig);
+            let wrong = shown.is_some_and(|s| s < 0.75) && real > 0.9;
+            assert!(!wrong, "{detail}, {i}: {shown:?} {real:.2}");
+        }
+        assert!(shown_and_real(&rig).0.is_some(), "{detail}");
+        // Another person with less detail: it may take a moment until that is known.
+        rig.detail = detail * 0.6;
+        rig.run(8000);
+        let (shown, real) = shown_and_real(&rig);
+        assert!(
+            real < 0.9 || shown.unwrap() > 0.75,
+            "{detail}: {shown:?} {real:.2}"
+        );
+    }
+}
+
+#[test]
+fn a_face_lost_under_the_hand_of_the_operator_is_told() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.lens.set(START + 0.02);
+    rig.run(700);
+    rig.face = false;
+    rig.run(100);
+    assert_eq!(rig.engine.report().activity, af_api::Activity::NoFace);
 }

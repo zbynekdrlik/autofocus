@@ -333,6 +333,7 @@ mod tests {
             (Activity::NoFace, None),
             (Activity::Searching, Some(60)),
             (Activity::Holding, Some(60)),
+            (Activity::Holding, None),
             (Activity::Holding, Some(90)),
         ] {
             let pixels = draw(&View {

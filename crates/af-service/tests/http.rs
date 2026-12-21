@@ -404,5 +404,9 @@ async fn the_panels_are_sent_again_only_when_they_look_different() {
     service.publish(report(0.902));
     assert_eq!(ask(Some(&sharp)).await.0, StatusCode::NOT_MODIFIED);
     service.publish(report(0.6));
-    assert_eq!(ask(Some(&sharp)).await.0, StatusCode::OK);
+    let (code, soft, _, _) = ask(Some(&sharp)).await;
+    assert_eq!(code, StatusCode::OK);
+    // The engine has said nothing for a while: the pictures have stopped.
+    tokio::time::sleep(std::time::Duration::from_millis(850)).await;
+    assert_eq!(ask(Some(&soft)).await.0, StatusCode::OK);
 }
