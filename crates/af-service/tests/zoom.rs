@@ -783,3 +783,165 @@ fn switched_on_at_a_long_zoom_it_settles_also_after_zooming_out() {
         }
     }
 }
+
+#[test]
+fn focusing_by_hand_the_panel_learns_what_is_sharp_and_tells_it() {
+    for detail in [0.6, 1.0, 2.0] {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.engine = Engine::new(Handle(rig.lens.clone()), Config::default());
+        rig.detail = detail;
+        let taken = rig.lens.taken.get();
+        let turn = |rig: &mut Rig, from: f64, to: f64| {
+            for i in 1..=20 {
+                let share = f64::from(i) / 20.0;
+                rig.lens.set(START + from + (to - from) * share);
+                rig.run(66);
+            }
+            rig.run(500);
+        };
+        rig.lens.set(START + 0.03);
+        rig.run(2000);
+        // Blurred all the time: nobody knows how sharp it could be.
+        assert_eq!(rig.engine.report().quality, None);
+        turn(&mut rig, 0.03, 0.0);
+        turn(&mut rig, 0.0, -0.02);
+        let (shown, real) = shown_and_real(&rig);
+        assert!(
+            (shown.unwrap() - real).abs() < 0.15,
+            "{detail}: {shown:?} {real:.2}"
+        );
+        turn(&mut rig, -0.02, 0.0);
+        assert!(shown_and_real(&rig).0.unwrap() > 0.85, "{detail}");
+        // Out of focus, and a little to and fro there.
+        turn(&mut rig, 0.0, 0.025);
+        for _ in 0..4 {
+            turn(&mut rig, 0.025, 0.035);
+            turn(&mut rig, 0.035, 0.025);
+        }
+        let (shown, real) = shown_and_real(&rig);
+        assert!(shown.unwrap() < 0.5, "{detail}: {shown:?} {real:.2}");
+        assert_eq!(rig.lens.taken.get(), taken);
+    }
+}
+
+#[test]
+fn what_autofocus_found_sharp_counts_after_it_is_switched_off() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.engine.set_on(false);
+    rig.lens.set(START + 0.02);
+    rig.run(1000);
+    let (shown, real) = shown_and_real(&rig);
+    assert!((shown.unwrap() - real).abs() < 0.15, "{shown:?} {real:.2}");
+    rig.face = false;
+    rig.run(100);
+    assert_eq!(rig.engine.report().quality, None);
+}
+
+/// Autofocus is off and the operator turns the focus by hand.
+struct Hand(Rig);
+
+impl Hand {
+    /// `known`: autofocus was on before and had it sharp.
+    fn new(known: bool, detail: f64) -> Self {
+        let mut rig = Rig::new(150.0, 0.0);
+        if known {
+            rig.engine.set_on(false);
+        } else {
+            rig.engine = Engine::new(Handle(rig.lens.clone()), Config::default());
+        }
+        rig.detail = detail;
+        Self(rig)
+    }
+
+    /// Turn to this far off the sharpest point in `ms`. Fails when the panel says sharp and it is
+    /// clearly not.
+    fn turn(&mut self, off: f64, ms: u32) {
+        let from = self.0.lens.get();
+        let steps = ms.div_ceil(33);
+        for i in 1..=steps + 20 {
+            let share = (f64::from(i) / f64::from(steps)).min(1.0);
+            self.0.lens.set(from + (START + off - from) * share);
+            self.0.frame();
+            let (shown, real) = shown_and_real(&self.0);
+            // While it moves the shown value is a moment behind.
+            let limit = if i > steps + 10 { 0.6 } else { 0.4 };
+            let wrong = shown.is_some_and(|s| s >= 0.75) && real < limit;
+            assert!(
+                !wrong,
+                "to {off} in {ms} ms, picture {i}: {shown:?} {real:.2}"
+            );
+        }
+    }
+}
+
+#[test]
+fn turned_away_and_part_of_the_way_back_it_is_not_sharp() {
+    for known in [false, true] {
+        for far in [0.03, 0.05] {
+            for ms in [600, 2000, 5000] {
+                let mut hand = Hand::new(known, 1.0);
+                if !known {
+                    hand.turn(0.04, 1000);
+                    hand.turn(0.0, ms);
+                }
+                hand.turn(-far, ms);
+                hand.turn(-0.018, ms);
+                hand.turn(0.0, ms);
+                let (shown, _) = shown_and_real(&hand.0);
+                assert!(shown.unwrap() > 0.75, "{known} {far} {ms}: {shown:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn turning_the_wrong_way_first_does_not_make_the_start_sharp() {
+    for detail in [0.7, 1.0, 2.0] {
+        let mut hand = Hand::new(false, detail);
+        hand.turn(0.015, 300);
+        hand.turn(0.025, 1500);
+        hand.turn(0.015, 1500);
+        hand.turn(0.011, 500);
+    }
+}
+
+#[test]
+fn to_and_fro_in_the_blur_does_not_become_sharp() {
+    let mut hand = Hand::new(true, 1.0);
+    for _ in 0..8 {
+        hand.turn(0.02, 800);
+        hand.turn(0.0125, 800);
+    }
+}
+
+#[test]
+fn a_noisy_blurred_picture_teaches_nothing() {
+    for seed in 1..40_u32 {
+        let mut hand = Hand::new(false, 1.0);
+        hand.turn(0.05, 300);
+        let mut random = seed.wrapping_mul(2_654_435_761);
+        for _ in 0..300 {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            hand.0.detail = 1.0 + 0.6 * (f64::from(random) / f64::from(u32::MAX) - 0.5);
+            hand.0.frame();
+        }
+        assert_eq!(hand.0.engine.report().quality, None, "seed {seed}");
+    }
+}
+
+#[test]
+fn another_person_with_less_detail_is_learnt_after_the_face_was_gone() {
+    let mut hand = Hand::new(true, 1.0);
+    hand.turn(0.0, 300);
+    hand.0.face = false;
+    hand.0.run(4000);
+    hand.0.face = true;
+    hand.0.detail = 0.5;
+    hand.turn(0.03, 1000);
+    hand.turn(-0.03, 2000);
+    hand.turn(0.0, 1000);
+    let (shown, _) = shown_and_real(&hand.0);
+    assert!(shown.unwrap() > 0.75, "{shown:?}");
+}

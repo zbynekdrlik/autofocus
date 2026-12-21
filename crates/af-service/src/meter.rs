@@ -13,6 +13,13 @@ const SURE_MS: u64 = 700;
 const LEARN_MS: f64 = 4000.0;
 /// No face is sharp with less than this. A usual one in focus has 30.
 const LEAST: f64 = 10.0;
+/// Turned by hand: a peak is a rise by this factor and then a fall by it. Less may be noise, or a
+/// turn to and fro in a blurred picture.
+const PEAK: f64 = 2.0;
+/// Weight of one picture for finding the peak. A fast turn is through it in a few pictures.
+const QUICK: f64 = 0.5;
+/// When the face was gone for this long, another person may have come.
+const GONE_MS: u64 = 3000;
 /// Bigger faces show coarser detail, as in af-core's guide.
 const SIZE_POWER: f64 = 1.5;
 
@@ -25,6 +32,17 @@ pub struct Meter {
     least: f64,
     last: Option<u64>,
     sure_since: Option<u64>,
+    /// The operator turns the focus by hand.
+    turn: Option<Turn>,
+}
+
+/// The way of the sharpness (logarithm) over the peaks.
+#[derive(Debug)]
+struct Turn {
+    quick: f64,
+    low: f64,
+    /// It has risen enough: the sharpest since then.
+    top: Option<f64>,
 }
 
 impl Meter {
@@ -58,9 +76,48 @@ impl Meter {
         *sharp += (dt / LEARN_MS).min(1.0) * (shown - *sharp);
     }
 
+    /// Take a picture while autofocus is off. What is sharp shows when the operator turns the focus
+    /// through it: the picture gets much sharper and then much more blurred again.
+    pub fn read_by_hand(&mut self, now: u64, frame: &Frame) {
+        if self.last.is_some_and(|last| now > last + GONE_MS) {
+            self.sharp = None;
+        }
+        self.read(now, frame, 1.0, false);
+        let Some(size) = frame.size.filter(|_| self.shown.is_some()) else {
+            return;
+        };
+        let seen = frame.sharpness.max(1.0).ln() + SIZE_POWER * size.ln();
+        let turn = self.turn.get_or_insert(Turn {
+            quick: seen,
+            low: seen,
+            top: None,
+        });
+        turn.quick += QUICK * (seen - turn.quick);
+        let (quick, step) = (turn.quick, PEAK.ln());
+        match &mut turn.top {
+            None => {
+                turn.low = turn.low.min(quick);
+                if quick > turn.low + step {
+                    turn.top = Some(quick);
+                }
+            }
+            Some(top) => {
+                *top = top.max(quick);
+                if quick < *top - step {
+                    let peak = *top;
+                    (turn.low, turn.top) = (quick, None);
+                    if peak > self.least && self.sharp.is_none_or(|sharp| peak > sharp) {
+                        self.sharp = Some(peak);
+                    }
+                }
+            }
+        }
+    }
+
     /// The face is gone. What is sharp stays known.
     pub fn lose(&mut self) {
         self.shown = None;
+        self.turn = None;
         self.sure_since = None;
     }
 

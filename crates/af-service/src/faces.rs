@@ -82,6 +82,13 @@ impl Faces {
         }
     }
 
+    /// How many faces there are and which one is measured, also while autofocus is off.
+    pub fn counted(&self) -> (usize, Option<usize>) {
+        let shared = self.shared();
+        let found = shared.found.as_ref().filter(|(at, ..)| at.elapsed() <= OLD);
+        found.map_or((0, None), |(_, faces, followed)| (faces.len(), *followed))
+    }
+
     /// The cameraman wants the next face.
     pub fn press(&self) {
         self.shared().pressed += 1;

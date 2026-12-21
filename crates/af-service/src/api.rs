@@ -23,6 +23,8 @@ use tokio::sync::watch;
 
 /// The engine reports five times a second while pictures come.
 const SILENT: Duration = Duration::from_millis(800);
+/// vcapture asks for the panels 2 to 4 times a second while they are on the screen.
+const WATCHED: Duration = Duration::from_secs(3);
 
 /// What the operator wants. The engine follows every change of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,6 +47,8 @@ pub struct Service {
     travel: Mutex<Travel>,
     /// When the engine said last what it is doing.
     published: Mutex<Instant>,
+    /// When somebody asked for the panels last.
+    asked: Mutex<Option<Instant>>,
     /// One change at a time.
     changing: Mutex<()>,
 }
@@ -63,6 +67,7 @@ impl Service {
             focal_length: FocalLength::default(),
             travel: Mutex::default(),
             published: Mutex::new(Instant::now()),
+            asked: Mutex::default(),
             changing: Mutex::new(()),
         })
     }
@@ -89,13 +94,33 @@ impl Service {
     fn view(&self) -> View {
         let mut travel = self.travel.lock().unwrap_or_else(PoisonError::into_inner);
         let zoom = self.focal_length.get().map(|(mm, _)| mm);
-        let (mut shown, mut report) = (self.shown(), self.report());
-        if shown.activity != Activity::Off && self.published().elapsed() > SILENT {
+        let (mut activity, mut report) = (self.shown().activity, self.report());
+        if self.published().elapsed() > SILENT {
             // No pictures come, so nobody knows how it looks now.
-            shown.activity = Activity::Waiting;
             report.quality = None;
+            if activity != Activity::Off {
+                activity = Activity::Waiting;
+            }
         }
-        View::new(&shown, &report, zoom, &mut travel)
+        View::new(activity, self.faces.counted(), &report, zoom, &mut travel)
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.wanted.borrow().state == PowerState::On
+    }
+
+    /// Somebody reads the panels.
+    pub fn watch(&self) {
+        *self.asked() = Some(Instant::now());
+    }
+
+    /// Somebody has the panels on a screen.
+    pub fn watched(&self) -> bool {
+        self.asked().is_some_and(|at| at.elapsed() < WATCHED)
+    }
+
+    fn asked(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn published(&self) -> MutexGuard<'_, Instant> {
@@ -254,6 +279,7 @@ async fn faces(State(service): Shared) -> Json<Shown> {
 
 /// The cameraman's panels as pixels. Nothing is sent while they look the same.
 async fn panels(State(service): Shared, headers: HeaderMap) -> Response {
+    service.watch();
     let view = service.view();
     let mut hasher = DefaultHasher::new();
     // An update of the program may draw the same view differently.
