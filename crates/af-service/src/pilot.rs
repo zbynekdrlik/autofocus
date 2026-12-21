@@ -121,9 +121,9 @@ impl Pilot {
         }
     }
 
-    /// How sharp the face is, as a part of what is known as sharp for it.
-    pub fn quality(&self) -> Option<f64> {
-        self.guided.then(|| self.guide.quality()).flatten()
+    /// Sure of a focus that it found by itself, not one that the operator chose.
+    pub fn sure(&self) -> bool {
+        self.guided && self.guide.sure()
     }
 
     pub fn activity(&self) -> Activity {

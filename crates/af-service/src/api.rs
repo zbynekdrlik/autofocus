@@ -18,7 +18,11 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
+
+/// The engine reports five times a second while pictures come.
+const SILENT: Duration = Duration::from_millis(800);
 
 /// What the operator wants. The engine follows every change of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,6 +43,8 @@ pub struct Service {
     faces: Faces,
     focal_length: FocalLength,
     travel: Mutex<Travel>,
+    /// When the engine said last what it is doing.
+    published: Mutex<Instant>,
     /// One change at a time.
     changing: Mutex<()>,
 }
@@ -56,6 +62,7 @@ impl Service {
             faces: Faces::default(),
             focal_length: FocalLength::default(),
             travel: Mutex::default(),
+            published: Mutex::new(Instant::now()),
             changing: Mutex::new(()),
         })
     }
@@ -82,7 +89,19 @@ impl Service {
     fn view(&self) -> View {
         let mut travel = self.travel.lock().unwrap_or_else(PoisonError::into_inner);
         let zoom = self.focal_length.get().map(|(mm, _)| mm);
-        View::new(&self.shown(), &self.report(), zoom, &mut travel)
+        let (mut shown, mut report) = (self.shown(), self.report());
+        if shown.activity != Activity::Off && self.published().elapsed() > SILENT {
+            // No pictures come, so nobody knows how it looks now.
+            shown.activity = Activity::Waiting;
+            report.quality = None;
+        }
+        View::new(&shown, &report, zoom, &mut travel)
+    }
+
+    fn published(&self) -> MutexGuard<'_, Instant> {
+        self.published
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// For the engine: what the operator wants, now and later.
@@ -102,6 +121,7 @@ impl Service {
 
     /// From the engine: what it is doing.
     pub fn publish(&self, report: Report) {
+        *self.published() = Instant::now();
         self.report.send_if_modified(|old| {
             let changed = *old != report;
             *old = report;

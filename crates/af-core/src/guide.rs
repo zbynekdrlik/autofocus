@@ -90,8 +90,6 @@ const PLACES_MS: f64 = 900_000.0;
 const LOST_PROBE: f64 = 2.0;
 /// Smoothing of the sharpness for that.
 const SEEN_MS: f64 = 400.0;
-/// Weight of one picture in the sharpness for the people who watch.
-const SHOWN_WEIGHT: f64 = 0.2;
 /// Above this uncertainty, in half widths, the lens makes test moves.
 const UNSURE: f64 = 0.6;
 /// A test position is held this long.
@@ -245,8 +243,6 @@ pub struct Guide {
     /// Commands and when they show in the picture.
     lens: VecDeque<(u64, f64)>,
     next_command: u64,
-    /// Smoothed sharpness (logarithm) for the people who watch, also while the zoom moves.
-    shown: Option<f64>,
     /// The last move.
     going: f64,
     /// The lens is not where it was sent: every correction is worth a move.
@@ -291,7 +287,6 @@ impl Guide {
             now_seen: cfg.usual.ln(),
             lens: VecDeque::new(),
             next_command: 0,
-            shown: None,
             going: 0.0,
             astray: false,
             probe_since: None,
@@ -301,11 +296,6 @@ impl Guide {
             zoom: Zoom::default(),
             shifts: VecDeque::new(),
         }
-    }
-
-    /// How sharp the face is, as a part of what is known as sharp for it.
-    pub fn quality(&self) -> Option<f64> {
-        self.shown.map(|shown| (shown - self.best).exp())
     }
 
     /// Go on from a focus position that the operator chose.
@@ -345,7 +335,6 @@ impl Guide {
         self.anchor = focus;
         self.lens = VecDeque::from([(0, focus)]);
         self.first_size = None;
-        self.shown = None;
         self.shift = 0.0;
         self.offset = focus - self.zoom.focus();
         self.sharp_offset = self.offset;
@@ -423,6 +412,11 @@ impl Guide {
         self.on = false;
     }
 
+    /// Sure of a focus that it found by itself, not one that the operator chose.
+    pub fn sure(&self) -> bool {
+        self.on && !self.unsure && !self.zoomed && self.content.is_none() && self.scan.is_none()
+    }
+
     pub fn activity(&self) -> Activity {
         match (self.on, self.unsure) {
             (false, _) => Activity::Off,
@@ -476,10 +470,6 @@ impl Guide {
         }
         let size = frame.size.filter(|s| s.is_finite() && *s > 0.0);
         if let Some(size) = size {
-            let grown = size / self.first_size.unwrap_or(size);
-            let seen = (frame.sharpness.max(LEAST) * grown.powf(SIZE_POWER)).ln();
-            let old = self.shown.unwrap_or(seen);
-            self.shown = Some(old + SHOWN_WEIGHT * (seen - old));
             if frame.zooming {
                 return self.zoom(now);
             }

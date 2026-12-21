@@ -1,6 +1,7 @@
 //! Joins the controller with the lens: follows the operator and survives a lost camera.
 
 use crate::eye::Sight;
+use crate::meter::Meter;
 use crate::pilot::Pilot;
 use af_api::{Activity, Report};
 use af_core::controller;
@@ -85,6 +86,10 @@ pub struct Engine<L> {
     /// Switched on, but the focus was not checked yet.
     fresh: bool,
     sharpness: Option<f64>,
+    /// For the people who watch.
+    meter: Meter,
+    /// The last picture had no face.
+    lost: bool,
     moves: u64,
     problem: Option<String>,
 }
@@ -115,6 +120,8 @@ impl<L: Lens> Engine<L> {
             zoomed_at: None,
             fresh: false,
             sharpness: None,
+            meter: Meter::default(),
+            lost: false,
             moves: 0,
             problem: None,
         }
@@ -157,6 +164,7 @@ impl<L: Lens> Engine<L> {
             Sight::Measured(frame) => Some(frame.sharpness),
             Sight::NoFace { .. } => None,
         };
+        self.lost = matches!(sight, Sight::NoFace { .. });
         let back = self.last_frame.is_some_and(|last| now < last);
         let gap = self.last_frame.map_or(0, |last| now.abs_diff(last));
         if back || gap > BREAK_MS {
@@ -176,6 +184,14 @@ impl<L: Lens> Engine<L> {
         }
         if self.read_is_due(now) && !self.read(now) {
             return;
+        }
+        // Before anything returns: the operator needs it most while they turn the focus.
+        match sight {
+            Sight::Measured(frame) => {
+                let sure = now >= self.hands_off_until && self.pilot.sure();
+                self.meter.read(now, &frame, sure);
+            }
+            Sight::NoFace { .. } => self.meter.lose(),
         }
         if now < self.hands_off_until {
             self.forgive_drift(now);
@@ -357,7 +373,7 @@ impl<L: Lens> Engine<L> {
     pub fn report(&self) -> Report {
         let activity = match (self.on, self.focus, self.pilot.activity()) {
             (false, _, _) => Activity::Off,
-            (true, Some(_), _) if self.no_face => Activity::NoFace,
+            (true, Some(_), _) if self.no_face || self.lost => Activity::NoFace,
             (true, None, _) | (true, _, controller::Activity::Off) => Activity::Waiting,
             (true, _, controller::Activity::Holding) => Activity::Holding,
             (true, _, controller::Activity::Searching) => Activity::Searching,
@@ -366,7 +382,7 @@ impl<L: Lens> Engine<L> {
             activity,
             focus: self.focus,
             sharpness: self.sharpness,
-            quality: self.sharpness.and_then(|_| self.pilot.quality()),
+            quality: self.meter.quality(),
             moves: self.moves,
             problem: self.problem.clone(),
         }
@@ -459,6 +475,8 @@ impl<L: Lens> Engine<L> {
         self.untaken = None;
         self.ignored = false;
         self.sharpness = None;
+        self.meter = Meter::default();
+        self.lost = false;
         self.last_frame = None;
         self.next_read = 0;
     }

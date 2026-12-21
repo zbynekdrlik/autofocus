@@ -660,13 +660,14 @@ fn a_sharp_face_with_little_detail_is_not_called_blurred() {
             let wrong = shown.is_some_and(|s| s < 0.75) && real > 0.9;
             assert!(!wrong, "{detail}, {i}: {shown:?} {real:.2}");
         }
-        assert!(shown_and_real(&rig).0.is_some(), "{detail}");
+        // With half of the usual detail autofocus itself is unsure for long, and says so.
+        assert!(detail < 0.6 || shown_and_real(&rig).0.is_some(), "{detail}");
         // Another person with less detail: it may take a moment until that is known.
         rig.detail = detail * 0.6;
         rig.run(8000);
         let (shown, real) = shown_and_real(&rig);
         assert!(
-            real < 0.9 || shown.unwrap() > 0.75,
+            real < 0.9 || shown.is_none_or(|s| s > 0.75),
             "{detail}: {shown:?} {real:.2}"
         );
     }

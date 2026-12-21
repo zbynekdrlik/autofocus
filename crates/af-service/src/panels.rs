@@ -25,6 +25,8 @@ const RED: Colour = [235, 70, 60];
 /// limits as in af-core's guide.
 const SHARP: u8 = 75;
 const LOST: u8 = 45;
+/// The sharpness is shown in so many steps.
+const STEPS: f64 = 20.0;
 /// The scale of the lens shows at least this much of its travel, in thousandths.
 const SCALE: u16 = 60;
 
@@ -35,7 +37,7 @@ pub struct View {
     pub faces: usize,
     /// Counted from 1.
     pub locked: Option<usize>,
-    /// In percent.
+    /// In percent, in steps of 5: the last digit would only flicker.
     pub sharpness: Option<u8>,
     /// Lens position in thousandths, and the ends of its scale.
     pub focus: Option<(u16, u16, u16)>,
@@ -61,7 +63,7 @@ impl View {
             sharpness: report
                 .quality
                 .filter(|_| on)
-                .map(|q| (q.clamp(0.0, 1.0) * 100.0).round() as u8),
+                .map(|q| (q.clamp(0.0, 1.0) * STEPS).round() as u8 * (100.0 / STEPS) as u8),
             focus: travel.show(position),
             millimetres: millimetres.map(|mm| mm.round() as u16),
         }
@@ -80,7 +82,9 @@ impl Travel {
             return None;
         };
         let half = SCALE / 2;
-        let (from, to) = self.0.unwrap_or((at.saturating_sub(half), at + half));
+        let (from, to) = self
+            .0
+            .unwrap_or((at.saturating_sub(half), at.saturating_add(half)));
         let ends = (from.min(at), to.max(at));
         self.0 = Some(ends);
         Some((at, ends.0, ends.1))
@@ -131,7 +135,9 @@ impl Panel {
             (Activity::NoFace, _) => (&["BEZ", "TVÁRE"], RED),
             (Activity::Searching, _) => (&["HĽADÁM"], YELLOW),
             (Activity::Holding, Some(s)) if s < SHARP => (&["NEOSTRÝ"], sharpness_colour(s)),
-            (Activity::Holding, _) => (&["OSTRÝ"], GREEN),
+            (Activity::Holding, Some(_)) => (&["OSTRÝ"], GREEN),
+            // Nobody knows how sharp this could be.
+            (Activity::Holding, None) => (&["DRŽÍM"], WHITE),
             (Activity::Waiting | Activity::Off, _) => (&["ČAKÁM NA", "KAMERU"], RED),
         };
         for (i, line) in lines.0.iter().enumerate() {
@@ -346,7 +352,7 @@ mod tests {
             seen.push(left);
         }
         let font = FontRef::try_from_slice(FONT).unwrap();
-        for c in "AUTOFOCUSZPNÝVBRTÁEHĽDOČKMŤJÍL–/=%ďalšiblízko0123456789".chars() {
+        for c in "AUTOFOCUSZPNÝVBRTÁEHĽDOČKMŤJÍLŽ–/=%ďalšiblízko0123456789".chars() {
             assert_ne!(font.glyph_id(c).0, 0, "{c}");
         }
     }

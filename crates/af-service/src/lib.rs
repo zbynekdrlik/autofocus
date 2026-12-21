@@ -10,6 +10,7 @@ pub mod button;
 pub mod engine;
 pub mod eye;
 pub mod faces;
+pub mod meter;
 pub mod panels;
 pub mod pilot;
 pub mod relay;
