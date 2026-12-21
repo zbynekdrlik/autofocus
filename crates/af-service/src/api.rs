@@ -105,6 +105,10 @@ impl Service {
         View::new(activity, self.faces.counted(), &report, zoom, &mut travel)
     }
 
+    pub fn is_on(&self) -> bool {
+        self.wanted.borrow().state == PowerState::On
+    }
+
     /// Somebody reads the panels.
     pub fn watch(&self) {
         *self.asked() = Some(Instant::now());

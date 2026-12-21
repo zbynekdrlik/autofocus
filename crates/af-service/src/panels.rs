@@ -155,7 +155,7 @@ impl Panel {
             None => (format!("– / {faces}"), GREY),
         };
         self.text(575, 72.0, &text, colour);
-        if faces > 1 {
+        if on && faces > 1 {
             self.text(650, 24.0, "HFR = ďalšia", GREY);
         }
     }

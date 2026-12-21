@@ -83,7 +83,8 @@ fn reader(
         let (problem, peaking) = match relay.assist() {
             Ok(assist) => {
                 focal_length.set(assist.focal_length);
-                if presses.read(assist.off_speed) {
+                // Off, the cameraman focuses by hand and picks nobody.
+                if presses.read(assist.off_speed) && service.is_on() {
                     service.faces().press();
                 }
                 let problem = match assist {
