@@ -92,6 +92,17 @@ mod tests {
     }
 
     #[test]
+    fn a_press_from_long_ago_is_not_made_up_for() {
+        let mut presses = Presses::default();
+        presses.read(Some(false));
+        for _ in 0..5 {
+            assert!(!presses.read(None));
+        }
+        assert!(!presses.read(Some(true)));
+        assert!(presses.read(Some(false)));
+    }
+
+    #[test]
     fn the_first_reading_switches_nothing() {
         assert_eq!(switches(&[Some(false)]), [None]);
         assert_eq!(switches(&[None, Some(true)]), [None, None]);

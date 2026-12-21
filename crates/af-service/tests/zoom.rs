@@ -575,3 +575,20 @@ fn the_next_person_gets_sharp_wherever_they_stand() {
         }
     }
 }
+
+#[test]
+fn the_next_person_with_an_unusual_head_does_not_stay_blurred() {
+    // The size in the picture says the same distance or the wrong one.
+    for (nearer, head) in [(0.3, 0.77), (-0.25, 1.3), (0.2, 0.85), (-0.2, 1.2)] {
+        for mm in [230.0, 260.0, 290.0] {
+            for phase in 0..8 {
+                let mut rig = Rig::new(mm, 0.0);
+                rig.run(phase * 66);
+                (rig.nearer, rig.head) = (nearer, head);
+                rig.run(9000);
+                let case = format!("{mm} mm, {nearer} nearer, head {head}, phase {phase}");
+                assert!(rig.away() < FOUND, "{case}: {:.2}", rig.away());
+            }
+        }
+    }
+}

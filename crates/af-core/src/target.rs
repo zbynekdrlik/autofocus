@@ -261,6 +261,21 @@ mod tests {
     }
 
     #[test]
+    fn a_neighbour_does_not_take_over_when_the_picked_face_is_missed_once() {
+        for apart in [220.0, 260.0, 290.0] {
+            let mut t = target();
+            let (left, right) = (face(900.0, 300.0), face(900.0 + apart, 300.0));
+            t.found(0, &[left, right], 900.0, 300.0);
+            assert!(t.next(0));
+            t.found(200, &[left], 960.0, 540.0);
+            t.found(400, &[left], 960.0, 540.0);
+            assert_eq!(t.faces(400).1, None, "{apart}");
+            t.found(600, &[left, right], 960.0, 540.0);
+            assert_eq!(t.faces(600).1, Some(1), "{apart}");
+        }
+    }
+
+    #[test]
     fn a_lost_face_is_left_for_the_next_one_at_once() {
         let mut t = target();
         t.found(0, &[face(900.0, 300.0)], 960.0, 540.0);
