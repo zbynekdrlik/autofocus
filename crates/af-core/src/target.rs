@@ -76,10 +76,10 @@ impl Target {
     /// Take the faces found at `now`. Without a face to follow, the one nearest to `x`, `y` is
     /// chosen.
     pub fn found(&mut self, now: u64, faces: &[Face], x: f64, y: f64) {
-        self.seen = faces.to_vec();
+        let followed = self.followed.take();
+        let before = std::mem::replace(&mut self.seen, faces.to_vec());
         self.seen.sort_by(|a, b| a.x.total_cmp(&b.x));
         self.seen_at = now;
-        self.followed = None;
         if self
             .last
             .is_some_and(|(seen, _)| now.saturating_sub(seen) > LOYAL_MS)
@@ -90,7 +90,15 @@ impl Target {
         let (x, y) = old.map_or((x, y), |f| (f.x, f.y));
         let nearest = faces
             .iter()
-            .filter(|f| old.is_none_or(|old| size_ratio(f, &old) < OTHER))
+            .filter(|f| {
+                old.is_none_or(|old| {
+                    // Somebody who stood beside the followed one is not taken for them.
+                    let neighbour = before.iter().enumerate().any(|(i, b)| {
+                        Some(i) != followed && b.distance(f.x, f.y) < old.distance(f.x, f.y)
+                    });
+                    size_ratio(f, &old) < OTHER && !neighbour
+                })
+            })
             .min_by(|a, b| a.distance(x, y).total_cmp(&b.distance(x, y)));
         let Some(&new) = nearest else {
             return;

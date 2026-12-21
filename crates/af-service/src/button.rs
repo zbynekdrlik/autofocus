@@ -33,13 +33,25 @@ impl Button {
 #[derive(Debug, Default)]
 pub struct Presses {
     last: Option<bool>,
+    failed: u32,
 }
+
+/// After so many failed readings (2 s) a change says nothing about when it was pressed.
+const TOO_OLD: u32 = 4;
 
 impl Presses {
     /// Take one reading, `None` when it failed. Returns whether the button was pressed since the
     /// last one.
     pub fn read(&mut self, off_speed: Option<bool>) -> bool {
-        off_speed.is_some_and(|new| self.last.replace(new).is_some_and(|old| old != new))
+        let Some(new) = off_speed else {
+            self.failed += 1;
+            if self.failed >= TOO_OLD {
+                *self = Self::default();
+            }
+            return false;
+        };
+        self.failed = 0;
+        self.last.replace(new).is_some_and(|old| old != new)
     }
 }
 

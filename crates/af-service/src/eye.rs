@@ -56,8 +56,6 @@ pub struct Eye {
 impl Eye {
     /// `faces` is where the found faces are shown, and where the next one is asked for.
     pub fn new(faces: Faces) -> Result<Self, String> {
-        // Asked for before there was a picture.
-        faces.pressed();
         Ok(Self {
             faces,
             detector: Detector::new()?,

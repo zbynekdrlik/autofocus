@@ -68,6 +68,8 @@ const PATIENCE_MS: u64 = 1000;
 /// Distance between them, in half widths, and their number.
 const SCAN_STEP: f64 = 0.9;
 const SCAN_PLACES: usize = 11;
+/// When it is sharpest at the edge, the search goes on around there, so many times.
+const SCAN_ROUNDS: u32 = 2;
 const SCAN_SETTLE_MS: u64 = 35;
 const SCAN_MEASURE_MS: u64 = 60;
 /// Without a face for this long, and with a blurred picture, the lens looks around. If it finds
@@ -188,6 +190,8 @@ struct Blind {
 struct Scan {
     /// The offset it goes around.
     middle: f64,
+    /// How often it went on at the edge.
+    rounds: u32,
     index: usize,
     since: u64,
     sum: f64,
@@ -524,6 +528,7 @@ impl Guide {
             if now.saturating_sub(*self.lost_since.get_or_insert(now)) >= PATIENCE_MS {
                 let scan = Scan {
                     middle: self.sharp_offset,
+                    rounds: 0,
                     index: 0,
                     since: now,
                     sum: 0.0,
@@ -648,6 +653,14 @@ impl Guide {
         }
         scan.index += 1;
         let found = sharp > self.best + SHARP.ln();
+        if !found && scan.index >= SCAN_PLACES && scan.rounds < SCAN_ROUNDS {
+            let edge = ((SCAN_PLACES / 2) as f64 - 0.5) * SCAN_STEP * self.half_width();
+            if (scan.sharpest.1 - scan.middle).abs() > edge {
+                scan.middle = scan.sharpest.1;
+                scan.rounds += 1;
+                scan.index = 1;
+            }
+        }
         if found || scan.index >= SCAN_PLACES {
             self.scan = None;
             self.offset = scan.sharpest.1;

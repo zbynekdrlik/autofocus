@@ -95,7 +95,10 @@ fn reader(
                 };
                 (problem.map(str::to_owned), assist.peaking)
             }
-            Err(e) => (Some(e), None),
+            Err(e) => {
+                presses.read(None);
+                (Some(e), None)
+            }
         };
         service.note("camera", problem);
         peaking

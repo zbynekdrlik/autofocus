@@ -127,8 +127,6 @@ impl Picture for Twins {
 #[test]
 fn the_button_moves_on_to_the_next_face() {
     let faces = Faces::default();
-    // Pressed before there was a picture: that counts for nothing.
-    faces.press();
     let (mut eye, mut twins) = (Eye::new(faces.clone()).unwrap(), Twins(photo()));
     let config = Config::default();
     let mut look = |now| {
@@ -147,4 +145,21 @@ fn the_button_moves_on_to_the_next_face() {
     assert_eq!(look(300), 1 - first);
     faces.press();
     assert_eq!(look(333), first);
+}
+
+#[test]
+fn in_a_fixed_area_the_button_does_nothing() {
+    let faces = Faces::default();
+    let (mut eye, mut photo) = (Eye::new(faces.clone()).unwrap(), photo());
+    let config = Config {
+        follow_face: false,
+        ..Config::default()
+    };
+    measured(eye.look(0, &mut photo, &config).unwrap());
+    faces.press();
+    measured(eye.look(33, &mut photo, &config).unwrap());
+    let area: Region = config.area.into();
+    assert_eq!(photo.copied, [area, area]);
+    // Used up, not kept for the time when faces are followed again.
+    assert_eq!(faces.pressed(), 0);
 }
