@@ -1,7 +1,6 @@
 //! The two panels beside the camera picture on the cameraman's monitor. Drawn here, vcapture only
 //! copies the pixels to the screen (zbynekdrlik/vstack#119).
 
-use crate::faces::Shown;
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 use af_api::{Activity, Report};
 
@@ -45,24 +44,25 @@ pub struct View {
 }
 
 impl View {
+    /// `faces`: how many there are, and the index of the one that is measured.
     pub fn new(
-        shown: &Shown,
+        activity: Activity,
+        faces: (usize, Option<usize>),
         report: &Report,
         millimetres: Option<f64>,
         travel: &mut Travel,
     ) -> Self {
-        let on = shown.activity != Activity::Off;
+        let on = activity != Activity::Off;
         let position = report
             .focus
             .filter(|_| on)
             .map(|f| (f * 1000.0).round() as u16);
         Self {
-            activity: shown.activity,
-            faces: shown.faces.len(),
-            locked: shown.locked.map(|i| i + 1),
+            activity,
+            faces: faces.0,
+            locked: faces.1.map(|i| i + 1),
             sharpness: report
                 .quality
-                .filter(|_| on)
                 .map(|q| (q.clamp(0.0, 1.0) * STEPS).round() as u8 * (100.0 / STEPS) as u8),
             focus: travel.show(position),
             millimetres: millimetres.map(|mm| mm.round() as u16),
@@ -126,7 +126,7 @@ impl Panel {
         };
         self.rect(12, 80, WIDTH - 24, 84, colour);
         self.text(122, 40.0, word, BLACK);
-        if !on {
+        if !on && view.faces == 0 {
             return;
         }
 
@@ -138,7 +138,11 @@ impl Panel {
             (Activity::Holding, Some(_)) => (&["OSTRÝ"], GREEN),
             // Nobody knows how sharp this could be.
             (Activity::Holding, None) => (&["DRŽÍM"], WHITE),
-            (Activity::Waiting | Activity::Off, _) => (&["ČAKÁM NA", "KAMERU"], RED),
+            (Activity::Off, Some(SHARP..)) => (&["OSTRÝ"], GREEN),
+            (Activity::Off, Some(s)) => (&["NEOSTRÝ"], sharpness_colour(s)),
+            // Only passing the sharpest point shows how sharp this face can be.
+            (Activity::Off, None) => (&["PRETOČ CEZ", "OSTRÉ"], GREY),
+            (Activity::Waiting, _) => (&["ČAKÁM NA", "KAMERU"], RED),
         };
         for (i, line) in lines.0.iter().enumerate() {
             self.text(310 + 58 * i, 54.0, line, lines.1);
@@ -294,11 +298,12 @@ mod tests {
     }
 
     #[test]
-    fn on_is_green_and_off_is_grey_with_nothing_below() {
+    fn on_is_green_and_off_without_a_face_is_grey_with_nothing_below() {
         let on = draw(&VIEW);
         assert_eq!(pixel(&on, 0, 15, 85), bgra(GREEN));
         let off = draw(&View {
             activity: Activity::Off,
+            faces: 0,
             ..VIEW
         });
         assert_eq!(pixel(&off, 0, 15, 85), bgra(GREY));
@@ -335,6 +340,8 @@ mod tests {
         let mut seen = Vec::new();
         for (activity, sharpness) in [
             (Activity::Off, None),
+            (Activity::Off, Some(60)),
+            (Activity::Off, Some(90)),
             (Activity::Waiting, None),
             (Activity::NoFace, None),
             (Activity::Searching, Some(60)),

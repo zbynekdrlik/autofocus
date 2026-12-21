@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Where frames come from. Dropped while autofocus is off.
+/// Where frames come from. Dropped while autofocus is off and nobody watches the panels.
 pub trait Frames {
     /// Wait for the next frame and measure it as `config` says. Returns its capture time in
     /// milliseconds, monotonic, and what was seen. An error (also no frame for a while) closes the source.
@@ -20,6 +20,8 @@ pub trait Frames {
 /// Sharpness changes with every frame; nobody reads it that fast.
 const REPORT_EVERY: Duration = Duration::from_millis(200);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
+/// While it is off: how often to see whether somebody watches the panels.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 /// Run on a thread of its own, entered into the tokio runtime.
 pub fn run<F: Frames>(
@@ -45,11 +47,18 @@ pub fn run<F: Frames>(
             shown = Some((Instant::now(), report));
         }
 
-        if now.state == PowerState::Off {
-            frames = None;
-            // The sender lives in `service`, so this only returns on a change.
-            if runtime.block_on(wanted.changed()).is_ok() {
-                wanted.mark_changed();
+        // While it is off the picture is measured only for somebody who watches the panels.
+        if now.state == PowerState::Off && !service.watched() {
+            if frames.take().is_some() {
+                tracing::info!("nobody watches the panels, the frames are let go");
+                engine.unwatch();
+                service.publish(engine.report());
+            }
+            let wait = async { tokio::time::timeout(LOOK_EVERY, wanted.changed()).await };
+            match runtime.block_on(wait) {
+                Ok(Ok(())) => wanted.mark_changed(),
+                // The sender lives in `service`.
+                Ok(Err(_)) | Err(_) => continue,
             }
         }
         if wanted.has_changed().unwrap_or(false) {

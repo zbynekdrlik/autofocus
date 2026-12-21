@@ -142,6 +142,10 @@ impl<L: Lens> Engine<L> {
             self.hands_off_until = 0;
             self.forget_zoom();
             self.start_over();
+            if on {
+                // It finds out by itself what is sharp. Off, that stays known for the operator.
+                self.meter = Meter::default();
+            }
             self.problem = None;
         }
     }
@@ -149,11 +153,18 @@ impl<L: Lens> Engine<L> {
     /// Take new settings. The region may have changed too, so autofocus starts over.
     pub fn set_config(&mut self, config: controller::Config) {
         self.pilot = Pilot::new(config);
+        self.meter = Meter::default();
         self.start_over();
+    }
+
+    /// Nobody watches while it is off.
+    pub fn unwatch(&mut self) {
+        self.meter.lose();
     }
 
     /// No frame arrives: say why.
     pub fn no_frames(&mut self, why: &str) {
+        self.meter.lose();
         if self.on {
             self.start_over();
             self.fail(why.to_owned());
@@ -163,6 +174,11 @@ impl<L: Lens> Engine<L> {
     /// Take one frame captured at `now` (milliseconds, monotonic).
     pub fn on_frame(&mut self, now: u64, sight: Sight) {
         if !self.on {
+            // Only for the people who watch. The lens belongs to the operator.
+            match sight {
+                Sight::Measured(frame) => self.meter.read_by_hand(now, &frame),
+                Sight::NoFace { .. } => self.meter.lose(),
+            }
             return;
         }
         self.sharpness = match sight {
@@ -488,7 +504,7 @@ impl<L: Lens> Engine<L> {
         self.untaken = None;
         self.ignored = false;
         self.sharpness = None;
-        self.meter = Meter::default();
+        self.meter.lose();
         self.lost = false;
         self.last_frame = None;
         self.next_read = 0;

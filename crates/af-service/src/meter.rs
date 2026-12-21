@@ -13,6 +13,10 @@ const SURE_MS: u64 = 700;
 const LEARN_MS: f64 = 4000.0;
 /// No face is sharp with less than this. A usual one in focus has 30.
 const LEAST: f64 = 10.0;
+/// Turned by hand, a peak was passed when this part of its sharpness is left.
+const PASSED: f64 = 0.7;
+/// A peak below this part of what was sharp before is a bump in a blurred picture.
+const BUMP: f64 = 0.5;
 /// Bigger faces show coarser detail, as in af-core's guide.
 const SIZE_POWER: f64 = 1.5;
 
@@ -25,6 +29,8 @@ pub struct Meter {
     least: f64,
     last: Option<u64>,
     sure_since: Option<u64>,
+    /// The sharpest since the last peak, while the operator focuses by hand.
+    top: Option<f64>,
 }
 
 impl Meter {
@@ -58,9 +64,31 @@ impl Meter {
         *sharp += (dt / LEARN_MS).min(1.0) * (shown - *sharp);
     }
 
+    /// Take a picture while autofocus is off. What is sharp shows when the operator turns the focus
+    /// through it: the picture gets sharper and then blurred again.
+    pub fn read_by_hand(&mut self, now: u64, frame: &Frame) {
+        self.read(now, frame, 1.0, false);
+        let Some(shown) = self.shown else {
+            return;
+        };
+        let top = self.top.map_or(shown, |top| top.max(shown));
+        self.top = Some(top);
+        if shown > top + PASSED.ln() {
+            return;
+        }
+        self.top = Some(shown);
+        self.sharp = match self.sharp {
+            Some(sharp) if top < sharp + BUMP.ln() => Some(sharp),
+            // Another face may have less detail, so a lower peak counts by half.
+            Some(sharp) if top < sharp => Some((sharp + top) / 2.0),
+            _ => Some(top),
+        };
+    }
+
     /// The face is gone. What is sharp stays known.
     pub fn lose(&mut self) {
         self.shown = None;
+        self.top = None;
         self.sure_since = None;
     }
 

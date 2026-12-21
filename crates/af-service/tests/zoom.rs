@@ -783,3 +783,56 @@ fn switched_on_at_a_long_zoom_it_settles_also_after_zooming_out() {
         }
     }
 }
+
+#[test]
+fn focusing_by_hand_the_panel_learns_what_is_sharp_and_tells_it() {
+    for detail in [0.6, 1.0, 2.0] {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.engine = Engine::new(Handle(rig.lens.clone()), Config::default());
+        rig.detail = detail;
+        let taken = rig.lens.taken.get();
+        let turn = |rig: &mut Rig, from: f64, to: f64| {
+            for i in 1..=20 {
+                let share = f64::from(i) / 20.0;
+                rig.lens.set(START + from + (to - from) * share);
+                rig.run(66);
+            }
+            rig.run(500);
+        };
+        rig.lens.set(START + 0.03);
+        rig.run(2000);
+        // Blurred all the time: nobody knows how sharp it could be.
+        assert_eq!(rig.engine.report().quality, None);
+        turn(&mut rig, 0.03, 0.0);
+        turn(&mut rig, 0.0, -0.02);
+        let (shown, real) = shown_and_real(&rig);
+        assert!(
+            (shown.unwrap() - real).abs() < 0.15,
+            "{detail}: {shown:?} {real:.2}"
+        );
+        turn(&mut rig, -0.02, 0.0);
+        assert!(shown_and_real(&rig).0.unwrap() > 0.85, "{detail}");
+        // Out of focus, and a little to and fro there.
+        turn(&mut rig, 0.0, 0.025);
+        for _ in 0..4 {
+            turn(&mut rig, 0.025, 0.035);
+            turn(&mut rig, 0.035, 0.025);
+        }
+        let (shown, real) = shown_and_real(&rig);
+        assert!(shown.unwrap() < 0.5, "{detail}: {shown:?} {real:.2}");
+        assert_eq!(rig.lens.taken.get(), taken);
+    }
+}
+
+#[test]
+fn what_autofocus_found_sharp_counts_after_it_is_switched_off() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.engine.set_on(false);
+    rig.lens.set(START + 0.02);
+    rig.run(1000);
+    let (shown, real) = shown_and_real(&rig);
+    assert!((shown.unwrap() - real).abs() < 0.15, "{shown:?} {real:.2}");
+    rig.face = false;
+    rig.run(100);
+    assert_eq!(rig.engine.report().quality, None);
+}

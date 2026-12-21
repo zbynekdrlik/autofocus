@@ -128,6 +128,13 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
         service.want(wanted);
         until("off", || activity() == Activity::Off);
         until("source closed", || world.open.load(Ordering::SeqCst) == 0);
+
+        // Somebody has the panels on the screen: it measures, but it stays off.
+        service.watch();
+        until("measuring", || world.open.load(Ordering::SeqCst) == 1);
+        assert_eq!(activity(), Activity::Off);
+        until("not watched", || world.open.load(Ordering::SeqCst) == 0);
+        assert!(!service.watched());
     })
     .await
     .unwrap();

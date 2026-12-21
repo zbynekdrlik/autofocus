@@ -21,6 +21,8 @@ fn main() -> std::io::Result<()> {
         ("noface", view(Activity::NoFace, 0, None, None)),
         ("waiting", view(Activity::Waiting, 0, None, None)),
         ("off", view(Activity::Off, 0, None, None)),
+        ("off-unknown", view(Activity::Off, 1, Some(1), None)),
+        ("off-sharp", view(Activity::Off, 1, Some(1), Some(95))),
     ] {
         std::fs::write(format!("{directory}/{name}.bgra"), draw(&view))?;
     }
