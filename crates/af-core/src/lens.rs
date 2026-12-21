@@ -14,6 +14,11 @@ const CURVE: [(f64, f64, f64); 6] = [
 /// The sharp range gets narrower with this power of the focal length: half of the sharpness was
 /// lost at 0.012 with 103 mm, 0.005 with 150 mm and 0.002 with 290 mm.
 const NARROWER: f64 = 1.8;
+/// A face twice as big in the picture because the person came nearer has about a third of the
+/// sharpness (power 1.5). Whether zooming does the same is not known: a still target on cam5 even
+/// got sharper. This is the middle between the same and nothing, so it is wrong by at most 40 %
+/// between 150 and 290 mm. To be measured on a face (issue #1).
+const COARSER: f64 = 0.75;
 /// The focal length at which the width of the estimator was measured.
 const USUAL_MM: f64 = 150.0;
 /// Focal lengths are whole millimetres. A smaller change says nothing about the direction.
@@ -88,6 +93,13 @@ impl Zoom {
         self.focal_length.map_or(0.0, |mm| {
             curve(mm, self.direction.unwrap_or(Direction::In)) + self.bias
         })
+    }
+
+    /// How much coarser the detail of a face gets by zooming in, compared with the usual focal
+    /// length: multiply its sharpness by this.
+    pub fn coarser(&self) -> f64 {
+        self.focal_length
+            .map_or(1.0, |mm| (mm / USUAL_MM).powf(COARSER))
     }
 
     /// How wide the sharp range is, compared with the usual focal length.

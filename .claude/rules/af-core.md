@@ -15,4 +15,4 @@ paths:
 - The peaking and frame guide buttons can be read (`monitoring/{display}/focusAssist`, `frameGuide`): button 2 is good for marking bad moments during a test.
 - The cam5 zoom has play: measure a lens both zooming in and out, with the region on the target only (a light that flashes or a region beside the target gave wrong peaks).
 - The cam5 lens (LUMIX G VARIO 100-300 II, see `slates/nextClip` of the camera) ignores focus commands while it is zoomed and up to 2 s after, answers 204, and drifts by itself. A test lens that always obeys hides this (`tests/zoom.rs` has a deaf one).
-- `Frame.size` is the size divided by the focal length (distance). Detail depends on the size in the picture, `size * zoom`: compare sharpness with that one, or every zoom in looks like blur.
+- `Frame.size` is the size divided by the focal length (distance). How much zooming alone coarsens the detail of a face is not known: `COARSER` in `lens.rs` is a guess in the middle, the service logs `sharp face` lines (sharpness, size, zoom) to measure it. Test changes for all powers from 0 to 1.5 (`tests/zoom.rs`).

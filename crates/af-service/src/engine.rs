@@ -44,6 +44,8 @@ const ZOOMED_MM: f64 = 2.0;
 /// Zoomed farther than this right after the operator's hand, the lens has drifted away from the
 /// focus they chose.
 const FAR_MM: f64 = 12.0;
+/// A sharp face is logged this often.
+const NOTE_EVERY_MS: u64 = 5000;
 /// The lens settles within 0.0001 of a command and its smallest step is 0.0006. A bigger
 /// difference means that somebody else moved it.
 const MOVED: f64 = 0.0015;
@@ -60,6 +62,8 @@ pub struct Engine<L> {
     /// There is no face to measure.
     no_face: bool,
     next_read: u64,
+    /// When a sharp face is logged again.
+    next_note: u64,
     /// The operator has moved the lens just now.
     hands_off_until: u64,
     hands_off: bool,
@@ -106,6 +110,7 @@ impl<L: Lens> Engine<L> {
             waiting: None,
             no_face: false,
             next_read: 0,
+            next_note: 0,
             hands_off_until: 0,
             hands_off: false,
             moved_first: 0,
@@ -172,6 +177,7 @@ impl<L: Lens> Engine<L> {
             self.start_over();
             self.last_move = 0;
             self.hands_off_until = 0;
+            self.next_note = 0;
             self.forget_zoom();
         }
         self.last_frame = Some(now);
@@ -189,7 +195,14 @@ impl<L: Lens> Engine<L> {
         match sight {
             Sight::Measured(frame) => {
                 let sure = now >= self.hands_off_until && self.pilot.sure();
-                self.meter.read(now, &frame, sure);
+                self.meter
+                    .read(now, &frame, self.pilot.zoom_coarser(), sure);
+                if sure && now >= self.next_note {
+                    // To learn how the detail of a face depends on the zoom.
+                    self.next_note = now + NOTE_EVERY_MS;
+                    let (sharpness, size, zoom) = (frame.sharpness, frame.size, frame.zoom);
+                    tracing::info!(sharpness, size, zoom, focus = self.focus, "sharp face");
+                }
             }
             Sight::NoFace { .. } => self.meter.lose(),
         }

@@ -75,6 +75,9 @@ struct Rig {
     read: (f64, u64, Option<u64>),
     /// How much nearer the person is, 0 = as far as at the start.
     nearer: f64,
+    /// Zooming in makes the detail coarser with this power. Nobody has measured it on a face: 0 =
+    /// not at all, 1.5 = as much as when the person comes nearer.
+    coarser: f64,
     /// How much detail the face has, 1 = as usual.
     detail: f64,
     /// How big the head is, 1 = as the one at the start.
@@ -101,6 +104,7 @@ impl Rig {
             error,
             read: (mm, 0, None),
             nearer: 0.0,
+            coarser: 0.75,
             detail: 1.0,
             head: 1.0,
             face: true,
@@ -139,8 +143,7 @@ impl Rig {
         }
         let size = self.head * (1.0 + self.nearer) * self.mm / self.read.0;
         let frame = Frame {
-            // A face that is bigger in the picture shows coarser detail, also when it was zoomed.
-            sharpness: 30.0 * self.detail * (size * self.read.0 / 150.0).powf(-1.5)
+            sharpness: 30.0 * self.detail * size.powf(-1.5) * (self.mm / 150.0).powf(-self.coarser)
                 / (1.0 + self.away().powi(2)),
             brightness: 60.0,
             size: Some(size),
@@ -722,6 +725,60 @@ fn a_sharp_face_stays_sharp_on_the_panel_when_it_is_zoomed() {
             let (shown, real) = shown_and_real(&rig);
             let wrong = shown.is_some_and(|s| s < 0.75) && real > 0.9;
             assert!(!wrong, "{from} to {to}, {i}: {shown:?} {real:.2}");
+        }
+    }
+}
+
+#[test]
+fn however_much_the_zoom_changes_the_detail_it_gets_sharp() {
+    for coarser in [0.0, 0.75, 1.5] {
+        for (from, to) in ZOOMS {
+            for phase in 0..8 {
+                let mut rig = Rig::new(from, 0.001);
+                rig.coarser = coarser;
+                rig.run(4000 + phase * 66);
+                rig.zoom_to(to, 1500);
+                rig.run(5000);
+                let case = format!("power {coarser}, {from} to {to}, phase {phase}");
+                assert!(rig.away() < 0.8, "{case}: {:.2}", rig.away());
+                // And it stays there, also when nobody is seen for a while.
+                rig.face = false;
+                rig.run(5000);
+                assert!(rig.away() < FOUND, "{case}, no face: {:.2}", rig.away());
+            }
+        }
+    }
+}
+
+#[test]
+fn switched_on_at_a_long_zoom_it_settles_also_after_zooming_out() {
+    for coarser in [0.0, 0.75, 1.5] {
+        for to in [110.0, 150.0, 180.0] {
+            for phase in 0..8 {
+                let mut rig = Rig::new(150.0, 0.0);
+                rig.coarser = coarser;
+                rig.engine.set_on(false);
+                rig.zoom_to(290.0, 1500);
+                rig.run(3000);
+                rig.lens.set(rig.best());
+                rig.engine.set_on(true);
+                rig.run(3000 + phase * 66);
+                rig.face = false;
+                rig.nearer = 0.1;
+                rig.zoom_to(to, 1500);
+                rig.run(1000);
+                rig.face = true;
+                rig.run(6000);
+                let mut blurred = 0;
+                for _ in 0..50 {
+                    rig.run(100);
+                    blurred += u32::from(rig.away() > FOUND);
+                }
+                assert!(
+                    blurred < 10,
+                    "power {coarser}, to {to}, phase {phase}: {blurred}"
+                );
+            }
         }
     }
 }

@@ -28,16 +28,16 @@ pub struct Meter {
 }
 
 impl Meter {
-    /// Take a picture. `sure`: autofocus found this focus by itself and is sure of it.
-    pub fn read(&mut self, now: u64, frame: &Frame, sure: bool) {
+    /// Take a picture. `coarser`: by how much the zoom makes the detail coarser. `sure`: autofocus
+    /// found this focus by itself and is sure of it.
+    pub fn read(&mut self, now: u64, frame: &Frame, coarser: f64, sure: bool) {
         let dt = self.last.replace(now).map_or(0, |l| now.saturating_sub(l)) as f64;
         let Some(size) = frame.size.filter(|s| s.is_finite() && *s > 0.0) else {
             // Nothing tells what would be sharp.
             *self = Self::default();
             return;
         };
-        // As big as it is in the picture, however it got there.
-        let grown = SIZE_POWER * (size * frame.zoom.unwrap_or(1.0)).ln();
+        let grown = SIZE_POWER * size.ln() + coarser.ln();
         let seen = frame.sharpness.max(1.0).ln() + grown;
         let shown = self.shown.map_or(seen, |old| old + WEIGHT * (seen - old));
         self.shown = Some(shown);
