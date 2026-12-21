@@ -14,11 +14,11 @@ const CURVE: [(f64, f64, f64); 6] = [
 /// The sharp range gets narrower with this power of the focal length: half of the sharpness was
 /// lost at 0.012 with 103 mm, 0.005 with 150 mm and 0.002 with 290 mm.
 const NARROWER: f64 = 1.8;
-/// A face twice as big in the picture because the person came nearer has about a third of the
-/// sharpness (power 1.5). Whether zooming does the same is not known: a still target on cam5 even
-/// got sharper. This is the middle between the same and nothing, so it is wrong by at most 40 %
-/// between 150 and 290 mm. To be measured on a face (issue #1).
-const COARSER: f64 = 0.75;
+/// How much coarser the detail of a face gets with the focal length (power): 0 = not at all. A
+/// person who comes nearer has 1.5, but whether zooming does the same nobody has measured, and a
+/// still target on cam5 did not show it. A wrong guess leaves the picture blurred after a zoom, so
+/// it stays 0 until it is measured on a face from the `sharp face` lines of the log (issue #1).
+const COARSER: f64 = 0.0;
 /// The focal length at which the width of the estimator was measured.
 const USUAL_MM: f64 = 150.0;
 /// Focal lengths are whole millimetres. A smaller change says nothing about the direction.

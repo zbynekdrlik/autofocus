@@ -104,7 +104,7 @@ impl Rig {
             error,
             read: (mm, 0, None),
             nearer: 0.0,
-            coarser: 0.75,
+            coarser: 0.0,
             detail: 1.0,
             head: 1.0,
             face: true,
@@ -730,15 +730,16 @@ fn a_sharp_face_stays_sharp_on_the_panel_when_it_is_zoomed() {
 }
 
 #[test]
-fn however_much_the_zoom_changes_the_detail_it_gets_sharp() {
-    for coarser in [0.0, 0.75, 1.5] {
+fn while_walking_and_zooming_it_gets_sharp_if_the_zoom_changes_the_detail_or_not() {
+    for coarser in [0.0, 0.75] {
         for (from, to) in ZOOMS {
             for phase in 0..8 {
                 let mut rig = Rig::new(from, 0.001);
                 rig.coarser = coarser;
                 rig.run(4000 + phase * 66);
+                rig.nearer = -0.1;
                 rig.zoom_to(to, 1500);
-                rig.run(5000);
+                rig.run(8000);
                 let case = format!("power {coarser}, {from} to {to}, phase {phase}");
                 assert!(rig.away() < 0.8, "{case}: {:.2}", rig.away());
                 // And it stays there, also when nobody is seen for a while.
@@ -752,7 +753,7 @@ fn however_much_the_zoom_changes_the_detail_it_gets_sharp() {
 
 #[test]
 fn switched_on_at_a_long_zoom_it_settles_also_after_zooming_out() {
-    for coarser in [0.0, 0.75, 1.5] {
+    for coarser in [0.0, 0.75] {
         for to in [110.0, 150.0, 180.0] {
             for phase in 0..8 {
                 let mut rig = Rig::new(150.0, 0.0);

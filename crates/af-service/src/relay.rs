@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 /// the engine counts in capture times, and frames take different times to measure.
 const COMMAND_GAP: Duration = Duration::from_millis(60);
 /// The relay reads the displays one after another, each for up to 300 ms.
-const ASSIST_TIMEOUT: Duration = Duration::from_millis(1500);
+const ASSIST_TIMEOUT: Duration = Duration::from_secs(2);
 /// The relay gives the camera 300 ms and drops what waited longer, so this is a dead relay.
 const TIMEOUT: Duration = Duration::from_millis(700);
 
