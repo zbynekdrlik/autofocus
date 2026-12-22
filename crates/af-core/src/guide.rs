@@ -90,7 +90,7 @@ const SCAN_STEP: f64 = 0.9;
 const SCAN_SIDE: i32 = 5;
 const SCAN_FAR: i32 = 14;
 /// Turned away only the nearest ones: far away the lens would lose the person.
-const SCAN_SIDE_BACK: i32 = 2;
+const SCAN_SIDE_BACK: i32 = 3;
 /// Turned away, the size is compared with that of about this long ago. This part of a half width
 /// further, the person goes that way.
 const GONE_MS: f64 = 2500.0;
@@ -965,6 +965,8 @@ impl Guide {
             let sharp = self.places.sharp.map_or(self.offset, |s| s - self.shift);
             self.offset = self.possible(sharp);
             self.sharp_offset = self.offset;
+            // Turned away: the face that returns must not bring the blur back.
+            self.face_offset = self.offset;
             self.best = self.cfg.usual.ln();
             self.forget();
             return self.command(now, self.offset + self.shift + self.zoom.focus());
@@ -1046,11 +1048,7 @@ impl Guide {
         scan.seen.push((scan.at, sharp));
         let step = self.scan_step();
         let poorest = (POOREST * self.cfg.usual).ln();
-        let side = if self.back && self.going_way().is_none() {
-            SCAN_SIDE_BACK
-        } else {
-            SCAN_SIDE
-        };
+        let side = if self.back { SCAN_SIDE_BACK } else { SCAN_SIDE };
         let next = if sharp > self.best + ENOUGH.ln() {
             None
         } else {

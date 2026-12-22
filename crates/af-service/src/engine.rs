@@ -29,6 +29,8 @@ const WATCH_EVERY_MS: u64 = 200;
 const COMMAND_GAP_MS: u64 = 60;
 /// Frames farther apart than this are a break: what was learnt before no longer holds.
 const BREAK_MS: u64 = 1000;
+/// Pictures come, but none could be read for this long: tell it.
+const BUSY_MS: u64 = 5000;
 /// After a movement of the zoom was noticed, the lens may ignore commands for this long, without an
 /// error (measured on the cam5 lens: 2 s after the last step it took 99 %).
 const DEAF_MS: u64 = 2500;
@@ -126,6 +128,8 @@ pub struct Engine<L> {
     /// It showed the person turned away.
     turned: bool,
     moves: u64,
+    /// No picture could be read since then.
+    unread_since: Option<u64>,
     problem: Option<String>,
 }
 
@@ -167,6 +171,7 @@ impl<L: Lens> Engine<L> {
             turned: false,
             moves: 0,
             problem: None,
+            unread_since: None,
         }
     }
 
@@ -255,7 +260,17 @@ impl<L: Lens> Engine<L> {
     /// Pictures come, but the box was too busy to read any for a while. That says nothing about the
     /// person, so the lens rests and nothing is forgotten.
     pub fn unread(&mut self, now: u64) {
-        self.on_frame(now, Sight::no_face(None));
+        let Some(last) = self.last_frame.filter(|_| self.on) else {
+            return;
+        };
+        if now < last || now - last > BREAK_MS {
+            // A real break: the next picture starts over.
+            return;
+        }
+        self.last_frame = Some(now);
+        if now - *self.unread_since.get_or_insert(last) > BUSY_MS {
+            self.fail("this box is too busy to read the frames in time".into());
+        }
     }
 
     /// Take one frame captured at `now` (milliseconds, monotonic).
@@ -293,6 +308,7 @@ impl<L: Lens> Engine<L> {
             self.forget_zoom();
         }
         self.last_frame = Some(now);
+        self.unread_since = None;
         let zoom = match sight {
             Sight::Measured(frame) | Sight::Back(frame) => frame.zoom,
             Sight::NoFace { zoom, .. } => zoom,
@@ -630,6 +646,7 @@ impl<L: Lens> Engine<L> {
         self.lost = false;
         self.turned = false;
         self.last_frame = None;
+        self.unread_since = None;
         self.next_read = 0;
     }
 
