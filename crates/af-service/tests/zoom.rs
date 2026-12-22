@@ -83,6 +83,9 @@ struct Rig {
     /// How big the head is, 1 = as the one at the start.
     head: f64,
     face: bool,
+    /// The picture shows the lens as it was so many pictures ago (cam5: 65 to 104 ms).
+    late: usize,
+    past: Vec<f64>,
 }
 
 impl Rig {
@@ -108,6 +111,8 @@ impl Rig {
             detail: 1.0,
             head: 1.0,
             face: true,
+            late: 0,
+            past: Vec::new(),
         };
         rig.run(4000);
         rig
@@ -128,7 +133,14 @@ impl Rig {
         ((self.lens.get() - self.best()) / self.width()).abs()
     }
 
+    /// The same in the picture that is measured now.
+    fn away_in_picture(&self) -> f64 {
+        let lens = self.past.iter().rev().nth(self.late);
+        ((lens.unwrap_or(&self.lens.get()) - self.best()) / self.width()).abs()
+    }
+
     fn frame(&mut self) {
+        self.past.push(self.lens.get());
         self.now += 33;
         self.lens.now.set(self.now);
         self.real.read(self.mm.round());
@@ -144,7 +156,7 @@ impl Rig {
         let size = self.head * (1.0 + self.nearer) * self.mm / self.read.0;
         let frame = Frame {
             sharpness: 30.0 * self.detail * size.powf(-1.5) * (self.mm / 150.0).powf(-self.coarser)
-                / (1.0 + self.away().powi(2)),
+                / (1.0 + self.away_in_picture().powi(2)),
             brightness: 60.0,
             size: Some(size),
             zoom: Some(self.read.0),
@@ -629,7 +641,7 @@ fn the_shown_sharpness_tells_a_blurred_picture_from_a_sharp_one() {
 fn shown_and_real(rig: &Rig) -> (Option<f64>, f64) {
     (
         rig.engine.report().quality,
-        1.0 / (1.0 + rig.away().powi(2)),
+        1.0 / (1.0 + rig.away_in_picture().powi(2)),
     )
 }
 
@@ -850,6 +862,7 @@ impl Hand {
             rig.engine = Engine::new(Handle(rig.lens.clone()), Config::default());
         }
         rig.detail = detail;
+        rig.late = 3;
         Self(rig)
     }
 
@@ -948,23 +961,65 @@ fn another_person_with_less_detail_is_learnt_after_the_face_was_gone() {
 
 #[test]
 fn turned_back_before_the_sharp_point_it_is_not_sharp_the_next_time() {
-    for ms in [600, 1500, 3000] {
-        for phase in 0..4 {
-            let mut hand = Hand::new(false, 1.0);
-            hand.turn(0.06, 1000 + phase * 25);
-            for _ in 0..3 {
-                // Up to 45 % and back into the blur.
-                hand.turn(0.0166, ms);
-                hand.turn(0.06, ms);
+    for late in [2, 3] {
+        for (from, to) in [(0.032, 0.018), (0.04, 0.018), (0.06, 0.0166)] {
+            for ms in [300, 600, 1500, 3000] {
+                for phase in 0..6 {
+                    let mut hand = Hand::new(false, 1.0);
+                    hand.0.late = late;
+                    hand.turn(from, 1000 + phase * 33);
+                    for _ in 0..3 {
+                        hand.turn(to, ms);
+                        hand.turn(from, ms);
+                    }
+                    let case = format!("{late} late, {from} to {to} in {ms} ms, phase {phase}");
+                    assert_eq!(hand.0.engine.report().quality, None, "{case}");
+                }
             }
-            assert_eq!(hand.0.engine.report().quality, None, "{ms} {phase}");
-            // Through the sharp point and back to it.
-            hand.turn(-0.03, 2000);
-            hand.turn(0.0, 1500);
-            let (shown, _) = shown_and_real(&hand.0);
-            assert!(shown.is_some_and(|s| s > 0.75), "{ms} {phase}: {shown:?}");
         }
     }
+}
+
+#[test]
+fn a_real_pass_is_learnt_also_a_quick_one_or_one_with_a_small_overshoot() {
+    let passes = [
+        (-0.03, 400),
+        (-0.03, 600),
+        (-0.03, 2000),
+        (-0.01, 800),
+        (-0.01, 2000),
+    ];
+    for late in [2, 3] {
+        for from in [0.04, 0.06] {
+            for (beyond, ms) in passes {
+                for phase in 0..6 {
+                    let mut hand = Hand::new(false, 1.0);
+                    hand.0.late = late;
+                    hand.turn(from, 1000 + phase * 33);
+                    hand.turn(beyond, ms);
+                    hand.turn(0.0, 800);
+                    hand.turn(from, 1000);
+                    hand.turn(0.0, 1500);
+                    let (shown, _) = shown_and_real(&hand.0);
+                    let case = format!("{late} late, {from} to {beyond} in {ms} ms, phase {phase}");
+                    assert!(shown.is_some_and(|s| s > 0.75), "{case}: {shown:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_person_who_left_while_it_was_on_is_forgotten_by_hand() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.face = false;
+    rig.run(10_000);
+    rig.engine.set_on(false);
+    rig.face = true;
+    rig.detail = 2.5;
+    rig.lens.set(START + 0.018);
+    rig.run(2000);
+    assert_eq!(rig.engine.report().quality, None);
 }
 
 #[test]
