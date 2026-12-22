@@ -568,3 +568,27 @@ fn pictures_that_nobody_could_read_change_nothing_and_are_told() {
     assert_eq!(rig.lens.focus.get(), chosen);
     assert_eq!(rig.lens.moves.borrow().len(), moves, "nothing started over");
 }
+
+#[test]
+fn a_box_too_busy_is_told_after_a_long_gap_and_from_the_start_and_shows_no_old_value() {
+    for started in [true, false] {
+        let mut rig = if started {
+            Rig::switched_on()
+        } else {
+            let mut rig = Rig::new();
+            rig.engine.set_on(true);
+            rig
+        };
+        rig.now += 1100;
+        for _ in 0..14 {
+            rig.lens.time.set(rig.now);
+            rig.engine.unread(rig.now);
+            assert_eq!(rig.engine.report().quality, None, "{started}");
+            rig.now += 500;
+        }
+        assert!(rig.engine.report().problem.is_some(), "{started}");
+        rig.run(3000);
+        assert_eq!(rig.engine.report().problem, None, "{started}");
+        assert_eq!(rig.engine.report().activity, Activity::Holding);
+    }
+}
