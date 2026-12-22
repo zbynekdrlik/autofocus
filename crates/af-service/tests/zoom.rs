@@ -1518,11 +1518,11 @@ fn turned_away_and_off_fast_the_lens_goes_the_way_the_person_does() {
                 let seen = 1.36 * (1.0 - (1.0 - lag) * 0.265 * gone);
                 rig.back = Some(seen / (1.0 + rig.nearer) - 1.0);
             });
-            println!(
+            assert!(
+                turns <= 3 && blurred < 2.2 && rig.away() < 1.0,
                 "{mm} {lag}: {turns} turns, {blurred:.1} s, {:.2}",
                 rig.away()
             );
         }
     }
-    panic!("look");
 }
