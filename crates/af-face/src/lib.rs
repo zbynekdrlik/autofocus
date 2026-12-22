@@ -16,7 +16,13 @@ pub const HEIGHT: usize = 180;
 pub const SHRINK: usize = 6;
 
 /// The network needs multiples of 32.
+const GRID: usize = 32;
 const PADDED: usize = 192;
+/// The part of the picture that is enough for one known face, at a quarter of the cost.
+const PART_WIDTH: usize = 160;
+const PART_HEIGHT: usize = 96;
+/// A face bigger than this part of it does not fit in for sure.
+const FITS: f64 = 0.45;
 const STRIDES: [usize; 3] = [8, 16, 32];
 /// Below it there is no face.
 const SCORE: f32 = 0.6;
@@ -34,7 +40,8 @@ struct Outputs {
 }
 
 pub struct Detector {
-    model: Arc<TypedRunnableModel>,
+    whole: Arc<TypedRunnableModel>,
+    part: Arc<TypedRunnableModel>,
     outputs: Vec<Outputs>,
 }
 
@@ -73,11 +80,17 @@ impl Detector {
                 })
             })
             .collect::<TractResult<_>>()?;
-        let model = model
-            .with_input_fact(0, f32::fact([1, 3, PADDED, WIDTH]).into())?
-            .into_optimized()?
-            .into_runnable()?;
-        Ok(Self { model, outputs })
+        let sized = |model: InferenceModel, width: usize, height: usize| {
+            model
+                .with_input_fact(0, f32::fact([1, 3, height, width]).into())?
+                .into_optimized()?
+                .into_runnable()
+        };
+        Ok(Self {
+            part: sized(model.clone(), PART_WIDTH, PART_HEIGHT)?,
+            whole: sized(model, WIDTH, PADDED)?,
+            outputs,
+        })
     }
 
     /// Find the faces in a grey picture of [`WIDTH`] x [`HEIGHT`]. Positions are those of the
@@ -86,14 +99,54 @@ impl Detector {
         if grey.len() != WIDTH * HEIGHT {
             return Err(format!("face detector: {} pixels", grey.len()));
         }
-        self.run(grey).map_err(|e| format!("face detector: {e:#}"))
+        self.run(&self.whole, grey, (0, 0), (WIDTH, PADDED))
+            .map_err(|e| format!("face detector: {e:#}"))
     }
 
-    fn run(&self, grey: &[u8]) -> TractResult<Vec<Face>> {
-        let input = tract_ndarray::Array4::from_shape_fn((1, 3, PADDED, WIDTH), |(_, _, y, x)| {
-            grey.get(y * WIDTH + x).map_or(0.0, |&p| f32::from(p))
+    /// Find the faces around a known one, and tell which part of the picture was looked at. `None`
+    /// when the face is too big for that.
+    pub fn find_near(&self, grey: &[u8], face: &Face) -> Result<Option<(Vec<Face>, Face)>, String> {
+        if grey.len() != WIDTH * HEIGHT {
+            return Err(format!("face detector: {} pixels", grey.len()));
+        }
+        let fits = |size: f64, part: usize| size <= FITS * (part * SHRINK) as f64;
+        if !fits(face.width, PART_WIDTH) || !fits(face.height, PART_HEIGHT) {
+            return Ok(None);
+        }
+        // On the grid of the whole picture, so that the network sees the face the same way.
+        let start = |middle: f64, part: usize, all: usize| {
+            let start = middle / SHRINK as f64 - part as f64 / 2.0;
+            let cell = (start / GRID as f64).round().max(0.0) as usize * GRID;
+            cell.min(all - part)
+        };
+        let corner = (
+            start(face.x, PART_WIDTH, WIDTH),
+            start(face.y, PART_HEIGHT, PADDED),
+        );
+        let full = |pixels: usize| (pixels * SHRINK) as f64;
+        let part = Face {
+            x: full(corner.0 + PART_WIDTH / 2),
+            y: full(corner.1 + PART_HEIGHT / 2),
+            width: full(PART_WIDTH),
+            height: full(PART_HEIGHT),
+        };
+        self.run(&self.part, grey, corner, (PART_WIDTH, PART_HEIGHT))
+            .map(|faces| Some((faces, part)))
+            .map_err(|e| format!("face detector: {e:#}"))
+    }
+
+    fn run(
+        &self,
+        model: &Arc<TypedRunnableModel>,
+        grey: &[u8],
+        corner: (usize, usize),
+        size: (usize, usize),
+    ) -> TractResult<Vec<Face>> {
+        let input = tract_ndarray::Array4::from_shape_fn((1, 3, size.1, size.0), |(_, _, y, x)| {
+            let at = (y + corner.1) * WIDTH + x + corner.0;
+            grey.get(at).map_or(0.0, |&p| f32::from(p))
         });
-        let results = self.model.run(tvec!(input.into_tensor().into()))?;
+        let results = model.run(tvec!(input.into_tensor().into()))?;
         let values = |i: usize| -> TractResult<Vec<f32>> {
             let view = results[i].to_plain_array_view::<f32>()?;
             Ok(view.iter().copied().collect())
@@ -101,7 +154,7 @@ impl Detector {
         let mut found = Vec::new();
         for o in &self.outputs {
             let (class, object, bounds) = (values(o.class)?, values(o.object)?, values(o.bounds)?);
-            let columns = WIDTH / o.stride;
+            let columns = size.0 / o.stride;
             let cells = class.iter().zip(&object).zip(bounds.as_chunks::<4>().0);
             for (i, ((&c, &b), rect)) in cells.enumerate() {
                 let score = (c.clamp(0.0, 1.0) * b.clamp(0.0, 1.0)).sqrt();
@@ -109,10 +162,12 @@ impl Detector {
                     continue;
                 }
                 let scale = (o.stride * SHRINK) as f64;
-                let at = |cell: usize, offset: f32| (cell as f64 + f64::from(offset)) * scale;
+                let at = |cell: usize, offset: f32, corner: usize| {
+                    (cell as f64 + f64::from(offset)) * scale + (corner * SHRINK) as f64
+                };
                 let face = Face {
-                    x: at(i % columns, rect[0]),
-                    y: at(i / columns, rect[1]),
+                    x: at(i % columns, rect[0], corner.0),
+                    y: at(i / columns, rect[1], corner.1),
                     width: f64::from(rect[2].exp()) * scale,
                     height: f64::from(rect[3].exp()) * scale,
                 };

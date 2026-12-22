@@ -86,6 +86,11 @@ struct Rig {
     /// How big the head is, 1 = as the one at the start.
     head: f64,
     face: bool,
+    /// The face is not found when it is farther out of focus than this, in widths.
+    vanishes: f64,
+    /// The sharp range is this much of the one of 20.12.2026. With the aperture open it was 0.6
+    /// on 22.12.2026.
+    narrow: f64,
     brightness: f64,
     /// The lens is sharp this far from where it usually is.
     offset: f64,
@@ -119,6 +124,8 @@ impl Rig {
             detail: 1.0,
             head: 1.0,
             face: true,
+            vanishes: f64::INFINITY,
+            narrow: 1.0,
             brightness: 60.0,
             offset: 0.0,
             back: None,
@@ -131,7 +138,7 @@ impl Rig {
 
     /// Half of the sharpness is lost this far from the best position.
     fn width(&self) -> f64 {
-        0.015 * (150.0 / self.mm).powf(1.8)
+        0.015 * self.narrow * (150.0 / self.mm).powf(1.8)
     }
 
     fn best(&self) -> f64 {
@@ -180,7 +187,7 @@ impl Rig {
                 size: Some(size * (1.0 + wrong)),
                 ..frame
             })
-        } else if self.face {
+        } else if self.face && self.away_in_picture() < self.vanishes {
             Sight::Measured(frame)
         } else {
             Sight::NoFace {
@@ -1396,6 +1403,82 @@ fn focused_by_hand_on_a_back_it_stays_sharp_when_the_face_returns() {
                     rig.away()
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn from_a_big_blur_it_goes_to_the_peak_with_few_turns_however_narrow_the_sharp_range_is() {
+    // Owner, 22.12.2026: it jumped up and down wildly and then stayed beside the peak.
+    for narrow in [0.6, 1.0, 1.4] {
+        for mm in [103.0, 150.0, 205.0] {
+            for off in [-0.35, -0.05, -0.025, -0.015, 0.015, 0.025, 0.05, 0.11] {
+                let mut rig = Rig::new(mm, 0.0);
+                rig.narrow = narrow;
+                rig.run(3000);
+                rig.engine.set_on(false);
+                rig.lens.set(rig.best() + off);
+                rig.engine.set_on(true);
+                let case = format!("{narrow}, {mm} mm, {off}");
+                let (turns, blurred) = jumps(&mut rig, 9000, |_, _| ());
+                assert!(rig.away() < 0.6, "{case}: {:.2} away", rig.away());
+                assert!(turns <= 6, "{case}: {turns} turns");
+                assert!(blurred < 5.0, "{case}: {blurred:.1} s");
+            }
+        }
+    }
+}
+
+#[test]
+fn turned_so_far_by_hand_that_the_face_is_gone_it_comes_back() {
+    for narrow in [0.6, 1.0] {
+        for to in [0.4233, 0.6, 1.0] {
+            let mut rig = Rig::new(150.0, 0.0);
+            rig.narrow = narrow;
+            rig.vanishes = 8.0;
+            rig.run(5000);
+            rig.lens.set(to);
+            rig.run(3000);
+            assert!((rig.lens.get() - to).abs() < 1e-9, "{to}: nobody waits");
+            rig.run(9000);
+            assert!(rig.away() < 0.6, "{narrow} {to}: {:.2}", rig.away());
+        }
+    }
+}
+
+#[test]
+fn focused_by_hand_on_something_else_after_the_face_was_gone_it_stays() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.run(3000);
+    rig.face = false;
+    rig.lens.set(0.86);
+    rig.run(1000);
+    // The camera shows something else now, and the operator focuses on it.
+    rig.offset = -0.09;
+    rig.run(4000);
+    rig.lens.set(rig.best());
+    let to = rig.lens.get();
+    rig.run(30_000);
+    assert!((rig.lens.get() - to).abs() < 1e-9, "{}", rig.lens.get());
+}
+
+#[test]
+fn the_panel_does_not_get_used_to_a_soft_picture() {
+    // Owner, 22.12.2026: 100 % on a picture that had half of the sharpness of the minute before.
+    for narrow in [0.6, 1.0] {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.narrow = narrow;
+        rig.run(6000);
+        // The lens slips a little and nobody has touched it: the person has moved.
+        for off in [1.0, 1.4] {
+            rig.offset += off * rig.width();
+            for i in 0..80 {
+                rig.run(100);
+                let (shown, real) = shown_and_real(&rig);
+                let wrong = i > 10 && shown.is_some_and(|s| s > 0.9) && real < 0.6;
+                assert!(!wrong, "{narrow} {off} {i}: {shown:?} {real:.2}");
+            }
+            assert!(rig.away() < 0.6, "{narrow} {off}: {:.2}", rig.away());
         }
     }
 }

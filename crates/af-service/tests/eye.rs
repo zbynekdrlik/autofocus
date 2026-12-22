@@ -208,3 +208,89 @@ fn without_the_face_the_same_person_is_followed_by_the_body() {
     measured(eye.look(25 * 300, &mut photo, &config).unwrap());
     assert_eq!(faces.counted().1, Some(0));
 }
+
+/// A picture that is overwritten after so many copies.
+struct Late<'a, P>(&'a mut P, usize);
+
+impl<P: Picture> Picture for Late<'_, P> {
+    fn copy(&mut self, r: Region, luma: &mut Vec<u8>) -> Result<(), String> {
+        self.1 = self.1.checked_sub(1).ok_or("overwritten")?;
+        self.0.copy(r, luma)
+    }
+}
+
+#[test]
+fn a_picture_overwritten_while_it_was_read_does_not_cost_the_face() {
+    // Owner, 22.12.2026: the square was lost often. The box was busy, and after a late picture the
+    // face was looked for only a quarter of a second later.
+    let faces = Faces::default();
+    let (mut eye, mut photo) = (Eye::new(faces.clone()).unwrap(), photo());
+    let config = Config::default();
+    measured(eye.look(0, &mut photo, &config).unwrap());
+    let mut now = 270;
+    for round in 0..6 {
+        assert!(eye.look(now, &mut Late(&mut photo, 50), &config).is_err());
+        photo.copied.clear();
+        measured(eye.look(now + 33, &mut photo, &config).unwrap());
+        assert!(photo.copied.len() > 100, "{round}: it did not look again");
+        now += 330;
+    }
+    assert_eq!(faces.shown(Activity::Holding).faces.len(), 1);
+}
+
+#[test]
+fn somebody_turned_away_has_a_square_too() {
+    // Owner, 22.12.2026: it said that it holds the back, but there was no square.
+    let faces = Faces::default();
+    let (mut eye, mut photo) = (Eye::new(faces.clone()).unwrap(), photo());
+    let config = Config::default();
+    for i in 0..5 {
+        eye.look(i * 270, &mut photo, &config).unwrap();
+    }
+    let face = faces.shown(Activity::Holding).faces[0];
+    photo.faceless = true;
+    for i in 5..15 {
+        eye.look(i * 270, &mut photo, &config).unwrap();
+        let shown = faces.shown(Activity::Holding);
+        assert_eq!((shown.faces.len(), shown.locked), (1, Some(0)), "{i}");
+        assert_eq!(shown.back, i > 6, "{i}");
+    }
+    let back = faces.shown(Activity::Holding).faces[0];
+    assert!(back.width > face.width, "{back:?} {face:?}");
+    let middle = |o: af_service::faces::Outline| o.x + o.width / 2;
+    assert!(middle(back).abs_diff(middle(face)) < face.width, "{back:?}");
+    // Nobody counts a back as a face.
+    assert_eq!(faces.counted(), (0, None));
+}
+
+#[test]
+fn a_box_too_slow_for_the_detectors_still_measures() {
+    // The rows for the detectors are read in time, but after the detectors the picture is gone.
+    let (mut eye, mut photo) = (Eye::new(Faces::default()).unwrap(), photo());
+    let config = Config::default();
+    let mut measured = 0;
+    for i in 0..60 {
+        let rows = HEIGHT / 6;
+        let sight = eye.look(i * 33, &mut Late(&mut photo, rows), &config);
+        measured += u32::from(matches!(sight, Ok(Sight::Measured(_))));
+    }
+    assert!(measured > 40, "{measured} of 60");
+}
+
+#[test]
+fn the_button_finds_somebody_who_walks_and_waits_for_a_picture() {
+    let faces = Faces::default();
+    let (mut eye, config) = (Eye::new(faces.clone()).unwrap(), Config::default());
+    let mut twins = Twins(photo());
+    for i in 0..4 {
+        eye.look(i * 33, &mut twins, &config).unwrap();
+    }
+    let before = faces.shown(Activity::Holding).locked;
+    faces.press();
+    // This picture is late, so the press has to wait for the next one.
+    assert!(eye.look(140, &mut Late(&mut twins, 20), &config).is_err());
+    twins.0.copied.clear();
+    eye.look(173, &mut twins, &config).unwrap();
+    assert!(twins.0.copied.len() > 100, "it took the old places");
+    assert_ne!(faces.shown(Activity::Holding).locked, before);
+}
