@@ -103,16 +103,6 @@ impl Tap {
 }
 
 impl Tap {
-    /// What was seen when no picture could be read: nothing. The lens rests.
-    fn unread(&self) -> Sight {
-        let reading = self.focal_length.get();
-        Sight::NoFace {
-            detail: None,
-            zoom: reading.map(|(mm, _)| mm),
-            zooming: reading.is_some_and(|(_, moving)| moving),
-        }
-    }
-
     /// Tell when the box is too busy for some of the pictures.
     fn note(&mut self) {
         if self.noted.elapsed() < NOTE_EVERY {
@@ -146,7 +136,7 @@ impl Picture for Shared<'_> {
 }
 
 impl Frames for Tap {
-    fn next(&mut self, config: &Config) -> Result<(u64, Sight), String> {
+    fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
         let asked = Instant::now();
         self.note();
         let mut why = "no picture from the camera";
@@ -182,13 +172,13 @@ impl Frames for Tap {
                         }
                         Sight::NoFace { zoom, zooming, .. } => (*zoom, *zooming) = (mm, moving),
                     }
-                    return Ok((now, measured));
+                    return Ok((now, Some(measured)));
                 }
                 // Too slow for this frame, the next one is there already.
                 Err(_) if picture.late => {
                     self.late += 1;
                     if asked.elapsed() >= BUSY {
-                        return Ok((now, self.unread()));
+                        return Ok((now, None));
                     }
                 }
                 Err(e) => return Err(e),

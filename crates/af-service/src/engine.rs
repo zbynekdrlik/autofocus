@@ -252,6 +252,12 @@ impl<L: Lens> Engine<L> {
         }
     }
 
+    /// Pictures come, but the box was too busy to read any for a while. That says nothing about the
+    /// person, so the lens rests and nothing is forgotten.
+    pub fn unread(&mut self, now: u64) {
+        self.on_frame(now, Sight::no_face(None));
+    }
+
     /// Take one frame captured at `now` (milliseconds, monotonic).
     pub fn on_frame(&mut self, now: u64, sight: Sight) {
         if !self.on {

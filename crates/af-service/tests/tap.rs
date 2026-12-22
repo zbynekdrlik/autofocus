@@ -38,7 +38,7 @@ fn it_measures_the_face_from_the_frame_tap() {
 
     publish(5, 1);
     let (at, frame) = tap.next(&config).unwrap();
-    let Sight::Measured(frame) = frame else {
+    let Some(Sight::Measured(frame)) = frame else {
         panic!("no face: {frame:?}");
     };
     assert_eq!(at, 5000);
@@ -50,7 +50,7 @@ fn it_measures_the_face_from_the_frame_tap() {
 
     zoom.set(Some(200.0));
     publish(6, 2);
-    let Sight::Measured(frame) = tap.next(&config).unwrap().1 else {
+    let Some(Sight::Measured(frame)) = tap.next(&config).unwrap().1 else {
         panic!("no face");
     };
     let size = frame.size.unwrap();
@@ -106,9 +106,6 @@ fn a_box_too_busy_for_a_while_is_no_missing_camera() {
     for (seen, took) in seen {
         // The engine starts over after a second without news.
         assert!(took < Duration::from_millis(950), "{took:?}");
-        assert!(
-            matches!(seen, Ok((_, Sight::NoFace { detail: None, .. }))),
-            "{seen:?}"
-        );
+        assert!(matches!(seen, Ok((_, None))), "{seen:?}");
     }
 }

@@ -1526,3 +1526,55 @@ fn turned_away_and_off_fast_the_lens_goes_the_way_the_person_does() {
         }
     }
 }
+
+#[test]
+fn turned_away_after_a_blur_by_hand_it_stays_sharp_when_the_face_returns() {
+    // Review of 0.9.1: the lens went back to the sharp place, and left it for good when the face
+    // returned, with 100 % on the panel.
+    for narrow in [0.6, 1.0] {
+        for to in [0.76, 1.0] {
+            for turned_first in [true, false] {
+                let mut rig = Rig::new(150.0, 0.0);
+                rig.narrow = narrow;
+                rig.run(5000);
+                if turned_first {
+                    rig.back = Some(0.0);
+                    rig.run(1000);
+                }
+                rig.lens.set(to);
+                rig.run(1000);
+                rig.back = Some(0.0);
+                rig.run(8000);
+                rig.back = None;
+                rig.run(6000);
+                let case = format!("{narrow} {to} {turned_first}");
+                assert!(rig.away() < 0.6, "{case}: {:.2}", rig.away());
+            }
+        }
+    }
+}
+
+#[test]
+fn turned_sideways_on_the_spot_the_lens_comes_back_soon() {
+    // The body gets narrower as if the person went off, but the sharp place stays.
+    let mut long = Vec::new();
+    for mm in [120.0, 150.0, 180.0] {
+        for narrower in [0.1, 0.2, 0.3] {
+            for off in [-3.0, -2.0, 2.0, 3.0] {
+                let mut rig = Rig::new(mm, 0.0);
+                rig.narrow = 0.6;
+                rig.run(3000);
+                rig.back = Some(0.0);
+                rig.run(500);
+                rig.offset = off * 0.6 * rig.width();
+                let (_, blurred) = jumps(&mut rig, 15_000, |rig, t| {
+                    rig.back = Some(-narrower * (t * 10.0).min(1.0));
+                });
+                if blurred > 8.0 {
+                    long.push(format!("{mm} {narrower} {off}: {blurred:.1}"));
+                }
+            }
+        }
+    }
+    assert!(long.is_empty(), "{long:?}");
+}
