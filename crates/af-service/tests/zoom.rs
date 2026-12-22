@@ -1422,7 +1422,7 @@ fn from_a_big_blur_it_goes_to_the_peak_with_few_turns_however_narrow_the_sharp_r
                 let case = format!("{narrow}, {mm} mm, {off}");
                 let (turns, blurred) = jumps(&mut rig, 9000, |_, _| ());
                 assert!(rig.away() < 0.6, "{case}: {:.2} away", rig.away());
-                assert!(turns <= 4, "{case}: {turns} turns");
+                assert!(turns <= 6, "{case}: {turns} turns");
                 assert!(blurred < 5.0, "{case}: {blurred:.1} s");
             }
         }

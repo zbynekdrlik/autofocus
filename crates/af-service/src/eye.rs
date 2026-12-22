@@ -120,8 +120,9 @@ impl Eye {
         let region = if config.follow_face {
             // Also when the clock went back.
             if now >= self.next_find || now + FIND_EVERY_MS < self.next_find {
-                self.next_find = now + FIND_EVERY_MS;
+                // A picture that was overwritten meanwhile fails: then again in the next one.
                 self.find(now, picture, config)?;
+                self.next_find = now + FIND_EVERY_MS;
             }
             match self.target.region(now) {
                 Some(region) => {

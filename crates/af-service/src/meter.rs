@@ -11,7 +11,7 @@ const SHARPER: f64 = 0.1;
 /// Autofocus has to be sure of its focus for this long before its sharpness counts.
 const SURE_MS: u64 = 700;
 /// How fast a face with less detail than the one before is learnt meanwhile.
-const LEARN_MS: f64 = 4000.0;
+const LEARN_MS: f64 = 3000.0;
 /// No face is sharp with less than this. A usual one in focus has 20, a blurred one 0 to 1.
 const LEAST: f64 = 8.0;
 /// Turned by hand: a peak is a rise by this factor and then a fall by it. Less may be noise, or a
