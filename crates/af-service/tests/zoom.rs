@@ -103,13 +103,25 @@ struct Rig {
 
 impl Rig {
     fn new(mm: f64, error: f64) -> Self {
+        Self::with(mm, error, Config::default(), 0)
+    }
+
+    /// A camera whose picture is so many pictures late, and a service that is told so.
+    fn far_away(mm: f64, late: usize) -> Self {
+        let told = format!(r#"{{"picture_delay_ms": {}}}"#, late * 33);
+        let config: af_api::config::Config = serde_json::from_str(&told).unwrap();
+        config.check().unwrap();
+        Self::with(mm, 0.0, config.controller(), late)
+    }
+
+    fn with(mm: f64, error: f64, config: Config, late: usize) -> Self {
         let mut real = Zoom::default();
         real.read(mm);
         let lens = Rc::new(Focus::default());
         lens.set(START);
         lens.deaf.set(600);
         lens.drift.set(0.00024);
-        let mut engine = Engine::new(Handle(lens.clone()), Config::default());
+        let mut engine = Engine::new(Handle(lens.clone()), config);
         engine.set_on(true);
         let mut rig = Self {
             engine,
@@ -129,7 +141,7 @@ impl Rig {
             brightness: 60.0,
             offset: 0.0,
             back: None,
-            late: 0,
+            late,
             past: Vec::new(),
         };
         rig.run(4000);
@@ -1635,5 +1647,67 @@ fn another_person_who_turns_away_at_once_is_measured_when_they_turn_back() {
                 assert!(quality.is_some_and(|q| q > 0.9), "{case}: {quality:?}");
             }
         }
+    }
+}
+
+#[test]
+fn with_a_picture_that_comes_late_it_gets_sharp_and_rests() {
+    // The three wireless cameras: the command goes over WiFi, the picture comes over Teradek (#11).
+    for late in [2, 4, 8, 12] {
+        for mm in [103.0, 150.0, 205.0] {
+            for off in [-0.05, -0.02, 0.02, 0.05] {
+                let mut rig = Rig::far_away(mm, late);
+                rig.run(3000);
+                rig.engine.set_on(false);
+                rig.lens.set(rig.best() + off);
+                rig.engine.set_on(true);
+                let (turns, _) = jumps(&mut rig, 9000, |_, _| ());
+                let case = format!("{} ms, {mm} mm, {off}", late * 33);
+                assert!(rig.away() < 0.6, "{case}: {:.2} away", rig.away());
+                assert!(turns <= 6, "{case}: {turns} turns");
+                let taken = rig.lens.taken.get();
+                rig.run(5000);
+                assert!(
+                    rig.lens.taken.get() - taken <= 1,
+                    "{case}: it does not rest"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn with_a_picture_that_comes_late_somebody_who_walks_stays_mostly_sharp() {
+    for late in [2, 4, 8] {
+        let mut rig = Rig::far_away(150.0, late);
+        rig.run(3000);
+        let (turns, blurred) = jumps(&mut rig, 16_000, |rig, t| {
+            rig.nearer = 0.3 * (1.0 - (t * 4.0 * std::f64::consts::PI).cos());
+        });
+        let case = format!("{} ms", late * 33);
+        assert!(blurred < 1.6, "{case}: {blurred:.1} s blurred");
+        assert!(turns <= 8, "{case}: {turns} turns");
+    }
+}
+
+#[test]
+fn with_a_picture_that_comes_late_the_panel_tells_the_operator_what_is_sharp() {
+    for late in [4, 8, 12] {
+        let mut rig = Rig::far_away(150.0, late);
+        rig.engine.set_on(false);
+        let from = rig.best();
+        // Through the sharp place and back to it, as somebody does by hand.
+        for (to, ms) in [(-0.03, 600), (0.02, 1200), (0.0, 700)] {
+            let (start, frames) = (rig.lens.get(), ms / 33);
+            for i in 1..=frames {
+                let part = i as f64 / frames as f64;
+                rig.lens.set(start + (from + to - start) * part);
+                rig.frame();
+            }
+        }
+        rig.run(1500);
+        let quality = rig.engine.report().quality;
+        let case = format!("{} ms", late * 33);
+        assert!(quality.is_some_and(|q| q > 0.9), "{case}: {quality:?}");
     }
 }

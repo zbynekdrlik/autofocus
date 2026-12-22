@@ -148,6 +148,20 @@ mod tests {
     }
 
     #[test]
+    fn the_delay_of_the_picture_can_be_set_and_is_85_ms_when_an_old_file_has_none() {
+        let told = |text: &str| serde_json::from_str::<Config>(text).map(|c| c.controller());
+        assert_eq!(told("{}").unwrap(), controller::Config::default());
+        assert!(told(r#"{"picture_delay_ms": 250}"#).is_ok());
+        for bad in [0, 39, 501] {
+            let text = format!(r#"{{"picture_delay_ms": {bad}}}"#);
+            let error = serde_json::from_str::<Config>(&text).unwrap().check();
+            assert!(error.unwrap_err().starts_with("picture_delay_ms"), "{bad}");
+        }
+        let schema = Config::schema();
+        assert_eq!(schema["properties"]["picture_delay_ms"]["maximum"], 500);
+    }
+
+    #[test]
     fn bad_values_are_refused_by_name() {
         let good = Config::default();
         let area = |x, y, width, height| Config {
