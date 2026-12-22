@@ -945,3 +945,36 @@ fn another_person_with_less_detail_is_learnt_after_the_face_was_gone() {
     let (shown, _) = shown_and_real(&hand.0);
     assert!(shown.unwrap() > 0.75, "{shown:?}");
 }
+
+#[test]
+fn turned_back_before_the_sharp_point_it_is_not_sharp_the_next_time() {
+    for ms in [600, 1500, 3000] {
+        for phase in 0..4 {
+            let mut hand = Hand::new(false, 1.0);
+            hand.turn(0.06, 1000 + phase * 25);
+            for _ in 0..3 {
+                // Up to 45 % and back into the blur.
+                hand.turn(0.0166, ms);
+                hand.turn(0.06, ms);
+            }
+            assert_eq!(hand.0.engine.report().quality, None, "{ms} {phase}");
+            // Through the sharp point and back to it.
+            hand.turn(-0.03, 2000);
+            hand.turn(0.0, 1500);
+            let (shown, _) = shown_and_real(&hand.0);
+            assert!(shown.is_some_and(|s| s > 0.75), "{ms} {phase}: {shown:?}");
+        }
+    }
+}
+
+#[test]
+fn what_is_sharp_stays_known_when_nobody_watches_for_a_moment() {
+    for (away, known) in [(5000, true), (20_000, true), (60_000, false)] {
+        let mut hand = Hand::new(true, 1.0);
+        hand.turn(0.0, 300);
+        hand.0.engine.unwatch();
+        hand.0.now += away;
+        hand.turn(0.02, 600);
+        assert_eq!(hand.0.engine.report().quality.is_some(), known, "{away}");
+    }
+}
