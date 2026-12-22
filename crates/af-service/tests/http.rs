@@ -101,7 +101,7 @@ async fn the_status_follows_the_contract() {
             "machine": {"name": "cam5", "addresses": ["192.0.2.5"]},
             "state": "off",
             "switchable": true,
-            "autofocus": {"activity": "off", "focus": null, "sharpness": null, "quality": null, "moves": 0, "problem": null},
+            "autofocus": {"activity": "off", "focus": null, "sharpness": null, "quality": null, "turned": false, "moves": 0, "problem": null},
         })
     );
 }

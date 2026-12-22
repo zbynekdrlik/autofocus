@@ -62,19 +62,12 @@ impl Rig {
             self.pending.pop_front();
         }
         let sharp = 1.0 / (1.0 + ((self.focus - subject) / WIDTH).powi(2));
-        let size = 1.0 + (subject - START) / self.gain;
-        let coarser = if self.faces { size.powf(-1.5) } else { 1.0 };
         let frame = Frame {
-            sharpness: 780.0
-                * coarser
-                * detail
-                * sharp
-                * self.light.powf(0.2)
-                * (1.0 + 0.025 * self.noise()),
+            sharpness: 20.0 * detail * sharp * self.light.powf(0.2) * (1.0 + 0.025 * self.noise()),
             brightness: 60.0 * self.light,
-            size: self.faces.then(|| {
-                190.0 * (1.0 + (subject - START) / self.gain) * (1.0 + 0.03 * self.noise())
-            }),
+            size: self
+                .faces
+                .then(|| size_at(subject - START, self.gain) * (1.0 + 0.03 * self.noise())),
             zoom: None,
             zooming: false,
         };
@@ -94,6 +87,17 @@ impl Rig {
             })
             .collect()
     }
+}
+
+/// The size of a face that is sharp this far from where one of the usual size is, as measured on
+/// 22.12.2026: nearer the focus changes less and less.
+fn size_at(away: f64, gain: f64) -> f64 {
+    let bigger = if away * gain > 0.0 {
+        away / (gain - 0.73 * away)
+    } else {
+        away / gain
+    };
+    1.3 * (1.0 + bigger)
 }
 
 /// Share of frames that keep at least 70 % of the best sharpness.

@@ -36,6 +36,8 @@ pub struct View {
     pub faces: usize,
     /// Counted from 1.
     pub locked: Option<usize>,
+    /// The person is turned away.
+    pub turned: bool,
     /// In percent, in steps of 5: the last digit would only flicker.
     pub sharpness: Option<u8>,
     /// Lens position in thousandths, and the ends of its scale.
@@ -61,6 +63,7 @@ impl View {
             activity,
             faces: faces.0,
             locked: faces.1.map(|i| i + 1),
+            turned: report.turned && activity != Activity::Off,
             sharpness: report
                 .quality
                 .map(|q| (q.clamp(0.0, 1.0) * STEPS).round() as u8 * (100.0 / STEPS) as u8),
@@ -132,6 +135,10 @@ impl Panel {
 
         self.label(250, "OBRAZ");
         let lines: (&[&str], Colour) = match (view.activity, view.sharpness) {
+            // The lens goes with the body until the face is back.
+            (Activity::Holding | Activity::Searching, _) if view.turned => {
+                (&["DRŽÍM", "CHRBÁT"], WHITE)
+            }
             (Activity::NoFace, _) => (&["BEZ", "TVÁRE"], RED),
             (Activity::Searching, _) => (&["HĽADÁM"], YELLOW),
             (Activity::Holding, Some(s)) if s < SHARP => (&["NEOSTRÝ"], sharpness_colour(s)),
@@ -276,6 +283,7 @@ mod tests {
         activity: Activity::Holding,
         faces: 3,
         locked: Some(2),
+        turned: false,
         sharpness: Some(92),
         focus: Some((893, 863, 923)),
         millimetres: Some(171),

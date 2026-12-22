@@ -132,7 +132,7 @@ impl Frames for Tap {
                     let mm = reading.map(|(mm, _)| mm);
                     let moving = reading.is_some_and(|(_, moving)| moving);
                     match &mut measured {
-                        Sight::Measured(frame) => {
+                        Sight::Measured(frame) | Sight::Back(frame) => {
                             frame.size = frame.size.zip(mm).map(|(size, mm)| size / mm);
                             (frame.zoom, frame.zooming) = (mm, moving);
                         }

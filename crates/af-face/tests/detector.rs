@@ -1,3 +1,4 @@
+use af_face::person::People;
 use af_face::{Detector, HEIGHT, WIDTH};
 
 static PORTRAIT: &[u8] = include_bytes!("astronaut_320x180.gray");
@@ -28,4 +29,36 @@ fn a_picture_without_a_face_gives_none() {
 #[test]
 fn a_picture_of_another_size_is_refused() {
     assert!(Detector::new().unwrap().find(&[0; 10]).is_err());
+}
+
+/// The portrait with something dark in front of the face: a person whose face is not seen.
+fn faceless() -> Vec<u8> {
+    let mut picture = PORTRAIT.to_vec();
+    for (i, p) in picture.iter_mut().enumerate() {
+        let (x, y) = ((i % WIDTH) as f64, (i / WIDTH) as f64);
+        if ((x - 179.0) / 22.0).powi(2) + ((y - 42.0) / 28.0).powi(2) < 1.0 {
+            *p = 40;
+        }
+    }
+    picture
+}
+
+#[test]
+fn a_person_is_found_with_and_without_a_face() {
+    let people = People::new().unwrap();
+    assert_eq!(Detector::new().unwrap().find(&faceless()).unwrap(), []);
+    for picture in [PORTRAIT.to_vec(), faceless()] {
+        let found = people.find(&picture).unwrap();
+        // The surest one; the helmet beside her may pass for another person.
+        let p = found[0];
+        assert!((p.x - 1074.0).abs() < 250.0 && p.width > 400.0, "{p:?}");
+        assert!(p.y - p.height / 2.0 < 250.0, "{p:?}");
+    }
+}
+
+#[test]
+fn nobody_is_found_in_an_empty_picture() {
+    let people = People::new().unwrap();
+    assert_eq!(people.find(&[60; WIDTH * HEIGHT]).unwrap(), []);
+    assert!(people.find(&[0; 10]).is_err());
 }

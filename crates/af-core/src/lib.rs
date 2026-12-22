@@ -2,8 +2,9 @@
 //!
 //! [`sharpness`] measures one region of a luma frame, [`peak`] finds the best focus position from
 //! three measurements, [`controller`] decides when to move the lens and where, [`target`] keeps
-//! the region on one face.
+//! the region on one face, [`body`] knows which body belongs to it.
 
+pub mod body;
 pub mod controller;
 pub mod guide;
 pub mod lens;

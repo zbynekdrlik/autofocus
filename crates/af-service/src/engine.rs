@@ -110,6 +110,8 @@ pub struct Engine<L> {
     next_look: u64,
     /// The last picture had no face.
     lost: bool,
+    /// It showed the person turned away.
+    turned: bool,
     moves: u64,
     problem: Option<String>,
 }
@@ -145,6 +147,7 @@ impl<L: Lens> Engine<L> {
             seen: VecDeque::new(),
             next_look: 0,
             lost: false,
+            turned: false,
             moves: 0,
             problem: None,
         }
@@ -242,15 +245,17 @@ impl<L: Lens> Engine<L> {
                     self.meter
                         .read_by_hand(now, &frame, self.lens_in_picture(now));
                 }
-                Sight::NoFace { .. } => self.meter.no_face(now),
+                // The operator sees a back, and only a face shows how sharp it can be.
+                Sight::Back(_) | Sight::NoFace { .. } => self.meter.no_face(now),
             }
             return;
         }
         self.sharpness = match sight {
-            Sight::Measured(frame) => Some(frame.sharpness),
+            Sight::Measured(frame) | Sight::Back(frame) => Some(frame.sharpness),
             Sight::NoFace { .. } => None,
         };
         self.lost = matches!(sight, Sight::NoFace { .. });
+        self.turned = matches!(sight, Sight::Back(_));
         let back = self.last_frame.is_some_and(|last| now < last);
         let gap = self.last_frame.map_or(0, |last| now.abs_diff(last));
         if back || gap > BREAK_MS {
@@ -263,7 +268,7 @@ impl<L: Lens> Engine<L> {
         }
         self.last_frame = Some(now);
         let zoom = match sight {
-            Sight::Measured(frame) => frame.zoom,
+            Sight::Measured(frame) | Sight::Back(frame) => frame.zoom,
             Sight::NoFace { zoom, .. } => zoom,
         };
         if let Some(zoom) = zoom {
@@ -285,6 +290,7 @@ impl<L: Lens> Engine<L> {
                     tracing::info!(sharpness, size, zoom, focus = self.focus, "sharp face");
                 }
             }
+            Sight::Back(frame) => self.meter.read(now, &frame, 1.0, false),
             Sight::NoFace { .. } => self.meter.no_face(now),
         }
         if now < self.hands_off_until {
@@ -327,6 +333,13 @@ impl<L: Lens> Engine<L> {
                     self.pilot.resume(self.waiting.unwrap_or(focus));
                 }
                 self.pilot.on_frame(now, frame, focus)
+            }
+            Sight::Back(mut frame) => {
+                frame.zooming |= ignored;
+                if std::mem::take(&mut self.no_face) {
+                    self.pilot.resume(self.waiting.unwrap_or(focus));
+                }
+                self.pilot.on_back(now, frame)
             }
             Sight::NoFace {
                 detail, zooming, ..
@@ -477,6 +490,7 @@ impl<L: Lens> Engine<L> {
             focus: self.focus,
             sharpness: self.sharpness,
             quality: self.meter.quality(),
+            turned: self.turned,
             moves: self.moves,
             problem: self.problem.clone(),
         }
@@ -571,6 +585,7 @@ impl<L: Lens> Engine<L> {
         self.sharpness = None;
         self.meter.lose();
         self.lost = false;
+        self.turned = false;
         self.last_frame = None;
         self.next_read = 0;
     }

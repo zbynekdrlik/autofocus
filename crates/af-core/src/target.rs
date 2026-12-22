@@ -118,6 +118,22 @@ impl Target {
         }
     }
 
+    /// Take the faces found at `now`, but only `mine` can be the followed one: its body is known.
+    pub fn found_by_body(&mut self, now: u64, faces: &[Face], mine: Option<Face>) {
+        self.seen = faces.to_vec();
+        self.seen.sort_by(|a, b| a.x.total_cmp(&b.x));
+        self.seen_at = now;
+        self.followed = None;
+        if let Some(face) = mine {
+            self.follow(now, face, face);
+        }
+    }
+
+    /// Whether the followed face was found by the last detection.
+    pub fn is_found(&self) -> bool {
+        self.followed.is_some()
+    }
+
     /// `found` is one of the faces of the last detection, `face` the same one with a smooth size.
     fn follow(&mut self, now: u64, found: Face, face: Face) {
         self.last = Some((now, face));

@@ -43,6 +43,17 @@ impl Lens for Handle {
     }
 }
 
+/// The size of a face that is sharp this far from where one of the usual size is, as measured on
+/// 22.12.2026: nearer the focus changes less and less.
+fn size_at(away: f64, gain: f64) -> f64 {
+    let bigger = if away * gain > 0.0 {
+        away / (gain - 0.73 * away)
+    } else {
+        away / gain
+    };
+    1.3 * (1.0 + bigger)
+}
+
 struct Rig {
     lens: Rc<FakeLens>,
     engine: Engine<Handle>,
@@ -95,22 +106,15 @@ impl Rig {
             self.now += 33;
             self.lens.time.set(self.now);
             let away = (self.lens.focus.get() - self.subject) / 0.0129;
-            let bigger = 1.0 + (0.5 - self.subject) / 0.095;
-            // A near face shows coarser detail.
-            let coarser = if self.sizes {
-                (bigger * self.zoom).powf(-1.5)
-            } else {
-                1.0
-            };
+            let size = size_at(self.subject - 0.5, -0.095) * self.zoom;
             let frame = Frame {
                 sharpness: if away.abs() < self.detail {
-                    30.0 * coarser / (1.0 + away * away)
+                    20.0 / (1.0 + away * away)
                 } else {
                     0.0
                 },
                 brightness: 60.0,
-                // As seen on cam5: 0.095 nearer focus for a face twice as big.
-                size: self.sizes.then_some(bigger * self.zoom),
+                size: self.sizes.then_some(size),
                 zoom: None,
                 zooming: self.zooming,
             };
@@ -453,12 +457,13 @@ fn the_operator_ends_a_look_around() {
 
 #[test]
 fn a_face_without_any_detail_is_searched_and_not_ignored() {
-    for jump in [0.06, -0.06, 0.03] {
+    // Their head may be a third bigger or smaller than usual, not more.
+    for jump in [0.04, -0.03, 0.025] {
         let mut rig = guided();
         rig.detail = 1.5;
         // The detector still finds the face, its size says nothing here.
         rig.sizes = true;
-        rig.zoom = 1.0 / (1.0 + (0.0 - jump) / 0.095);
+        rig.zoom = 1.3 / size_at(jump, -0.095);
         rig.subject = 0.5 + jump;
         rig.run(12_000);
         let focus = rig.lens.focus.get();
@@ -469,8 +474,8 @@ fn a_face_without_any_detail_is_searched_and_not_ignored() {
 #[test]
 fn a_face_that_comes_and_goes_is_found_again() {
     let mut rig = guided();
-    rig.zoom = 1.0 / (1.0 - 0.06 / 0.095);
-    rig.subject = 0.56;
+    rig.zoom = 1.3 / size_at(0.04, -0.095);
+    rig.subject = 0.54;
     for _ in 0..20 {
         rig.face = true;
         rig.run(900);
@@ -478,7 +483,7 @@ fn a_face_that_comes_and_goes_is_found_again() {
         rig.run(600);
     }
     let focus = rig.lens.focus.get();
-    assert!((focus - 0.56).abs() < 0.0075, "{focus}");
+    assert!((focus - 0.54).abs() < 0.0075, "{focus}");
 }
 
 #[test]

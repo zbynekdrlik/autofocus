@@ -13,20 +13,54 @@ pub struct Region {
 const FINE: usize = 2;
 /// Distance for coarse detail, which stays when the picture is slightly out of focus.
 const COARSE: usize = 8;
-/// Fine gradient of a region that shows nothing but sensor noise (cam5, ISO 1600).
-const NOISE: f64 = 12.0;
+/// The noise is measured in blocks of this size: the smoothest ones show nothing else.
+const BLOCK: usize = 12;
+const SMOOTHEST: f64 = 0.1;
+/// How much more noise the whole region has than its smoothest blocks, and how much more than that
+/// may still be noise (cam5, 22.12.2026, bright and dark faces).
+const WHOLE_NOISE: f64 = 1.85;
+const MARGIN: f64 = 1.3;
+/// Coarse detail that every lit face has, as a part of its squared brightness. A face without any
+/// is blurred, whatever the ratio of the little that is left.
+const CONTRAST: f64 = 0.02;
+const DARKEST: f64 = 5.0;
 
 /// Fine detail in percent of coarse detail, without the sensor noise.
 ///
 /// The amount of detail alone changes with every turn of a head and every change of light. Both
-/// cancel out here, blur does not. On the recording of a person on cam5 (20.12.2026) this ratio
-/// told focus from blur about twice as clearly as the fine detail alone.
+/// cancel out here, blur does not. On cam5 (22.12.2026) a face in focus has 18 to 27, a little
+/// out of focus 5 to 15, and completely blurred 0 to 1.
 ///
 /// `None` when the region is too small or does not fit into `luma` with the given `stride`.
 pub fn sharpness(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
     let fine = gradient(luma, stride, region, FINE)?;
     let coarse = gradient(luma, stride, region, COARSE)?;
-    Some(100.0 * (fine - NOISE).max(0.0) / coarse.max(NOISE))
+    let noise = noise(luma, stride, region);
+    let rows = (region.y..region.y + region.height)
+        .map(|y| &luma[y * stride + region.x..][..region.width]);
+    let total: u64 = rows.flatten().map(|&p| u64::from(p)).sum();
+    let light = total as f64 / (region.width * region.height) as f64;
+    let whole = (coarse - noise).max(0.0) + CONTRAST * light * light + DARKEST;
+    Some(100.0 * (fine - MARGIN * noise).max(0.0) / whole)
+}
+
+/// The gradient that the sensor noise alone makes in this region.
+fn noise(luma: &[u8], stride: usize, region: Region) -> f64 {
+    let mut blocks = Vec::new();
+    for y in (region.y..(region.y + region.height).saturating_sub(BLOCK)).step_by(BLOCK) {
+        for x in (region.x..(region.x + region.width).saturating_sub(BLOCK)).step_by(BLOCK) {
+            let block = Region {
+                x,
+                y,
+                width: BLOCK,
+                height: BLOCK,
+            };
+            blocks.extend(gradient(luma, stride, block, 1));
+        }
+    }
+    blocks.sort_by(f64::total_cmp);
+    let smooth = blocks.get((blocks.len() as f64 * SMOOTHEST) as usize);
+    WHOLE_NOISE * smooth.copied().unwrap_or(0.0)
 }
 
 /// Mean squared difference of pixels `reach` apart, horizontal plus vertical.
@@ -163,7 +197,8 @@ mod tests {
     fn contrast_and_light_cancel_out() {
         let low = sharpness(&stripes(6, 30), 64, BIG).unwrap();
         let high = sharpness(&stripes(6, 60), 64, BIG).unwrap();
-        assert!((low / high - 1.0).abs() < 0.05, "{low} {high}");
+        // Little contrast counts a little less: a blurred face has none at all.
+        assert!((0.85..1.0).contains(&(low / high)), "{low} {high}");
     }
 
     /// The picture with the noise of a camera, the same on every run.

@@ -86,6 +86,8 @@ struct Rig {
     /// How big the head is, 1 = as the one at the start.
     head: f64,
     face: bool,
+    /// Turned away: the size is that of the body and wrong by this part.
+    back: Option<f64>,
     /// The picture shows the lens as it was so many pictures ago (cam5: 65 to 104 ms).
     late: usize,
     past: Vec<f64>,
@@ -114,6 +116,7 @@ impl Rig {
             detail: 1.0,
             head: 1.0,
             face: true,
+            back: None,
             late: 0,
             past: Vec::new(),
         };
@@ -166,7 +169,12 @@ impl Rig {
             zoom: Some(self.read.0),
             zooming: self.read.2.is_some_and(|at| self.now < at + 1200),
         };
-        let sight = if self.face {
+        let sight = if let Some(wrong) = self.back {
+            Sight::Back(Frame {
+                size: Some(size * (1.0 + wrong)),
+                ..frame
+            })
+        } else if self.face {
             Sight::Measured(frame)
         } else {
             Sight::NoFace {
@@ -1101,6 +1109,40 @@ fn from_the_far_end_of_the_scale_it_comes_back_and_never_calls_it_sharp() {
             assert!(rig.away() < 1.0, "{start} {mm}: {:.2}", rig.away());
         }
     }
+}
+
+#[test]
+fn turned_away_and_walking_off_the_focus_goes_along_without_jumping() {
+    for mm in [103.0, 150.0, 180.0] {
+        for seed in 1..=6 {
+            let mut rig = Rig::new(mm, 0.0);
+            jumps(&mut rig, 3000, |rig, t| rig.nearer = 0.8 * t);
+            rig.run(2000);
+            // The width of the body says the distance with an error of up to 15 %.
+            let (turns, blurred) = jumps(&mut rig, 6000, |rig, t| {
+                rig.nearer = 0.8 * (1.0 - t);
+                rig.back = Some(0.15 * (t * 23.0 + f64::from(seed)).sin());
+            });
+            assert!(
+                turns <= 6 && blurred < 3.0,
+                "{mm} {seed}: {turns} {blurred:.1}"
+            );
+            rig.back = None;
+            rig.run(1500);
+            assert!(rig.away() < 1.0, "{mm} {seed}: {:.2}", rig.away());
+        }
+    }
+}
+
+#[test]
+fn turned_away_and_standing_the_lens_rests() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.run(3000);
+    rig.back = Some(0.0);
+    rig.detail = 0.8;
+    let taken = rig.lens.taken.get();
+    rig.run(8000);
+    assert!(rig.lens.taken.get() - taken <= 1);
 }
 
 #[test]
