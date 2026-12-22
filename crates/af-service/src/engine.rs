@@ -52,6 +52,8 @@ const NOTE_EVERY_MS: u64 = 5000;
 /// hand takes about half a second.
 const LOOK_EVERY_MS: u64 = 66;
 const MAX_PAUSE_MS: u64 = 10_000;
+/// The relay answers within 34 ms (measured on cam5 under load).
+const SLOW_MS: u64 = 50;
 /// Positions farther apart in time say nothing about the way between them.
 const MAX_GAP_MS: u64 = 250;
 /// The picture is so much older than the position that is read with it (measured: 65-104 ms),
@@ -180,9 +182,19 @@ impl<L: Lens> Engine<L> {
         }
         let asked = Instant::now();
         let position = self.lens.position();
-        // A slow or dead relay may hold up only a tenth of the pictures.
-        let pause = 10 * asked.elapsed().as_millis() as u64;
-        self.next_look = now + pause.clamp(LOOK_EVERY_MS, MAX_PAUSE_MS);
+        // A relay that hangs may hold up only a tenth of the pictures.
+        let took = asked.elapsed().as_millis() as u64;
+        let pause = if took > SLOW_MS || position.is_err() {
+            tracing::warn!(
+                took,
+                failed = position.is_err(),
+                "the lens position came late"
+            );
+            (10 * took).clamp(RETRY_MS, MAX_PAUSE_MS)
+        } else {
+            LOOK_EVERY_MS
+        };
+        self.next_look = now + pause;
         match position {
             Ok(position) => self.seen.push_back((now, position)),
             Err(_) => self.seen.clear(),
