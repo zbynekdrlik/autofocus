@@ -56,6 +56,9 @@ const BEST_SPREAD: f64 = 0.35;
 /// The times over which it is learnt.
 const BETTER_MS: f64 = 3000.0;
 const WORSE_MS: f64 = 60_000.0;
+/// Below this brightness a face may have less detail than the noise (cam5, 22.12.2026: a face
+/// near the camera had 21 to 33).
+const DARK: f64 = 35.0;
 /// What counts as sharp stays between these parts of a usual face.
 const POOREST: f64 = 0.25;
 const RICHEST: f64 = 2.2;
@@ -574,9 +577,8 @@ impl Guide {
             self.offset -= wanted;
             self.sharp_offset = self.offset;
             if self.chosen {
-                // The operator knows best, unless no face of this size was ever sharp there.
-                self.home = None;
-                self.home = Some(self.offset).filter(|&o| self.possible(o) == o);
+                // The operator knows best, until nothing is sharp there.
+                self.home = Some(self.offset);
             } else {
                 self.offset = self.possible(self.offset);
             }
@@ -605,7 +607,22 @@ impl Guide {
         {
             self.shifts.pop_front();
         }
-        let seen = (frame.sharpness.max(LEAST) * self.zoom.coarser()).ln();
+        let mut seen = (frame.sharpness.max(LEAST) * self.zoom.coarser()).ln();
+        if self.back {
+            // Only a face shows how sharp it can be.
+            seen = seen.min(self.best);
+        }
+        if frame.brightness < DARK && frame.sharpness < POOREST * self.cfg.usual && self.met {
+            // Too dark to tell sharp from blurred: only the size says something.
+            self.last = Some(now);
+            self.lost_since = None;
+            self.scan = None;
+            self.unsure = false;
+            let target = self.offset + self.shift + self.zoom.focus();
+            return (now >= self.next_command)
+                .then(|| self.command(now, target))
+                .flatten();
+        }
 
         self.blind = None;
         self.met = true;
@@ -806,6 +823,10 @@ impl Guide {
             let poorest = (POOREST * self.cfg.usual).ln();
             if !found && scan.sharpest.0 < poorest {
                 // Blurred everywhere, so none of it says anything: go where faces are sharp.
+                // If that was the operator's choice, it is no use any more.
+                if self.chosen {
+                    self.home = None;
+                }
                 self.offset = self.home().map_or(self.offset, |h| h.0);
             }
             self.forget();
@@ -899,11 +920,14 @@ impl Guide {
         for (i, t) in self.trials.iter_mut().enumerate() {
             *t = old[(i as isize + steps).clamp(0, end) as usize];
         }
-        // Beyond the travel there is nothing to find.
-        let (low, high) = (
-            self.anchor - self.cfg.max_travel - self.shift - self.zoom.focus(),
-            self.anchor + self.cfg.max_travel - self.shift - self.zoom.focus(),
-        );
-        self.offset = (self.offset + steps as f64 * self.step()).clamp(low, high);
+        let next = self.offset + steps as f64 * self.step();
+        // Where no face of this size can be sharp there is nothing to find.
+        self.offset = if self.home().is_some() {
+            self.possible(next)
+        } else {
+            let rest = self.shift + self.zoom.focus();
+            let travel = self.cfg.max_travel;
+            next.clamp(self.anchor - travel - rest, self.anchor + travel - rest)
+        };
     }
 }

@@ -171,6 +171,16 @@ impl Meter {
         }
     }
 
+    /// Take a picture of the person turned away. It never says how sharp the face can be.
+    pub fn read_back(&mut self, now: u64, frame: &Frame) {
+        let sharp = self.sharp;
+        self.read(now, frame, 1.0, false);
+        if let (Some(shown), Some(sharp)) = (&mut self.shown, sharp) {
+            *shown = shown.min(sharp);
+        }
+        self.sharp = sharp;
+    }
+
     /// A picture without a face. What is sharp stays known: autofocus learns another person by
     /// itself, and by hand it is forgotten after a while.
     pub fn no_face(&mut self, now: u64) {

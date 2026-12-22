@@ -196,51 +196,70 @@ impl Eye {
         let faces = self.detector.find(&self.small)?;
         let a = config.area;
         let middle = |start: usize, size: usize| start as f64 + size as f64 / 2.0;
-        if self.turned && self.body.head(now).is_some() {
+        let wish = (middle(a.x, a.width), middle(a.y, a.height));
+        if self.turned && self.body.is_followed() {
             // Only a face of that body can be the same person, however big it is now.
-            let mine = faces.iter().filter(|f| self.body.owns(f));
+            let people = self.people()?;
+            self.body.follow(now, &people);
+            let mine = faces.iter().filter(|f| self.body.owns(f, &people));
             let mine = mine.max_by(|a, b| a.width.total_cmp(&b.width)).copied();
-            self.target.found_by_body(now, &faces, mine);
+            if let Some(head) = self.body.head(now) {
+                self.target.turned(now, head);
+                self.target.found_by_body(now, &faces, mine);
+            } else {
+                self.target.found(now, &faces, wish.0, wish.1);
+            }
         } else {
-            self.target
-                .found(now, &faces, middle(a.x, a.width), middle(a.y, a.height));
+            self.target.found(now, &faces, wish.0, wish.1);
         }
-        self.turned = !self.target.is_found();
-        if self.turned || self.rounds == 0 {
-            self.find_body(now, &faces, picture)?;
+        let before = std::mem::replace(&mut self.turned, !self.target.is_found());
+        if self.turned && !before && self.body.is_followed() {
+            self.miss(now, &faces)?;
+        }
+        match self.target.face(now).filter(|_| !self.turned) {
+            Some(face) if self.rounds == 0 => {
+                let tied = self.tie(now, &face, picture)?;
+                self.rounds = if tied { BODY_EVERY - 1 } else { 0 };
+            }
+            Some(face) => {
+                self.body.go_along(now, &face);
+                self.rounds -= 1;
+            }
+            None => self.rounds = 0,
         }
         self.show(now);
-        self.rounds = if self.turned {
-            0
-        } else {
-            (self.rounds + 1) % BODY_EVERY
-        };
         Ok(())
     }
 
-    /// Tie the body to the face, or find it again without one.
-    fn find_body(
-        &mut self,
-        now: u64,
-        faces: &[Face],
-        picture: &mut impl Picture,
-    ) -> Result<(), String> {
+    /// The people in the small picture and how they look.
+    fn people(&self) -> Result<Vec<(Face, Look)>, String> {
         let people = self.people.find(&self.small)?;
-        let people: Vec<(Face, Look)> = people.iter().map(|p| (*p, look(&self.small, p))).collect();
-        let Some(face) = self.target.face(now).filter(|_| !self.turned) else {
-            self.body.follow(now, &people);
-            // The only person in the picture with the only face: the camera was turned quickly.
-            if let ([face], [_]) = (faces, people.as_slice())
-                && self.body.owns(face)
-            {
-                self.target.found_by_body(now, faces, Some(*face));
-                self.turned = false;
-            }
-            return Ok(());
-        };
-        self.body.tie(now, &face, &people);
+        Ok(people.iter().map(|p| (*p, look(&self.small, p))).collect())
+    }
+
+    /// The face was found a moment ago and is not now: go on with its body.
+    fn miss(&mut self, now: u64, faces: &[Face]) -> Result<(), String> {
+        let people = self.people()?;
+        self.body.follow(now, &people);
+        // The only person in the picture with the only face: the camera was turned quickly.
+        if let ([face], [_]) = (faces, people.as_slice())
+            && self.body.owns(face, &people)
+        {
+            self.target.found_by_body(now, faces, Some(*face));
+            self.turned = false;
+        }
+        Ok(())
+    }
+
+    /// Tie the body to the face. Returns whether it was found.
+    fn tie(&mut self, now: u64, face: &Face, picture: &mut impl Picture) -> Result<bool, String> {
+        let people = self.people()?;
+        if !self.body.tie(now, face, &people) {
+            self.body.go_along(now, face);
+            return Ok(false);
+        }
         // Side by side: how much the sharpness of head and shoulders is worth.
-        if let (Some(region), Some(around)) = (self.target.region(now), shoulders(&face))
+        if let (Some(region), Some(around)) = (self.target.region(now), shoulders(face))
             && let Some((sharp, _)) = self.measure(picture, region)?
             && let Some((outer, _)) = self.measure(picture, around)?
             && sharp > LEARN_FROM
@@ -248,7 +267,7 @@ impl Eye {
             let worth = (sharp / (outer - OUTLINE).max(1.0)).clamp(0.5, 4.0);
             self.face_worth += 0.2 * (worth - self.face_worth);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// The person is turned away: measure head and shoulders as if they were the face.

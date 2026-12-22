@@ -23,7 +23,7 @@ const MARGIN: f64 = 1.3;
 /// Coarse detail that every lit face has, as a part of its squared brightness. A face without any
 /// is blurred, whatever the ratio of the little that is left.
 const CONTRAST: f64 = 0.02;
-const DARKEST: f64 = 5.0;
+const DARKEST: f64 = 30.0;
 
 /// Fine detail in percent of coarse detail, without the sensor noise.
 ///
@@ -213,6 +213,22 @@ mod tests {
         luma.iter()
             .map(|&p| (i32::from(p) + next()).clamp(0, 255) as u8)
             .collect()
+    }
+
+    #[test]
+    fn a_nearly_black_region_is_not_sharp() {
+        // A few grey values of a black stage, as in the recording of 22.12.2026.
+        let black: Vec<u8> = (0..64 * 64)
+            .map(|i| {
+                if i / 64 > 20 && i % 64 / 6 % 2 == 0 {
+                    6
+                } else {
+                    2
+                }
+            })
+            .collect();
+        let s = sharpness(&black, 64, BIG).unwrap();
+        assert!(s < 12.0, "{s}");
     }
 
     #[test]

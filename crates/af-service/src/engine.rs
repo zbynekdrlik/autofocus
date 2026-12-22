@@ -290,7 +290,7 @@ impl<L: Lens> Engine<L> {
                     tracing::info!(sharpness, size, zoom, focus = self.focus, "sharp face");
                 }
             }
-            Sight::Back(frame) => self.meter.read(now, &frame, 1.0, false),
+            Sight::Back(frame) => self.meter.read_back(now, &frame),
             Sight::NoFace { .. } => self.meter.no_face(now),
         }
         if now < self.hands_off_until {

@@ -23,6 +23,8 @@ const ONLY: f64 = 2.0;
 const PLACE_WEIGHT: f64 = 0.5;
 /// Not found for this long, the body is lost.
 const KEEP_MS: u64 = 1500;
+/// A face that comes back has this many times the size at most that its body tells.
+const GROWN: f64 = 1.6;
 /// Weight of the newest look, and of the newest width while the face is seen.
 const WEIGHT: f64 = 0.3;
 /// Turned sideways the body looks narrower, so its width is believed only slowly.
@@ -40,6 +42,8 @@ struct Followed {
     faces: f64,
     /// How many times higher than wide the face is.
     high: f64,
+    /// The face as it was seen last.
+    face: Face,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -63,14 +67,15 @@ fn belongs(face: &Face, body: &Face) -> bool {
 
 impl Body {
     /// The followed face was seen here: tie it to the body it belongs to.
-    pub fn tie(&mut self, now: u64, face: &Face, people: &[(Face, Look)]) {
+    /// Returns whether it was found.
+    pub fn tie(&mut self, now: u64, face: &Face, people: &[(Face, Look)]) -> bool {
         // Of two bodies one behind the other, the one that fits the face more tightly.
         let mine = people
             .iter()
             .filter(|(p, _)| belongs(face, p))
             .min_by(|a, b| a.0.width.total_cmp(&b.0.width));
         let Some(&(place, look)) = mine else {
-            return;
+            return false;
         };
         let faces = place.width / face.width;
         let old = self.followed.filter(|f| f.place.shared(&place) > 0.2);
@@ -83,6 +88,7 @@ impl Body {
                 width: place.width,
                 faces,
                 high: face.height / face.width,
+                face: *face,
             },
             |old| Followed {
                 seen: now,
@@ -91,8 +97,10 @@ impl Body {
                 width: place.width,
                 faces: mix(old.faces, faces),
                 high: mix(old.high, face.height / face.width),
+                face: *face,
             },
         ));
+        true
     }
 
     /// The face is not seen: find the same body among the people.
@@ -144,9 +152,33 @@ impl Body {
         self.followed = None;
     }
 
-    /// Whether this face is the one of the followed body.
-    pub fn owns(&self, face: &Face) -> bool {
-        self.followed.is_some_and(|f| belongs(face, &f.place))
+    /// Whether this face is the one of the followed body: at its head, of its size, and not on
+    /// somebody else's shoulders.
+    pub fn owns(&self, face: &Face, people: &[(Face, Look)]) -> bool {
+        let Some(f) = self.followed else {
+            return false;
+        };
+        let ratio = face.width * f.faces / f.width;
+        let own =
+            |p: &Face| p.shared(&f.place) < 0.6 && belongs(face, p) && p.width < f.place.width;
+        belongs(face, &f.place)
+            && ratio.max(1.0 / ratio) < GROWN
+            && !people.iter().any(|(p, _)| own(p))
+    }
+
+    /// Whether there is a body to follow.
+    pub fn is_followed(&self) -> bool {
+        self.followed.is_some()
+    }
+
+    /// The face was found again and nobody looked for the body: it goes with the face.
+    pub fn go_along(&mut self, now: u64, face: &Face) {
+        if let Some(f) = &mut self.followed {
+            let last = f.face;
+            f.place.x += face.x - last.x;
+            f.place.y += face.y - last.y;
+            (f.seen, f.face) = (now, *face);
+        }
     }
 
     /// The head of the followed body as a face would be there, if it was found lately.
@@ -253,15 +285,47 @@ mod tests {
     fn only_a_face_of_that_body_is_the_same_person() {
         let mut body = tied();
         body.follow(260, &[(person(1100.0, 500.0), WHITE)]);
-        assert!(body.owns(&face(1150.0)));
-        assert!(!body.owns(&face(500.0)));
+        assert!(body.owns(&face(1150.0), &[]));
+        assert!(!body.owns(&face(500.0), &[]));
         let low = Face {
             y: 900.0,
             ..face(1100.0)
         };
-        assert!(!body.owns(&low));
+        assert!(!body.owns(&low, &[]));
         body.let_go();
-        assert!(!body.owns(&face(1150.0)));
+        assert!(!body.owns(&face(1150.0), &[]));
+    }
+
+    #[test]
+    fn a_strange_face_over_the_shoulder_is_not_the_same_person() {
+        let mut body = tied();
+        let me = (person(1000.0, 560.0), WHITE);
+        body.follow(260, &[me]);
+        // Somebody far behind, and somebody of the same size with a body of their own.
+        let small = Face {
+            width: 50.0,
+            height: 65.0,
+            ..face(1150.0)
+        };
+        assert!(!body.owns(&small, &[me]));
+        let other = (person(1230.0, 420.0), DARK);
+        assert!(!body.owns(&face(1200.0), &[me, other]));
+        assert!(body.owns(&face(1030.0), &[me, other]));
+    }
+
+    #[test]
+    fn one_missed_detection_before_the_turn_does_not_lose_the_body() {
+        let mut body = tied();
+        // The face walks on for two seconds and its body is not found in that time.
+        for i in 1..=8 {
+            body.go_along(i * 260, &face(1010.0 + 40.0 * i as f64));
+        }
+        let people = [
+            (person(1330.0, 560.0), WHITE),
+            (person(960.0, 560.0), WHITE),
+        ];
+        body.follow(9 * 260, &people);
+        assert_eq!(body.head(9 * 260).unwrap().x, 1330.0);
     }
 
     #[test]
