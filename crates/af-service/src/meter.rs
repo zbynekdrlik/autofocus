@@ -2,6 +2,7 @@
 //! best sharpness, which takes the operator's focus as sharp; the operator must see when it is not.
 
 use af_core::controller::Frame;
+use af_core::lens::Zoom;
 
 /// Weight of one picture in the shown sharpness.
 const WEIGHT: f64 = 0.25;
@@ -22,8 +23,10 @@ const QUICK: f64 = 0.5;
 const GONE_MS: u64 = 3000;
 /// The same when nobody measured at all: the panel was not on the screen.
 const UNSEEN_MS: u64 = 30_000;
-/// The lens has moved when its position differs by more than this. Its smallest step is 0.0006.
-const MOVED: f64 = 0.001;
+/// A peak is passed when the lens went this far beyond it, at 150 mm: a third of the way on which
+/// half of the sharpness is lost. Not less than a step of the lens.
+const BEYOND: f64 = 0.005;
+const STEP: f64 = 0.0008;
 /// Bigger faces show coarser detail, as in af-core's guide.
 const SIZE_POWER: f64 = 1.5;
 
@@ -47,6 +50,8 @@ pub struct Meter {
 struct Turn {
     quick: f64,
     low: f64,
+    /// Where the lens was then.
+    low_at: Option<f64>,
     /// It has risen enough.
     top: Option<Top>,
 }
@@ -55,20 +60,30 @@ struct Turn {
 #[derive(Debug)]
 struct Top {
     sharpness: f64,
-    /// Where the lens was at the rise and at the top.
-    risen_at: Option<f64>,
+    /// Where the lens was at the most blurred point before, and at the top.
+    low_at: Option<f64>,
     at: Option<f64>,
+    /// The ends of the way of the lens since the rise.
+    way: Option<(f64, f64)>,
 }
 
 impl Top {
-    /// Whether the lens went on in the same direction. Turned back before the sharp point, the
-    /// sharpness rises and falls just the same.
-    fn passed(&self, lens: Option<f64>) -> bool {
-        let (Some(risen), Some(top), Some(fallen)) = (self.risen_at, self.at, lens) else {
-            return false;
-        };
-        let (up, down) = (top - risen, fallen - top);
-        up * down > 0.0 && up.abs() > MOVED && down.abs() > MOVED
+    fn follow(&mut self, lens: Option<f64>) {
+        if let Some(lens) = lens {
+            let (from, to) = self.way.unwrap_or((lens, lens));
+            self.way = Some((from.min(lens), to.max(lens)));
+        }
+    }
+
+    /// How far the lens went beyond the top, in the direction it came. Turned back before the
+    /// sharp point, the sharpness rises and falls just the same, but the lens never gets beyond.
+    fn beyond(&self) -> Option<f64> {
+        let ((from, to), at) = (self.way?, self.at?);
+        Some(if at > self.low_at? {
+            to - at
+        } else {
+            at - from
+        })
     }
 }
 
@@ -106,9 +121,10 @@ impl Meter {
 
     /// Take a picture while autofocus is off. What is sharp shows when the operator turns the focus
     /// through it: the picture gets much sharper and then much more blurred again. `lens`: its
-    /// position, if it was read lately.
+    /// position when the picture was taken, if it is known.
     pub fn read_by_hand(&mut self, now: u64, frame: &Frame, lens: Option<f64>) {
-        if self.last.is_some_and(|last| now > last + UNSEEN_MS) {
+        let gone = self.gone_since.is_some_and(|since| now > since + GONE_MS);
+        if gone || self.last.is_some_and(|last| now > last + UNSEEN_MS) {
             self.sharp = None;
         }
         self.read(now, frame, 1.0, false);
@@ -119,18 +135,26 @@ impl Meter {
         let turn = self.turn.get_or_insert(Turn {
             quick: seen,
             low: seen,
+            low_at: lens,
             top: None,
         });
         turn.quick += QUICK * (seen - turn.quick);
         let (quick, step) = (turn.quick, PEAK.ln());
+        let mut zoom = Zoom::default();
+        zoom.read(frame.zoom.unwrap_or(150.0));
+        let beyond = (BEYOND * zoom.width()).max(STEP);
         match &mut turn.top {
             None => {
-                turn.low = turn.low.min(quick);
+                // At first the position is not known yet.
+                if quick < turn.low || turn.low_at.is_none() {
+                    (turn.low, turn.low_at) = (turn.low.min(quick), lens);
+                }
                 if quick > turn.low + step {
                     turn.top = Some(Top {
                         sharpness: quick,
-                        risen_at: lens,
+                        low_at: turn.low_at,
                         at: lens,
+                        way: None,
                     });
                 }
             }
@@ -138,9 +162,10 @@ impl Meter {
                 if quick > top.sharpness {
                     (top.sharpness, top.at) = (quick, lens);
                 }
+                top.follow(lens);
                 if quick < top.sharpness - step {
-                    let (peak, passed) = (top.sharpness, top.passed(lens));
-                    (turn.low, turn.top) = (quick, None);
+                    let (peak, passed) = (top.sharpness, top.beyond().is_some_and(|b| b > beyond));
+                    (turn.low, turn.low_at, turn.top) = (quick, lens, None);
                     let known = self.sharp.is_some_and(|sharp| sharp >= peak);
                     if passed && peak > self.least && !known {
                         self.sharp = Some(peak);
@@ -150,15 +175,14 @@ impl Meter {
         }
     }
 
-    /// A picture without a face while autofocus is off.
-    pub fn lose_by_hand(&mut self, now: u64) {
+    /// A picture without a face. What is sharp stays known: autofocus learns another person by
+    /// itself, and by hand it is forgotten after a while.
+    pub fn no_face(&mut self, now: u64) {
         self.lose();
-        if now > *self.gone_since.get_or_insert(now) + GONE_MS {
-            self.sharp = None;
-        }
+        self.gone_since.get_or_insert(now);
     }
 
-    /// The face is gone. What is sharp stays known.
+    /// Nothing is measured.
     pub fn lose(&mut self) {
         self.shown = None;
         self.turn = None;

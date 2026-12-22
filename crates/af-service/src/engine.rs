@@ -5,6 +5,8 @@ use crate::meter::Meter;
 use crate::pilot::Pilot;
 use af_api::{Activity, Report};
 use af_core::controller;
+use std::collections::VecDeque;
+use std::time::Instant;
 
 /// Something that can tell and set the focus position, `0..1`.
 pub trait Lens {
@@ -48,7 +50,13 @@ const FAR_MM: f64 = 12.0;
 const NOTE_EVERY_MS: u64 = 5000;
 /// While it is off and the panels are watched, the position is read this often. A quick turn by
 /// hand takes about half a second.
-const LOOK_EVERY_MS: u64 = 100;
+const LOOK_EVERY_MS: u64 = 66;
+const MAX_PAUSE_MS: u64 = 10_000;
+/// Positions farther apart in time say nothing about the way between them.
+const MAX_GAP_MS: u64 = 250;
+/// The picture is so much older than the position that is read with it (measured: 65-104 ms),
+/// and the meter smooths over about one more picture.
+const PICTURE_MS: u64 = 85 + 33;
 /// The lens settles within 0.0001 of a command and its smallest step is 0.0006. A bigger
 /// difference means that somebody else moved it.
 const MOVED: f64 = 0.0015;
@@ -95,8 +103,8 @@ pub struct Engine<L> {
     sharpness: Option<f64>,
     /// For the people who watch.
     meter: Meter,
-    /// While it is off: the last position of the lens, and when it is read again.
-    seen_at: Option<f64>,
+    /// While it is off: when the lens was where, and when it is read again.
+    seen: VecDeque<(u64, f64)>,
     next_look: u64,
     /// The last picture had no face.
     lost: bool,
@@ -132,7 +140,7 @@ impl<L: Lens> Engine<L> {
             fresh: false,
             sharpness: None,
             meter: Meter::default(),
-            seen_at: None,
+            seen: VecDeque::new(),
             next_look: 0,
             lost: false,
             moves: 0,
@@ -165,15 +173,34 @@ impl<L: Lens> Engine<L> {
         self.start_over();
     }
 
-    /// While it is off: where the operator has turned the lens.
+    /// While it is off: read where the operator has turned the lens.
     fn look_at_lens(&mut self, now: u64) {
-        if now < self.next_look && now + RETRY_MS >= self.next_look {
+        if now < self.next_look && now + MAX_PAUSE_MS >= self.next_look {
             return;
         }
-        let position = self.lens.position().ok();
-        // A relay that does not answer costs time, so it is asked less often.
-        self.next_look = now + position.map_or(RETRY_MS, |_| LOOK_EVERY_MS);
-        self.seen_at = position;
+        let asked = Instant::now();
+        let position = self.lens.position();
+        // A slow or dead relay may hold up only a tenth of the pictures.
+        let pause = 10 * asked.elapsed().as_millis() as u64;
+        self.next_look = now + pause.clamp(LOOK_EVERY_MS, MAX_PAUSE_MS);
+        match position {
+            Ok(position) => self.seen.push_back((now, position)),
+            Err(_) => self.seen.clear(),
+        }
+        if self.seen.len() > 8 {
+            self.seen.pop_front();
+        }
+    }
+
+    /// While it is off: where the lens was when it took the picture that is measured `now`.
+    fn lens_in_picture(&self, now: u64) -> Option<f64> {
+        let at = now.checked_sub(PICTURE_MS)?;
+        let after = self.seen.iter().position(|s| s.0 >= at)?;
+        let (&(t1, p1), &(t0, p0)) = (self.seen.get(after)?, self.seen.get(after.checked_sub(1)?)?);
+        if t1 <= t0 || t1 - t0 > MAX_GAP_MS {
+            return None;
+        }
+        Some(p0 + (p1 - p0) * (at - t0) as f64 / (t1 - t0) as f64)
     }
 
     /// Nobody watches while it is off.
@@ -200,9 +227,10 @@ impl<L: Lens> Engine<L> {
                     if frame.size.is_some() {
                         self.look_at_lens(now);
                     }
-                    self.meter.read_by_hand(now, &frame, self.seen_at);
+                    self.meter
+                        .read_by_hand(now, &frame, self.lens_in_picture(now));
                 }
-                Sight::NoFace { .. } => self.meter.lose_by_hand(now),
+                Sight::NoFace { .. } => self.meter.no_face(now),
             }
             return;
         }
@@ -245,7 +273,7 @@ impl<L: Lens> Engine<L> {
                     tracing::info!(sharpness, size, zoom, focus = self.focus, "sharp face");
                 }
             }
-            Sight::NoFace { .. } => self.meter.lose(),
+            Sight::NoFace { .. } => self.meter.no_face(now),
         }
         if now < self.hands_off_until {
             self.forgive_drift(now);
