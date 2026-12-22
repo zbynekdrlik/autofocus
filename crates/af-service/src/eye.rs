@@ -1,6 +1,6 @@
 //! Measures what has to be sharp in a picture: the face it follows, or a fixed area.
 
-use crate::faces::Faces;
+use crate::faces::{Faces, Held};
 use af_api::config::{Config, HEIGHT, WIDTH};
 use af_core::body::{BINS, Body, Look};
 use af_core::controller::Frame;
@@ -201,7 +201,7 @@ impl Eye {
                 (sum / (2 * SHRINK as u32)) as u8
             }));
         }
-        let faces = self.detector.find(&self.small)?;
+        let faces = self.faces_in_small(now)?;
         let a = config.area;
         let middle = |start: usize, size: usize| start as f64 + size as f64 / 2.0;
         let wish = (middle(a.x, a.width), middle(a.y, a.height));
@@ -245,6 +245,29 @@ impl Eye {
         }
         self.show(now);
         Ok(())
+    }
+
+    /// While the followed face is seen, the others are looked for only every [`BODY_EVERY`] times:
+    /// between that, only the part of the picture around it costs time.
+    fn faces_in_small(&self, now: u64) -> Result<Vec<Face>, String> {
+        let known = self.target.face(now).filter(|_| {
+            let (_, followed) = self.target.faces(now);
+            self.rounds > 0 && !self.turned && followed.is_some()
+        });
+        if let Some(face) = known
+            && let Some((near, part)) = self.detector.find_near(&self.small, &face)?
+            && near.iter().any(|f| f.shared(&face) > 0.0)
+        {
+            let (before, followed) = self.target.faces(now);
+            let others = before.iter().enumerate().filter(|(i, old)| {
+                let inside = (old.x - part.x).abs() < part.width / 2.0
+                    && (old.y - part.y).abs() < part.height / 2.0;
+                Some(*i) != followed && !inside
+            });
+            let others: Vec<Face> = others.map(|(_, old)| *old).collect();
+            return Ok(near.into_iter().chain(others).collect());
+        }
+        self.detector.find(&self.small)
     }
 
     /// The people in the small picture and how they look.
@@ -310,7 +333,18 @@ impl Eye {
 
     fn show(&self, now: u64) {
         let (faces, followed) = self.target.faces(now);
-        self.faces.found(faces, followed);
+        let held = self.target.face(now).map(Held::Face).or_else(|| {
+            let head = self.body.head(now).filter(|_| self.turned)?;
+            let r = shoulders(&head)?;
+            let (width, height) = (r.width as f64, r.height as f64);
+            Some(Held::Back(Face {
+                x: r.x as f64 + width / 2.0,
+                y: r.y as f64 + height / 2.0,
+                width,
+                height,
+            }))
+        });
+        self.faces.found(faces, followed, held);
     }
 }
 

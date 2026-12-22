@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 /// No new frame for this long means that the camera sends no picture.
 const NO_PICTURE: Duration = Duration::from_secs(2);
 
+/// Late pictures are logged this often.
+const NOTE_EVERY: Duration = Duration::from_secs(60);
+
 /// After a change the zoom counts as moving for this long: it is read twice a second.
 const ZOOMING: Duration = Duration::from_millis(1200);
 /// A smaller change is no zooming.
@@ -71,6 +74,10 @@ pub struct Tap {
     eye: Eye,
     focal_length: FocalLength,
     last_picture: u64,
+    /// Pictures measured, and overwritten while they were read, since the last note.
+    pictures: u32,
+    late: u32,
+    noted: Instant,
 }
 
 impl Tap {
@@ -85,7 +92,28 @@ impl Tap {
             eye: Eye::new(faces)?,
             focal_length,
             last_picture: 0,
+            pictures: 0,
+            late: 0,
+            noted: Instant::now(),
         })
+    }
+}
+
+impl Tap {
+    /// Tell when the box is too busy for some of the pictures.
+    fn note(&mut self) {
+        if self.noted.elapsed() < NOTE_EVERY {
+            return;
+        }
+        let (pictures, late) = (self.pictures, self.late);
+        if late > 0 {
+            tracing::warn!(
+                pictures,
+                late,
+                "pictures were overwritten while they were read"
+            );
+        }
+        (self.pictures, self.late, self.noted) = (0, 0, Instant::now());
     }
 }
 
@@ -107,6 +135,7 @@ impl Picture for Shared<'_> {
 impl Frames for Tap {
     fn next(&mut self, config: &Config) -> Result<(u64, Sight), String> {
         let asked = Instant::now();
+        self.note();
         let mut why = "no picture from the camera";
         loop {
             let left = NO_PICTURE.saturating_sub(asked.elapsed());
@@ -124,6 +153,7 @@ impl Frames for Tap {
                 continue;
             }
             self.last_picture = info.content_hash;
+            self.pictures += 1;
             let now = info.capture_mono_ns / 1_000_000;
             let mut picture = Shared { frame, late: false };
             self.eye.zoomed(self.focal_length.get().map(|(mm, _)| mm));
@@ -142,7 +172,10 @@ impl Frames for Tap {
                     return Ok((now, measured));
                 }
                 // Too slow for this frame, the next one is there already.
-                Err(_) if picture.late => why = "this box is too busy to read the frames in time",
+                Err(_) if picture.late => {
+                    self.late += 1;
+                    why = "this box is too busy to read the frames in time";
+                }
                 Err(e) => return Err(e),
             }
         }

@@ -46,11 +46,24 @@ pub struct Shown {
     pub faces: Vec<Outline>,
     /// Which of them autofocus follows.
     pub locked: Option<usize>,
+    /// That one is no face but head and shoulders of somebody who is turned away.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub back: bool,
+}
+
+/// Where the followed person is while no face of theirs is found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Held {
+    /// The face was there a moment ago.
+    Face(Face),
+    /// Head and shoulders of the person turned away.
+    Back(Face),
 }
 
 #[derive(Debug, Default)]
 struct Shared {
     found: Option<(Instant, Vec<Outline>, Option<usize>)>,
+    held: Option<Held>,
     pressed: u32,
 }
 
@@ -63,22 +76,33 @@ impl Faces {
     }
 
     /// From the engine's thread: the faces from left to right, and the followed one.
-    pub fn found(&self, faces: &[Face], followed: Option<usize>) {
+    /// `held` is the followed person when none of the faces is theirs.
+    pub fn found(&self, faces: &[Face], followed: Option<usize>, held: Option<Held>) {
         let faces = faces.iter().map(Outline::from).collect();
-        self.shared().found = Some((Instant::now(), faces, followed));
+        let mut shared = self.shared();
+        shared.found = Some((Instant::now(), faces, followed));
+        shared.held = held.filter(|_| followed.is_none());
     }
 
     pub fn shown(&self, activity: Activity) -> Shown {
         let shared = self.shared();
         let found = shared.found.as_ref();
-        let (faces, locked) = found
-            .filter(|(at, ..)| activity != Activity::Off && at.elapsed() <= OLD)
+        let fresh = found.filter(|(at, ..)| activity != Activity::Off && at.elapsed() <= OLD);
+        let (mut faces, mut locked) = fresh
             .map(|(_, faces, followed)| (faces.clone(), *followed))
             .unwrap_or_default();
+        let held = shared.held.filter(|_| fresh.is_some());
+        if let Some(Held::Face(place) | Held::Back(place)) = held {
+            let square = Outline::from(&place);
+            let at = faces.partition_point(|f| f.x < square.x);
+            faces.insert(at, square);
+            locked = Some(at);
+        }
         Shown {
             activity,
             faces,
             locked,
+            back: matches!(held, Some(Held::Back(_))),
         }
     }
 

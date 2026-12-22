@@ -237,3 +237,28 @@ fn a_picture_overwritten_while_it_was_read_does_not_cost_the_face() {
     }
     assert_eq!(faces.shown(Activity::Holding).faces.len(), 1);
 }
+
+#[test]
+fn somebody_turned_away_has_a_square_too() {
+    // Owner, 22.12.2026: it said that it holds the back, but there was no square.
+    let faces = Faces::default();
+    let (mut eye, mut photo) = (Eye::new(faces.clone()).unwrap(), photo());
+    let config = Config::default();
+    for i in 0..5 {
+        eye.look(i * 270, &mut photo, &config).unwrap();
+    }
+    let face = faces.shown(Activity::Holding).faces[0];
+    photo.faceless = true;
+    for i in 5..15 {
+        eye.look(i * 270, &mut photo, &config).unwrap();
+        let shown = faces.shown(Activity::Holding);
+        assert_eq!((shown.faces.len(), shown.locked), (1, Some(0)), "{i}");
+        assert_eq!(shown.back, i > 6, "{i}");
+    }
+    let back = faces.shown(Activity::Holding).faces[0];
+    assert!(back.width > face.width, "{back:?} {face:?}");
+    let middle = |o: af_service::faces::Outline| o.x + o.width / 2;
+    assert!(middle(back).abs_diff(middle(face)) < face.width, "{back:?}");
+    // Nobody counts a back as a face.
+    assert_eq!(faces.counted(), (0, None));
+}

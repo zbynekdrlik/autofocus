@@ -325,7 +325,7 @@ async fn the_faces_are_shown_only_while_it_is_on() {
     };
     // The second one is cut by the edge of the picture.
     let found = [face(902.0, 350.0), face(1900.0, 100.0)];
-    service.faces().found(&found, Some(1));
+    service.faces().found(&found, Some(1), None);
     let nothing = json!({"activity": "off", "faces": [], "locked": null});
     assert_eq!(
         call(&service, "GET", "/api/faces", None, "").await.body,

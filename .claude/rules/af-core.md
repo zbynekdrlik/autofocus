@@ -18,3 +18,4 @@ paths:
 - Facts of the test of 22.12.2026 (cam5, one person): in focus the sharpness does not depend on the size of the face nor on the zoom; completely blurred it is 0 to 1, faces and bodies are still found then; a face of size 1.3 (pixels per mm) is sharp at the still-target curve minus 0.0074, and coming closer the focus changes less and less (`by_size`). The simulated lenses in the tests have these facts: change them only with a new measurement.
 - Without the noise estimate total blur passes for sharp: never compare raw gradients.
 - The recording and the logs of that test are in `~/.claude/work-products/autofocus-2026-12-22/` on dev1 (a person: never into the repository).
+- The width of the sharp range depends on the aperture: half width at 150 mm 0.013 to 0.023 on 20.12.2026, 0.009 on 22.12.2026. A search must not assume it: the guide learns it from the three places around a peak (`Scan::peak`, 1/sharpness is a parabola).

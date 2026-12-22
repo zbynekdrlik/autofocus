@@ -1,3 +1,4 @@
+use af_core::target::Face;
 use af_face::person::People;
 use af_face::{Detector, HEIGHT, WIDTH};
 
@@ -61,4 +62,20 @@ fn nobody_is_found_in_an_empty_picture() {
     let people = People::new().unwrap();
     assert_eq!(people.find(&[60; WIDTH * HEIGHT]).unwrap(), []);
     assert!(people.find(&[0; 10]).is_err());
+}
+
+#[test]
+fn around_a_known_face_it_finds_the_same_as_in_the_whole_picture() {
+    let detector = Detector::new().unwrap();
+    let whole = detector.find(PORTRAIT).unwrap();
+    let (near, part) = detector.find_near(PORTRAIT, &whole[0]).unwrap().unwrap();
+    assert!((part.x - whole[0].x).abs() < part.width / 2.0, "{part:?}");
+    assert_eq!(near.len(), 1, "{near:?}");
+    assert!(near[0].shared(&whole[0]) > 0.9, "{near:?} {whole:?}");
+    let big = Face {
+        width: 900.0,
+        height: 1000.0,
+        ..whole[0]
+    };
+    assert_eq!(detector.find_near(PORTRAIT, &big).unwrap(), None);
 }
