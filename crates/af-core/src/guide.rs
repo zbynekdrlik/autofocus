@@ -103,8 +103,6 @@ const SOFT: f64 = 0.8;
 /// Once it was looked, a pose with less detail is more likely than a wrong focus.
 const SOFT_LATER: f64 = 0.6;
 const SOFT_MS: u64 = 1500;
-/// No face gets this many times sharper than a usual one.
-const STRANGER: f64 = 5.0;
 /// Not again at the same place, until it is this much softer still.
 const SOFTER: f64 = 0.75;
 /// The sharp range is so many times as wide as usual: it depends on the aperture.
@@ -249,6 +247,8 @@ struct Scan {
     seen: Vec<(i32, f64)>,
     /// Only a look whether a soft picture can be sharper.
     look: bool,
+    /// The first look at another person: nothing before it says how sharp they get.
+    first: bool,
 }
 
 /// The peak of a scan.
@@ -271,6 +271,7 @@ impl Scan {
             pictures: 0,
             seen: Vec::new(),
             look,
+            first: false,
         }
     }
 
@@ -512,7 +513,7 @@ impl Guide {
             .push_back((now.saturating_sub(self.cfg.delay_ms), focus));
         self.astray = true;
         // A blurred picture says nothing as long as the lens does not go where it is sent.
-        self.scan = None;
+        self.drop_scan();
         self.lost_since = None;
     }
 
@@ -614,7 +615,8 @@ impl Guide {
             // The last sharp place once more at the end: it stays there if nobody is found.
             blind.order.splice(0..0, self.places.last);
             blind.since = now;
-            self.scan = None;
+            // `drop_scan`, while `blind` is borrowed.
+            self.stranger |= self.scan.take().is_some_and(|scan| scan.first);
         } else if now.saturating_sub(blind.since) < BLIND_PLACE_MS {
             return None;
         }
@@ -747,7 +749,7 @@ impl Guide {
                 self.offset = self.face_offset;
             }
             self.gone = None;
-            self.scan = None;
+            self.drop_scan();
             let unsure = self.unsure;
             self.forget();
             self.unsure = unsure;
@@ -846,8 +848,11 @@ impl Guide {
             // Another face has another size at the same distance and other detail. So the peak is
             // looked for at once, and nothing seen on the way is taken for sharp enough.
             self.stranger = false;
-            self.best = (STRANGER * self.cfg.usual).ln();
-            return self.search(now, self.offset, true);
+            let target = self.search(now, self.offset, true);
+            if let Some(scan) = &mut self.scan {
+                scan.first = true;
+            }
+            return target;
         }
         if let Some(scan) = self.scan.take() {
             return self.scan(now, scan, seen, shift);
@@ -916,6 +921,11 @@ impl Guide {
         self.command(now, target)
     }
 
+    /// Break a search off. The first look at another person is made again later.
+    fn drop_scan(&mut self) {
+        self.stranger |= self.scan.take().is_some_and(|scan| scan.first);
+    }
+
     /// Softer than this person was, with a lens that rests, and nobody has looked yet whether it
     /// can be sharper here.
     fn is_soft(&mut self, now: u64) -> bool {
@@ -958,7 +968,7 @@ impl Guide {
     fn zoom(&mut self, now: u64) -> Option<f64> {
         self.last = None;
         if !std::mem::replace(&mut self.zoomed, true) {
-            self.scan = None;
+            self.drop_scan();
             if let Some(&(_, shift, offset)) = self.shifts.front() {
                 (self.shift, self.offset) = (shift, offset);
             }
@@ -1074,7 +1084,7 @@ impl Guide {
         let step = self.scan_step();
         let poorest = (POOREST * self.cfg.usual).ln();
         let side = if self.back { SCAN_SIDE_BACK } else { SCAN_SIDE };
-        let next = if sharp > self.best + ENOUGH.ln() {
+        let next = if !scan.first && sharp > self.best + ENOUGH.ln() {
             None
         } else {
             // Places where no face of this size can be sharp are left out.
@@ -1098,7 +1108,7 @@ impl Guide {
             let wide = (half * SCAN_STEP).clamp(NARROWEST, WIDEST);
             self.wide += 0.5 * (wide - self.wide);
         }
-        let found = peak.sharpness > self.best + SHARP.ln();
+        let found = !scan.first && peak.sharpness > self.best + SHARP.ln();
         if !found && peak.sharpness < poorest {
             // Blurred everywhere, so none of it says anything: go where faces are sharp.
             // If that was the operator's choice, it is no use any more.
