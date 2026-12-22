@@ -231,6 +231,18 @@ struct Blind {
     blurred: u32,
 }
 
+/// One place of a search.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Looked {
+    /// Counted from where the search began.
+    pub place: i32,
+    pub focus: f64,
+    /// The mean of its pictures, free of the zoom.
+    pub sharpness: f64,
+    /// The part of the focus that the size of the person explains.
+    pub by_size: f64,
+}
+
 /// A walk through the positions around the last sharp one: on in one direction while it gets
 /// sharper, then at most once back to the other side.
 #[derive(Debug, Clone)]
@@ -405,6 +417,10 @@ pub struct Guide {
     next_command: u64,
     /// After a far move the pictures count again from here on.
     settled_at: u64,
+    /// The first picture since the start. Until the delay is over they show the lens as it was before.
+    started: Option<u64>,
+    /// The place of a search that was measured last.
+    looked: Option<Looked>,
     /// The last move.
     going: f64,
     /// The lens is not where it was sent: every correction is worth a move.
@@ -466,6 +482,8 @@ impl Guide {
             lens: VecDeque::new(),
             next_command: 0,
             settled_at: 0,
+            started: None,
+            looked: None,
             going: 0.0,
             astray: false,
             probe_since: None,
@@ -529,6 +547,7 @@ impl Guide {
         self.shifts.clear();
         self.next_command = 0;
         self.settled_at = 0;
+        self.started = None;
         self.on = true;
         self.anchor = focus;
         self.lens = VecDeque::from([(0, focus)]);
@@ -653,10 +672,9 @@ impl Guide {
             && self.soft_since.is_none()
     }
 
-    /// The place of a search that is measured now, and the part of the focus that the size
-    /// explains. For the log.
-    pub fn looking_at(&self) -> Option<(i32, f64)> {
-        self.scan.as_ref().map(|scan| (scan.at, self.shift))
+    /// The place of a search that was measured just now, once. For the log.
+    pub fn looked(&mut self) -> Option<Looked> {
+        self.looked.take()
     }
 
     pub fn activity(&self) -> Activity {
@@ -829,6 +847,14 @@ impl Guide {
         if self.back {
             // Only a face shows how sharp it can be.
             seen = seen.min(self.best);
+        }
+        let started = *self.started.get_or_insert(now);
+        if self.content.is_none()
+            && (started..started + self.cfg.delay_ms + SCAN_SETTLE_MS).contains(&now)
+        {
+            // Nor may the place be taken for sharp before it was seen.
+            self.now_seen = seen;
+            return None;
         }
         let known = self.home.is_some() || self.chosen;
         if frame.brightness < DARK && seen < self.best + LOST.ln() && known {
@@ -1087,6 +1113,12 @@ impl Guide {
         }
         let sharp = scan.sum / f64::from(scan.pictures);
         scan.seen.push((scan.at, sharp));
+        self.looked = self.lens.back().map(|&(_, focus)| Looked {
+            place: scan.at,
+            focus,
+            sharpness: sharp.exp(),
+            by_size: shift,
+        });
         let step = self.scan_step();
         let poorest = (POOREST * self.cfg.usual).ln();
         let side = if self.back { SCAN_SIDE_BACK } else { SCAN_SIDE };

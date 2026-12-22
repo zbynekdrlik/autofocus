@@ -13,8 +13,6 @@ pub struct Pilot {
     /// put the focus last. Nothing else moves it, or the limit would creep along.
     anchor: f64,
     max_travel: f64,
-    /// The place of a search that was logged last.
-    logged: Option<i32>,
 }
 
 impl Pilot {
@@ -31,7 +29,6 @@ impl Pilot {
             guided: false,
             anchor: 0.0,
             max_travel: config.max_travel,
-            logged: None,
         }
     }
 
@@ -111,7 +108,11 @@ impl Pilot {
     /// was. Returns where the lens should look.
     pub fn look_around(&mut self, now: u64, detail: Option<f64>, zooming: bool) -> Option<f64> {
         if self.guided {
-            self.guide.look_around(now, detail, zooming)
+            let next = self.guide.look_around(now, detail, zooming);
+            if next.is_some() && !zooming {
+                tracing::info!(next, detail, "search without a face");
+            }
+            next
         } else {
             None
         }
@@ -148,17 +149,17 @@ impl Pilot {
         }
     }
 
-    /// One line for each place of a search: a trace of the lens alone does not tell why it went
-    /// there.
-    fn log_search(&mut self, frame: &Frame, back: bool, target: Option<f64>) {
-        let looking = self.guide.looking_at();
-        let place = looking.map(|l| l.0);
-        if place != self.logged {
-            self.logged = place;
-            let by_size = looking.map(|l| l.1);
-            let (sharpness, size, zoom) = (frame.sharpness, frame.size, frame.zoom);
+    /// One line for each place of a search that was measured: a trace of the lens alone does not
+    /// tell why it went on from there. `next` is where it goes now.
+    fn log_search(&mut self, frame: &Frame, back: bool, next: Option<f64>) {
+        if let Some(place) = self.guide.looked() {
             tracing::info!(
-                place, by_size, target, sharpness, size, zoom, back, "search"
+                ?place,
+                next,
+                size = frame.size,
+                zoom = frame.zoom,
+                back,
+                "search"
             );
         }
     }

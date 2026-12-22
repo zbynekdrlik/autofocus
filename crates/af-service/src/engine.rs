@@ -60,8 +60,8 @@ const SLOW_MS: u64 = 50;
 const MAX_GAP_MS: u64 = 250;
 /// The meter smooths over about one more picture.
 const METER_MS: u64 = 33;
-/// Positions are kept for this much longer than the picture is late.
-const KEEP_MS: u64 = 500;
+/// Positions are kept for this long, more than a picture can be late.
+const KEEP_MS: u64 = 1000;
 /// A lens that moved by less than this since the last reading has only not taken the command: it
 /// is deaf during a zoom that is too small for the camera to tell. After so many times something
 /// else is wrong, and it is left alone.
@@ -232,10 +232,8 @@ impl<L: Lens> Engine<L> {
             Ok(position) => self.seen.push_back((now, position)),
             Err(_) => self.seen.clear(),
         }
-        let kept = now.saturating_sub(self.delay_ms + KEEP_MS);
-        while self.seen.front().is_some_and(|s| s.0 < kept) {
-            self.seen.pop_front();
-        }
+        // One from the future means that the clock was set back.
+        self.seen.retain(|s| s.0 <= now && now - s.0 <= KEEP_MS);
     }
 
     /// While it is off: where the lens was when it took the picture that is measured `now`.
