@@ -601,6 +601,7 @@ impl Guide {
             } else {
                 self.offset = self.possible(self.offset);
             }
+            self.face_offset = self.offset;
         }
         // The sharp range of a long zoom is narrower than the jitter of the face size.
         // A real step is bigger than the jitter and is followed at once.

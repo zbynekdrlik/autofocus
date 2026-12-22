@@ -1360,8 +1360,8 @@ fn a_slow_correction_by_hand_while_the_person_walks_is_noticed() {
                         last = i;
                     }
                 }
-                // In the second half of the turn nobody moves the lens against the hand.
-                noticed += u32::from(last < steps / 2);
+                // After 1.2 s at the latest nobody moves the lens against the hand.
+                noticed += u32::from(last * 33 < 1200);
                 tries += 1;
             }
         }

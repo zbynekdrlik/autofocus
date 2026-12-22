@@ -538,11 +538,13 @@ impl<L: Lens> Engine<L> {
         // have moved it.
         let old = self.real.replace(real);
         let sent = std::mem::take(&mut self.sent);
+        let target = self.focus.unwrap_or(real);
         let stood = !sent.is_empty()
-            && old
-                .iter()
-                .chain(&sent)
-                .any(|at| (at - real).abs() < DEAF_DRIFT);
+            && old.iter().chain(&sent).any(|at| {
+                // Clearly nearer to there than to where it was sent: a slow hand is not.
+                let off = (at - real).abs();
+                off < DEAF_DRIFT && off < 0.5 * (target - real).abs()
+            });
         self.deaf = if elsewhere && stood { self.deaf + 1 } else { 0 };
         let by_itself =
             elsewhere && ((stood && self.deaf < DEAF_TIMES) || self.lens_went_by_itself(now, real));
