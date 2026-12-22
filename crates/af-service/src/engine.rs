@@ -260,16 +260,17 @@ impl<L: Lens> Engine<L> {
     /// Pictures come, but the box was too busy to read any for a while. That says nothing about the
     /// person, so the lens rests and nothing is forgotten.
     pub fn unread(&mut self, now: u64) {
-        let Some(last) = self.last_frame.filter(|_| self.on) else {
-            return;
-        };
-        if now < last || now - last > BREAK_MS {
-            // A real break: the next picture starts over.
+        self.meter.lose();
+        if !self.on {
             return;
         }
-        self.last_frame = Some(now);
-        if now - *self.unread_since.get_or_insert(last) > BUSY_MS {
+        let last = self.last_frame.filter(|last| *last <= now);
+        if now.saturating_sub(*self.unread_since.get_or_insert(last.unwrap_or(now))) > BUSY_MS {
             self.fail("this box is too busy to read the frames in time".into());
+        }
+        // After a real break the next picture starts over.
+        if last.is_some_and(|last| now - last <= BREAK_MS) {
+            self.last_frame = Some(now);
         }
     }
 
