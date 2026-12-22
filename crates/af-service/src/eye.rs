@@ -2,9 +2,11 @@
 
 use crate::faces::Faces;
 use af_api::config::{Config, HEIGHT, WIDTH};
+use af_core::body::{BINS, Body, Look};
 use af_core::controller::Frame;
 use af_core::sharpness::{Region, sharpness};
-use af_core::target::Target;
+use af_core::target::{Face, Target};
+use af_face::person::People;
 use af_face::{Detector, SHRINK};
 
 /// What the eye saw in a picture.
@@ -12,6 +14,8 @@ use af_face::{Detector, SHRINK};
 pub enum Sight {
     /// The face, or the fixed area.
     Measured(Frame),
+    /// The person is turned away: head and shoulders, as if they were the face.
+    Back(Frame),
     /// No face. `detail` is the sharpness around the place where it was last.
     NoFace {
         detail: Option<f64>,
@@ -41,11 +45,30 @@ pub trait Picture {
 const FIND_EVERY_MS: u64 = 260;
 /// A face that is not found again is kept this long.
 const KEEP_MS: u64 = 600;
+/// While the face is seen, every so many times its body is looked for too. Turned away, always.
+const BODY_EVERY: u32 = 4;
+/// Head and shoulders are measured in a square this many times wider than the face, its middle
+/// this many widths below that of the face.
+const SHOULDERS: f64 = 2.4;
+const BELOW: f64 = 0.4;
+/// Their sharpness when completely blurred: the outline before the dark stage is still there.
+const OUTLINE: f64 = 6.7;
+/// How many times the rest is worth as the sharpness of a face, until it was seen side by side,
+/// and how sharp the face has to be to learn it.
+const FACE_WORTH: f64 = 1.5;
+const LEARN_FROM: f64 = 12.0;
 
 pub struct Eye {
     faces: Faces,
     detector: Detector,
+    people: People,
     target: Target,
+    body: Body,
+    /// The followed face was not found by the last detection.
+    turned: bool,
+    rounds: u32,
+    face_worth: f64,
+    focal_length: Option<f64>,
     next_find: u64,
     luma: Vec<u8>,
     small: Vec<u8>,
@@ -59,12 +82,23 @@ impl Eye {
         Ok(Self {
             faces,
             detector: Detector::new()?,
+            people: People::new()?,
             target: Target::new(WIDTH, HEIGHT, KEEP_MS),
+            body: Body::default(),
+            turned: false,
+            rounds: 0,
+            face_worth: FACE_WORTH,
+            focal_length: None,
             next_find: 0,
             luma: Vec::new(),
             small: Vec::new(),
             place: None,
         })
+    }
+
+    /// Tell the zoom, before the picture that was taken with it.
+    pub fn zoomed(&mut self, focal_length: Option<f64>) {
+        self.focal_length = focal_length;
     }
 
     /// Measure the picture captured at `now`.
@@ -78,6 +112,8 @@ impl Eye {
             let changed = config.follow_face && self.target.next(now);
             tracing::info!(changed, "the next face was asked for");
             if changed {
+                self.body.let_go();
+                (self.turned, self.rounds) = (false, 0);
                 self.show(now);
             }
         }
@@ -93,6 +129,9 @@ impl Eye {
                     region
                 }
                 None => {
+                    if let Some(back) = self.back(now, picture)? {
+                        return Ok(back);
+                    }
                     let detail = match self.place {
                         Some(place) => self.measure(picture, place)?.map(|(detail, _)| detail),
                         None => None,
@@ -164,16 +203,155 @@ impl Eye {
         let faces = self.detector.find(&self.small)?;
         let a = config.area;
         let middle = |start: usize, size: usize| start as f64 + size as f64 / 2.0;
-        self.target
-            .found(now, &faces, middle(a.x, a.width), middle(a.y, a.height));
+        let wish = (middle(a.x, a.width), middle(a.y, a.height));
+        if self.turned && self.body.is_followed() {
+            // Only a face of that body can be the same person, however big it is now.
+            let people = self.people()?;
+            self.body.follow(now, &people, self.focal_length);
+            let mine = self.body.mine(now, &faces, &people);
+            if let Some(head) = self.body.head(now) {
+                self.target.turned(now, head);
+                self.target.found_by_body(now, &faces, mine);
+            } else {
+                self.target.found(now, &faces, wish.0, wish.1);
+            }
+        } else {
+            self.target.found(now, &faces, wish.0, wish.1);
+        }
+        let before = std::mem::replace(&mut self.turned, !self.target.is_found());
+        if self.turned && !before && self.body.is_followed() {
+            self.miss(now, &faces)?;
+        }
+        match self.target.face(now).filter(|_| !self.turned) {
+            Some(face) if self.rounds == 0 => {
+                let tied = self.tie(now, &face, picture)?;
+                self.rounds = if tied { BODY_EVERY - 1 } else { 0 };
+            }
+            Some(face) => {
+                self.body.go_along(now, &face);
+                self.rounds -= 1;
+            }
+            None => self.rounds = 0,
+        }
+        if !self.turned {
+            let (seen, followed) = self.target.faces(now);
+            let others = seen
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != followed);
+            let others: Vec<Face> = others.map(|(_, f)| *f).collect();
+            self.body.others(now, &others);
+        }
         self.show(now);
         Ok(())
+    }
+
+    /// The people in the small picture and how they look.
+    fn people(&self) -> Result<Vec<(Face, Look)>, String> {
+        let people = self.people.find(&self.small)?;
+        Ok(people.iter().map(|p| (*p, look(&self.small, p))).collect())
+    }
+
+    /// The face was found a moment ago and is not now: go on with its body.
+    fn miss(&mut self, now: u64, faces: &[Face]) -> Result<(), String> {
+        let people = self.people()?;
+        self.body.follow(now, &people, self.focal_length);
+        // The only person in the picture with the only face: the camera was turned quickly.
+        if let ([face], [_]) = (faces, people.as_slice())
+            && !self.body.is_crowded(now)
+            && self.body.mine(now, faces, &people).is_some()
+        {
+            self.target.found_by_body(now, faces, Some(*face));
+            self.turned = false;
+        }
+        Ok(())
+    }
+
+    /// Tie the body to the face. Returns whether it was found.
+    fn tie(&mut self, now: u64, face: &Face, picture: &mut impl Picture) -> Result<bool, String> {
+        let people = self.people()?;
+        if !self.body.tie(now, face, &people, self.focal_length) {
+            self.body.go_along(now, face);
+            return Ok(false);
+        }
+        // Side by side: how much the sharpness of head and shoulders is worth.
+        if let (Some(region), Some(around)) = (self.target.region(now), shoulders(face))
+            && let Some((sharp, _)) = self.measure(picture, region)?
+            && let Some((outer, _)) = self.measure(picture, around)?
+            && sharp > LEARN_FROM
+        {
+            let worth = (sharp / (outer - OUTLINE).max(1.0)).clamp(0.5, 4.0);
+            self.face_worth += 0.2 * (worth - self.face_worth);
+        }
+        Ok(true)
+    }
+
+    /// The person is turned away: measure head and shoulders as if they were the face.
+    fn back(&mut self, now: u64, picture: &mut impl Picture) -> Result<Option<Sight>, String> {
+        let Some(head) = self.body.head(now) else {
+            return Ok(None);
+        };
+        let Some(region) = shoulders(&head) else {
+            return Ok(None);
+        };
+        self.place = Some(region);
+        let measured = self.measure(picture, region)?;
+        Ok(measured.map(|(sharpness, brightness)| {
+            Sight::Back(Frame {
+                sharpness: (sharpness - OUTLINE).max(0.0) * self.face_worth,
+                brightness,
+                size: Some((head.width * head.height).sqrt()),
+                zoom: None,
+                zooming: false,
+            })
+        }))
     }
 
     fn show(&self, now: u64) {
         let (faces, followed) = self.target.faces(now);
         self.faces.found(faces, followed);
     }
+}
+
+/// Head and shoulders around this face, inside the picture.
+fn shoulders(face: &Face) -> Option<Region> {
+    let side = SHOULDERS * face.width;
+    let part = |middle: f64, limit: usize| {
+        let at = |v: f64| v.clamp(0.0, limit as f64) as usize;
+        let start = at(middle - side / 2.0);
+        (start, at(middle + side / 2.0) - start)
+    };
+    let (x, width) = part(face.x, WIDTH);
+    let (y, height) = part(face.y + BELOW * face.width, HEIGHT);
+    (width >= 24 && height >= 24).then_some(Region {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// The brightness of the upper part of a body in the small picture.
+fn look(small: &[u8], body: &Face) -> Look {
+    let shrink = SHRINK as f64;
+    let (columns, rows) = (WIDTH / SHRINK, HEIGHT / SHRINK);
+    let span = |from: f64, to: f64, limit: usize| {
+        let at = |v: f64| (v / shrink).clamp(0.0, limit as f64) as usize;
+        at(from)..at(to)
+    };
+    let top = body.y - body.height / 2.0;
+    let mut counts = [0.0; BINS];
+    for y in span(top + 0.2 * body.height, top + 0.6 * body.height, rows) {
+        for x in span(
+            body.x - 0.3 * body.width,
+            body.x + 0.3 * body.width,
+            columns,
+        ) {
+            counts[usize::from(small[y * columns + x]) * BINS / 256] += 1.0;
+        }
+    }
+    let all: f64 = counts.iter().sum();
+    counts.map(|c| c / all.max(1.0))
 }
 
 /// The region with half of its size more on each side, inside the picture.

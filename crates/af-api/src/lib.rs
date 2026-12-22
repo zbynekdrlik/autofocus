@@ -31,6 +31,9 @@ pub struct Report {
     /// The same as a part of what is known as sharp for this face, `0..`.
     #[serde(default)]
     pub quality: Option<f64>,
+    /// The followed person is turned away, so the focus goes by the body.
+    #[serde(default)]
+    pub turned: bool,
     /// Lens moves since the service started.
     pub moves: u64,
     /// Why autofocus cannot work now.

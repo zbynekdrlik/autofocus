@@ -1,0 +1,531 @@
+//! Which of the people in the picture belongs to the followed face, also while they are turned
+//! away. Nobody has to know who the preacher is: the body is tied to the face while it is seen,
+//! and is not let go.
+
+use crate::target::Face;
+
+/// How the brightness of somebody's clothes is spread, in [`BINS`] steps.
+pub type Look = [f64; BINS];
+pub const BINS: usize = 8;
+
+/// The body is found again within this part of its width, although the camera may turn.
+const NEAR: f64 = 0.8;
+/// Somebody this many times wider or narrower is another person.
+const OTHER: f64 = 1.7;
+/// Clothes that share less than this are somebody else's.
+const ALIKE: f64 = 0.5;
+/// Alone within this part of the width it is the same person in another light: on 22.12.2026 the
+/// preacher walked turned away from the dark into the light.
+const ALONE: f64 = 0.5;
+/// Alone in the whole picture they may have jumped this far: the camera was turned quickly.
+const ONLY: f64 = 2.0;
+/// How much a place that is farther away counts against clothes that are alike.
+const PLACE_WEIGHT: f64 = 0.5;
+/// Not found for this long, the body is lost.
+const KEEP_MS: u64 = 1500;
+/// A face that comes back has this many times the size at most that its body tells.
+const GROWN: f64 = 1.6;
+/// Somebody else this near, in widths, may walk past in front of the followed one: a body found
+/// alone after that may be theirs. For this long the place is held until the two part.
+const CROSSING: f64 = 1.5;
+const PARTED_MS: u64 = 4000;
+/// So long nobody else is taken for them.
+const HIDDEN_MS: u64 = 12_000;
+/// A face seen beside the body stays a stranger's for this long, while it moves by less than its
+/// width from one look to the next.
+const STRANGER_MS: u64 = 1500;
+/// Weight of the newest look, and of the newest width while the face is seen.
+const WEIGHT: f64 = 0.3;
+/// Turned sideways the body looks narrower, so its width is believed only slowly.
+const WIDTH_MS: f64 = 1200.0;
+/// Nobody walks so fast that their size changes by more than this part in a second.
+const FASTEST: f64 = 0.12;
+
+#[derive(Debug, Clone, Copy)]
+struct Followed {
+    seen: u64,
+    place: Face,
+    look: Look,
+    /// The smoothed width for each millimetre of focal length, and that one: a zoom changes the
+    /// width and not the distance. While it is not known it counts as 1.
+    width: f64,
+    mm: f64,
+    /// How many times wider than the face it is, and how many times higher than wide the face.
+    faces: f64,
+    high: f64,
+    /// The face as it was seen last.
+    face: Face,
+    /// When somebody else was near last, and how many people were in the picture then.
+    crowded: Option<u64>,
+    count: usize,
+}
+
+impl Followed {
+    fn is_crowded(&self, now: u64) -> bool {
+        self.crowded.is_some_and(|at| now < at + HIDDEN_MS)
+    }
+
+    /// Hidden for this long, somebody alike at the same place is taken for them.
+    fn may_have_parted(&self, now: u64) -> bool {
+        self.crowded.is_none_or(|at| now >= at + PARTED_MS)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Body {
+    followed: Option<Followed>,
+    /// Faces of others, and when they were seen last.
+    strangers: Vec<(u64, Face)>,
+}
+
+/// The shared part of two looks, `0..1`.
+fn alike(a: &Look, b: &Look) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a.min(*b)).sum()
+}
+
+/// Whether this face can belong to this body: near its middle and in its upper part.
+fn belongs(face: &Face, body: &Face) -> bool {
+    let top = body.y - body.height / 2.0;
+    (face.x - body.x).abs() < 0.45 * body.width
+        && face.y > top - 0.1 * body.height
+        && face.y < top + 0.5 * body.height
+        && body.width > 1.2 * face.width
+}
+
+/// Whether a face that was at `then` a moment ago can be at `now`.
+fn went(then: &Face, now: &Face) -> bool {
+    let ratio = then.width / now.width;
+    (then.x - now.x).hypot(then.y - now.y) < now.width && ratio.max(1.0 / ratio) < 1.4
+}
+
+fn mix(old: f64, new: f64) -> f64 {
+    old + WEIGHT * (new - old)
+}
+
+impl Body {
+    /// The followed face was seen here: tie it to the body it belongs to. `mm` is the focal
+    /// length, if it is known. Returns whether the body was found.
+    pub fn tie(&mut self, now: u64, face: &Face, people: &[(Face, Look)], mm: Option<f64>) -> bool {
+        // Of two bodies one behind the other, the one that fits the face more tightly.
+        let mine = people
+            .iter()
+            .filter(|(p, _)| belongs(face, p))
+            .min_by(|a, b| a.0.width.total_cmp(&b.0.width));
+        let Some(&(place, look)) = mine else {
+            return false;
+        };
+        let mm = mm.unwrap_or(1.0);
+        let new = Followed {
+            seen: now,
+            place,
+            look,
+            width: place.width / mm,
+            mm,
+            faces: place.width / face.width,
+            high: face.height / face.width,
+            face: *face,
+            crowded: crowd(&place, people).then_some(now),
+            count: people.len(),
+        };
+        let old = self.followed.filter(|f| f.place.shared(&place) > 0.2);
+        self.followed = Some(old.map_or(new, |old| Followed {
+            look: std::array::from_fn(|i| mix(old.look[i], look[i])),
+            faces: mix(old.faces, new.faces),
+            high: mix(old.high, new.high),
+            crowded: new.crowded.or(old.crowded),
+            ..new
+        }));
+        true
+    }
+
+    /// The face is not seen: find the same body among the people.
+    pub fn follow(&mut self, now: u64, people: &[(Face, Look)], mm: Option<f64>) {
+        let Some(mut old) = self.followed else {
+            return;
+        };
+        if now.saturating_sub(old.seen) > KEEP_MS {
+            self.let_go();
+            return;
+        }
+        if crowd(&old.place, people) {
+            old.crowded = Some(now);
+            self.followed = Some(old);
+        }
+        let mm = mm.unwrap_or(old.mm);
+        let away = |p: &Face| (p.x - old.place.x).hypot(p.y - old.place.y) / old.place.width;
+        let near = if people.len() == 1 { ONLY } else { NEAR };
+        let possible: Vec<&(Face, Look)> = people
+            .iter()
+            .filter(|(p, _)| {
+                let ratio = p.width / (old.width * mm);
+                away(p) < near && ratio.max(1.0 / ratio) < OTHER
+            })
+            .collect();
+        // When there is one less than before, they are hidden, or they hide somebody.
+        let hidden = old.is_crowded(now) && people.len() < old.count;
+        let same = |(p, look): &(Face, Look)| away(p) < ALONE && alike(look, &old.look) > ALIKE;
+        if hidden && !(old.may_have_parted(now) && possible.iter().any(|p| same(p))) {
+            self.followed = Some(Followed { seen: now, ..old });
+            return;
+        }
+        let alone = !old.is_crowded(now)
+            && possible.len() == 1
+            && (people.len() == 1 || away(&possible[0].0) < ALONE);
+        let cost = |(p, look): &(Face, Look)| PLACE_WEIGHT * away(p) - alike(look, &old.look);
+        let mine = possible
+            .into_iter()
+            .filter(|(_, look)| alone || alike(look, &old.look) > ALIKE)
+            .min_by(|a, b| cost(a).total_cmp(&cost(b)));
+        if let Some(&(place, look)) = mine {
+            let dt = now.saturating_sub(old.seen) as f64;
+            let share = dt / (WIDTH_MS + dt);
+            let most = FASTEST * old.width * dt / 1000.0;
+            let wider = (share * (place.width / mm - old.width)).clamp(-most, most);
+            self.followed = Some(Followed {
+                seen: now,
+                place,
+                width: old.width + wider,
+                mm,
+                // Beside somebody else it stays the old one, or it would drift to a neighbour.
+                look: if alone {
+                    std::array::from_fn(|i| mix(old.look[i], look[i]))
+                } else {
+                    old.look
+                },
+                count: people.len(),
+                ..old
+            });
+        }
+    }
+
+    /// The operator wants somebody else, or the body is lost.
+    pub fn let_go(&mut self) {
+        self.followed = None;
+        self.strangers.clear();
+    }
+
+    /// Which of the faces is the one of the followed body: at its head, of its size, not on
+    /// somebody else's shoulders, and not one that was beside it a moment ago.
+    pub fn mine(&mut self, now: u64, faces: &[Face], people: &[(Face, Look)]) -> Option<Face> {
+        let f = self.followed?;
+        let width = f.width * f.mm;
+        let strange = self.strangers(now, faces);
+        let own =
+            |face: &Face, p: &Face| p.shared(&f.place) < 0.6 && belongs(face, p) && p.width < width;
+        let mine = faces
+            .iter()
+            .enumerate()
+            .filter(|(i, face)| {
+                let ratio = face.width * f.faces / width;
+                belongs(face, &f.place)
+                    && ratio.max(1.0 / ratio) < GROWN
+                    && !strange.contains(i)
+                    && !people.iter().any(|(p, _)| own(face, p))
+            })
+            .max_by(|a, b| a.1.width.total_cmp(&b.1.width))
+            .map(|(i, face)| (i, *face));
+        let others = faces.iter().enumerate().filter(|(i, face)| {
+            strange.contains(i) || (mine.is_none_or(|m| m.0 != *i) && !belongs(face, &f.place))
+        });
+        let others: Vec<Face> = others.map(|(_, face)| *face).collect();
+        self.others(now, &others);
+        mine.map(|(_, face)| face)
+    }
+
+    /// These faces are somebody else's.
+    pub fn others(&mut self, now: u64, faces: &[Face]) {
+        self.strangers.retain(|(at, then)| {
+            now.saturating_sub(*at) < STRANGER_MS && !faces.iter().any(|f| went(then, f))
+        });
+        self.strangers.extend(faces.iter().map(|f| (now, *f)));
+    }
+
+    /// The faces that strangers have now. Each one has the nearest only.
+    fn strangers(&self, now: u64, faces: &[Face]) -> Vec<usize> {
+        let known = self
+            .strangers
+            .iter()
+            .filter(|(at, _)| now.saturating_sub(*at) < STRANGER_MS);
+        known
+            .filter_map(|(_, then)| {
+                let away = |f: &Face| (f.x - then.x).hypot(f.y - then.y);
+                let near = faces.iter().enumerate().filter(|(_, f)| went(then, f));
+                near.min_by(|a, b| away(a.1).total_cmp(&away(b.1)))
+                    .map(|(i, _)| i)
+            })
+            .collect()
+    }
+
+    /// Whether there is a body to follow.
+    pub fn is_followed(&self) -> bool {
+        self.followed.is_some()
+    }
+
+    /// Whether somebody else was near a moment ago.
+    pub fn is_crowded(&self, now: u64) -> bool {
+        self.followed.is_some_and(|f| f.is_crowded(now))
+    }
+
+    /// The face was found again and nobody looked for the body: it goes with the face.
+    pub fn go_along(&mut self, now: u64, face: &Face) {
+        if let Some(f) = &mut self.followed {
+            let last = f.face;
+            f.place.x += face.x - last.x;
+            f.place.y += face.y - last.y;
+            (f.seen, f.face) = (now, *face);
+        }
+    }
+
+    /// The head of the followed body as a face would be there, if it was found lately.
+    pub fn head(&self, now: u64) -> Option<Face> {
+        let f = self
+            .followed
+            .filter(|f| now.saturating_sub(f.seen) <= KEEP_MS)?;
+        let width = f.width * f.mm / f.faces;
+        // The middle of a face is a little below the top of the head.
+        Some(Face {
+            x: f.place.x,
+            y: f.place.y - f.place.height / 2.0 + 0.9 * width,
+            width,
+            height: f.high * width,
+        })
+    }
+}
+
+/// Whether two or more people are around this place.
+fn crowd(place: &Face, people: &[(Face, Look)]) -> bool {
+    let near = people.iter().filter(|(p, _)| {
+        let away = (p.x - place.x).hypot(p.y - place.y);
+        away < CROSSING * place.width && p.width > 0.5 * place.width
+    });
+    near.count() > 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WHITE: Look = [0.1, 0.1, 0.0, 0.0, 0.1, 0.3, 0.4, 0.0];
+    const DARK: Look = [0.6, 0.3, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+    fn person(x: f64, width: f64) -> Face {
+        Face {
+            x,
+            y: 600.0,
+            width,
+            height: 900.0,
+        }
+    }
+
+    fn face(x: f64) -> Face {
+        Face {
+            x,
+            y: 270.0,
+            width: 130.0,
+            height: 170.0,
+        }
+    }
+
+    fn tied() -> Body {
+        let mut body = Body::default();
+        // Somebody else is in the picture, but not near.
+        let people = [(person(100.0, 560.0), DARK), (person(1000.0, 560.0), WHITE)];
+        body.tie(0, &face(1010.0), &people, None);
+        body
+    }
+
+    #[test]
+    fn turned_away_the_same_body_is_followed_among_others() {
+        let mut body = tied();
+        // They walk to the side past somebody in dark clothes and get smaller.
+        for i in 1..20_u32 {
+            let step = f64::from(i);
+            let mine = person(1000.0 - 30.0 * step, 560.0 - 8.0 * step);
+            let people = [(person(620.0, 520.0), DARK), (mine, WHITE)];
+            body.follow(u64::from(i) * 260, &people, None);
+            let head = body.head(u64::from(i) * 260).unwrap();
+            assert!((head.x - mine.x).abs() < 1.0, "step {i}: {}", head.x);
+        }
+        let head = body.head(19 * 260).unwrap();
+        assert!((90.0..125.0).contains(&head.width), "{}", head.width);
+    }
+
+    #[test]
+    fn from_the_dark_into_the_light_it_is_the_same_person_when_alone() {
+        let mut body = tied();
+        for i in 1..=8 {
+            body.follow(i * 260, &[(person(1020.0, 560.0), DARK)], None);
+        }
+        assert!(body.head(8 * 260).is_some());
+    }
+
+    #[test]
+    fn alone_in_the_picture_they_may_jump_when_the_camera_turns() {
+        let mut body = tied();
+        body.follow(260, &[(person(300.0, 500.0), WHITE)], None);
+        assert_eq!(body.head(260).unwrap().x, 300.0);
+        // With somebody else in the picture nobody knows who it is.
+        let mut body = tied();
+        let two = [
+            (person(300.0, 500.0), WHITE),
+            (person(1700.0, 500.0), WHITE),
+        ];
+        body.follow(260, &two, None);
+        assert_eq!(body.head(260).unwrap().x, 1000.0);
+    }
+
+    #[test]
+    fn a_crowd_of_backs_does_not_take_over() {
+        let mut body = tied();
+        let crowd: Vec<_> = (0..8)
+            .map(|i| (person(f64::from(i) * 240.0, 230.0), WHITE))
+            .collect();
+        for i in 1..10 {
+            body.follow(i * 260, &crowd, None);
+        }
+        assert_eq!(body.head(9 * 260), None);
+    }
+
+    #[test]
+    fn only_a_face_of_that_body_is_the_same_person() {
+        let mut body = tied();
+        body.follow(260, &[(person(1100.0, 500.0), WHITE)], None);
+        assert!(body.mine(260, &[face(1150.0)], &[]).is_some());
+        assert_eq!(body.mine(260, &[face(500.0)], &[]), None);
+        let low = Face {
+            y: 900.0,
+            ..face(1100.0)
+        };
+        assert_eq!(body.mine(260, &[low], &[]), None);
+        body.let_go();
+        assert_eq!(body.mine(260, &[face(1150.0)], &[]), None);
+    }
+
+    #[test]
+    fn a_strange_face_over_the_shoulder_is_not_the_same_person() {
+        let mut body = tied();
+        let me = (person(1000.0, 560.0), WHITE);
+        body.follow(260, &[me], None);
+        // Somebody far behind, and somebody of the same size with a body of their own.
+        let small = Face {
+            width: 50.0,
+            height: 65.0,
+            ..face(1150.0)
+        };
+        assert_eq!(body.mine(260, &[small], &[me]), None);
+        let other = (person(1230.0, 420.0), DARK);
+        assert_eq!(body.mine(260, &[face(1200.0)], &[me, other]), None);
+        assert!(body.mine(260, &[face(1030.0)], &[me, other]).is_some());
+    }
+
+    #[test]
+    fn one_missed_detection_before_the_turn_does_not_lose_the_body() {
+        let mut body = tied();
+        // The face walks on for two seconds and its body is not found in that time.
+        for i in 1..=8 {
+            body.go_along(i * 260, &face(1010.0 + 40.0 * i as f64));
+        }
+        let people = [
+            (person(1330.0, 560.0), WHITE),
+            (person(960.0, 560.0), WHITE),
+        ];
+        body.follow(9 * 260, &people, None);
+        assert_eq!(body.head(9 * 260).unwrap().x, 1330.0);
+    }
+
+    /// Somebody of the same size walks past in front of the turned preacher and hides them.
+    /// Returns where the head was thought to be.
+    fn crossing(clothes: Look, step: f64, faces: bool) -> Vec<f64> {
+        let mut body = tied();
+        let steps = (1700.0 / step) as u32;
+        let heads = (1..=steps).map(|i| {
+            let now = u64::from(i) * 260;
+            let x = 100.0 + step * f64::from(i);
+            let (me, other) = ((person(1000.0, 560.0), WHITE), (person(x, 600.0), clothes));
+            let hidden = (x - 1000.0).abs() < 280.0;
+            let people = if hidden { vec![other] } else { vec![me, other] };
+            body.follow(now, &people, None);
+            if faces {
+                assert_eq!(body.mine(now, &[face(x)], &people), None, "at {x}");
+            }
+            body.head(now).map_or(f64::NAN, |h| h.x)
+        });
+        heads.collect()
+    }
+
+    #[test]
+    fn somebody_who_crosses_in_front_does_not_take_over() {
+        for clothes in [DARK, WHITE] {
+            for step in [40.0, 65.0, 100.0] {
+                for faces in [false, true] {
+                    let heads = crossing(clothes, step, faces);
+                    let right = heads.iter().all(|x| (x - 1000.0).abs() < 1.0);
+                    assert!(right, "{step} {faces}: {heads:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn walking_away_from_somebody_who_stays_it_is_followed() {
+        for gap in [0.6, 1.0, 1.3] {
+            for clothes in [DARK, WHITE] {
+                let mut body = tied();
+                let other = (person(1000.0 + gap * 560.0, 560.0), clothes);
+                for i in 1..=12_u32 {
+                    let x = 1000.0 - 60.0 * f64::from(i);
+                    let now = u64::from(i) * 260;
+                    body.follow(now, &[(person(x, 560.0), WHITE), other], None);
+                    let head = body.head(now).unwrap().x;
+                    assert!((head - x).abs() < 1.0, "{gap}: {head} {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn somebody_who_stops_in_front_is_not_followed_when_they_go_on() {
+        let mut body = tied();
+        let me = (person(1000.0, 560.0), WHITE);
+        body.follow(260, &[me, (person(400.0, 560.0), DARK)], None);
+        // For eight seconds they hide the preacher, then they walk on.
+        for i in 2..=32 {
+            body.follow(i * 260, &[(person(1000.0, 570.0), DARK)], None);
+        }
+        for i in 33..=45_u32 {
+            let x = 1000.0 + 70.0 * f64::from(i - 32);
+            let other = (person(x, 570.0), DARK);
+            let people = if x < 1280.0 {
+                vec![other]
+            } else {
+                vec![me, other]
+            };
+            body.follow(u64::from(i) * 260, &people, None);
+        }
+        assert_eq!(body.head(45 * 260).map(|h| h.x), Some(1000.0));
+    }
+
+    #[test]
+    fn a_zoom_changes_the_width_and_not_the_distance() {
+        let mut body = Body::default();
+        let people = [(person(1000.0, 560.0), WHITE)];
+        body.tie(0, &face(1010.0), &people, Some(100.0));
+        for i in 1..=8_u32 {
+            let mm = 100.0 + 12.5 * f64::from(i);
+            let people = [(person(1000.0, 5.6 * mm), WHITE)];
+            body.follow(u64::from(i) * 260, &people, Some(mm));
+            let size = body.head(u64::from(i) * 260).unwrap().width / mm;
+            assert!((size / 1.3 - 1.0).abs() < 0.03, "{mm}: {size}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_is_gone_is_lost_after_a_while() {
+        let mut body = tied();
+        for i in 1..=5 {
+            body.follow(i * 260, &[], None);
+        }
+        assert!(body.head(1300).is_some());
+        assert_eq!(body.head(1600), None);
+    }
+}

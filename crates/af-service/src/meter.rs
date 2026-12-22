@@ -12,8 +12,8 @@ const SHARPER: f64 = 0.1;
 const SURE_MS: u64 = 700;
 /// How fast a face with less detail than the one before is learnt meanwhile.
 const LEARN_MS: f64 = 4000.0;
-/// No face is sharp with less than this. A usual one in focus has 30.
-const LEAST: f64 = 10.0;
+/// No face is sharp with less than this. A usual one in focus has 20, a blurred one 0 to 1.
+const LEAST: f64 = 8.0;
 /// Turned by hand: a peak is a rise by this factor and then a fall by it. Less may be noise, or a
 /// turn to and fro in a blurred picture.
 const PEAK: f64 = 2.0;
@@ -27,12 +27,9 @@ const UNSEEN_MS: u64 = 30_000;
 /// half of the sharpness is lost. Not less than a step of the lens.
 const BEYOND: f64 = 0.005;
 const STEP: f64 = 0.0008;
-/// Bigger faces show coarser detail, as in af-core's guide.
-const SIZE_POWER: f64 = 1.5;
-
 #[derive(Debug, Default)]
 pub struct Meter {
-    /// Logarithm of the sharpness, as if the face had the size 1.
+    /// Logarithm of the sharpness.
     shown: Option<f64>,
     /// The same of what is known as sharp.
     sharp: Option<f64>,
@@ -93,16 +90,15 @@ impl Meter {
     pub fn read(&mut self, now: u64, frame: &Frame, coarser: f64, sure: bool) {
         self.gone_since = None;
         let dt = self.last.replace(now).map_or(0, |l| now.saturating_sub(l)) as f64;
-        let Some(size) = frame.size.filter(|s| s.is_finite() && *s > 0.0) else {
+        if !frame.size.is_some_and(|s| s.is_finite() && s > 0.0) {
             // Nothing tells what would be sharp.
             *self = Self::default();
             return;
-        };
-        let grown = SIZE_POWER * size.ln() + coarser.ln();
-        let seen = frame.sharpness.max(1.0).ln() + grown;
+        }
+        let seen = frame.sharpness.max(1.0).ln() + coarser.ln();
         let shown = self.shown.map_or(seen, |old| old + WEIGHT * (seen - old));
         self.shown = Some(shown);
-        self.least = LEAST.ln() + grown;
+        self.least = LEAST.ln() + coarser.ln();
         if let Some(sharp) = &mut self.sharp
             && shown > *sharp
         {
@@ -128,10 +124,10 @@ impl Meter {
             self.sharp = None;
         }
         self.read(now, frame, 1.0, false);
-        let Some(size) = frame.size.filter(|_| self.shown.is_some()) else {
+        if self.shown.is_none() {
             return;
-        };
-        let seen = frame.sharpness.max(1.0).ln() + SIZE_POWER * size.ln();
+        }
+        let seen = frame.sharpness.max(1.0).ln();
         let turn = self.turn.get_or_insert(Turn {
             quick: seen,
             low: seen,
@@ -173,6 +169,16 @@ impl Meter {
                 }
             }
         }
+    }
+
+    /// Take a picture of the person turned away. It never says how sharp the face can be.
+    pub fn read_back(&mut self, now: u64, frame: &Frame) {
+        let sharp = self.sharp;
+        self.read(now, frame, 1.0, false);
+        if let (Some(shown), Some(sharp)) = (&mut self.shown, sharp) {
+            *shown = shown.min(sharp);
+        }
+        self.sharp = sharp;
     }
 
     /// A picture without a face. What is sharp stays known: autofocus learns another person by

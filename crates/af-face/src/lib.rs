@@ -3,6 +3,8 @@
 //! On the cam5 test pictures of 20.12.2026, grey and at this size, every whole face scored
 //! 0.78-0.90, a blurred half face about 0.3 and a picture without a face below 0.1.
 
+pub mod person;
+
 use af_core::target::Face;
 use std::io::Cursor;
 use std::sync::Arc;

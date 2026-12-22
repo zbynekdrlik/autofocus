@@ -13,6 +13,8 @@ static PORTRAIT: &[u8] = include_bytes!("../../af-face/tests/astronaut_320x180.g
 struct Photo {
     shift: usize,
     black: bool,
+    /// Something dark is in front of the face.
+    faceless: bool,
     copied: Vec<Region>,
 }
 
@@ -26,6 +28,12 @@ impl Picture for Photo {
                 let x = (x + self.shift) / 6;
                 if self.black || x >= 320 {
                     0
+                } else if self.faceless
+                    && ((x as f64 - 179.0) / 22.0).powi(2)
+                        + ((y as f64 / 6.0 - 42.0) / 28.0).powi(2)
+                        < 1.0
+                {
+                    40
                 } else {
                     PORTRAIT[y / 6 * 320 + x]
                 }
@@ -39,6 +47,7 @@ fn photo() -> Photo {
     Photo {
         shift: 0,
         black: false,
+        faceless: false,
         copied: Vec::new(),
     }
 }
@@ -84,7 +93,8 @@ fn without_a_face_it_measures_nothing() {
     measured(eye.look(300, &mut photo, &config).unwrap());
     // The place where the face was is still measured: there is nothing sharp.
     let nobody = Sight::no_face(Some(0.0));
-    assert_eq!(eye.look(900, &mut photo, &config).unwrap(), nobody);
+    // Not for the first moments: until then the body may only be hidden.
+    assert_eq!(eye.look(2400, &mut photo, &config).unwrap(), nobody);
 }
 
 #[test]
@@ -162,4 +172,39 @@ fn in_a_fixed_area_the_button_does_nothing() {
     assert_eq!(photo.copied, [area, area]);
     // Used up, not kept for the time when faces are followed again.
     assert_eq!(faces.pressed(), 0);
+}
+
+#[test]
+fn without_the_face_the_same_person_is_followed_by_the_body() {
+    let faces = Faces::default();
+    let (mut eye, mut photo) = (Eye::new(faces.clone()).unwrap(), photo());
+    let config = Config::default();
+    let mut size = 0.0;
+    for i in 0..5 {
+        size = measured(eye.look(i * 300, &mut photo, &config).unwrap())
+            .size
+            .unwrap();
+    }
+    photo.faceless = true;
+    let mut turned = 0;
+    for i in 5..25 {
+        match eye.look(i * 300, &mut photo, &config).unwrap() {
+            Sight::Back(frame) => {
+                turned += 1;
+                assert!(
+                    (frame.size.unwrap() / size - 1.0).abs() < 0.25,
+                    "{frame:?} {size}"
+                );
+                assert!(frame.sharpness > 5.0, "{frame:?}");
+            }
+            Sight::Measured(_) => assert!(i < 8, "{i}"),
+            nothing => panic!("{i}: {nothing:?}"),
+        }
+    }
+    assert!(turned >= 17, "{turned}");
+    assert_eq!(faces.counted().1, None);
+    // The face is back: the same person at once.
+    photo.faceless = false;
+    measured(eye.look(25 * 300, &mut photo, &config).unwrap());
+    assert_eq!(faces.counted().1, Some(0));
 }

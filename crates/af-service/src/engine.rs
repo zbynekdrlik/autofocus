@@ -59,6 +59,11 @@ const MAX_GAP_MS: u64 = 250;
 /// The picture is so much older than the position that is read with it (measured: 65-104 ms),
 /// and the meter smooths over about one more picture.
 const PICTURE_MS: u64 = 85 + 33;
+/// A lens that moved by less than this since the last reading has only not taken the command: it
+/// is deaf during a zoom that is too small for the camera to tell. After so many times something
+/// else is wrong, and it is left alone.
+const DEAF_DRIFT: f64 = 0.003;
+const DEAF_TIMES: u32 = 40;
 /// The lens settles within 0.0001 of a command and its smallest step is 0.0006. A bigger
 /// difference means that somebody else moved it.
 const MOVED: f64 = 0.0015;
@@ -68,6 +73,12 @@ pub struct Engine<L> {
     pilot: Pilot,
     on: bool,
     focus: Option<f64>,
+    /// The position as it was read last, and how often in a row the lens has not gone where it was
+    /// sent.
+    real: Option<f64>,
+    deaf: u32,
+    /// The commands since then.
+    sent: Vec<f64>,
     last_frame: Option<u64>,
     last_move: u64,
     /// A command that has to wait for [`COMMAND_GAP_MS`].
@@ -108,8 +119,12 @@ pub struct Engine<L> {
     /// While it is off: when the lens was where, and when it is read again.
     seen: VecDeque<(u64, f64)>,
     next_look: u64,
+    /// The last answer with the position came late.
+    slow: bool,
     /// The last picture had no face.
     lost: bool,
+    /// It showed the person turned away.
+    turned: bool,
     moves: u64,
     problem: Option<String>,
 }
@@ -121,6 +136,9 @@ impl<L: Lens> Engine<L> {
             pilot: Pilot::new(config),
             on: false,
             focus: None,
+            real: None,
+            deaf: 0,
+            sent: Vec::new(),
             last_frame: None,
             last_move: 0,
             waiting: None,
@@ -144,7 +162,9 @@ impl<L: Lens> Engine<L> {
             meter: Meter::default(),
             seen: VecDeque::new(),
             next_look: 0,
+            slow: false,
             lost: false,
+            turned: false,
             moves: 0,
             problem: None,
         }
@@ -184,7 +204,10 @@ impl<L: Lens> Engine<L> {
         let position = self.lens.position();
         // A relay that hangs may hold up only a tenth of the pictures.
         let took = asked.elapsed().as_millis() as u64;
-        let pause = if took > SLOW_MS || position.is_err() {
+        let slow = took > SLOW_MS;
+        // One late answer may be this busy box, two are the relay.
+        let hangs = std::mem::replace(&mut self.slow, slow) && slow;
+        let pause = if hangs || position.is_err() {
             tracing::warn!(
                 took,
                 failed = position.is_err(),
@@ -242,15 +265,17 @@ impl<L: Lens> Engine<L> {
                     self.meter
                         .read_by_hand(now, &frame, self.lens_in_picture(now));
                 }
-                Sight::NoFace { .. } => self.meter.no_face(now),
+                // The operator sees a back, and only a face shows how sharp it can be.
+                Sight::Back(_) | Sight::NoFace { .. } => self.meter.no_face(now),
             }
             return;
         }
         self.sharpness = match sight {
-            Sight::Measured(frame) => Some(frame.sharpness),
+            Sight::Measured(frame) | Sight::Back(frame) => Some(frame.sharpness),
             Sight::NoFace { .. } => None,
         };
         self.lost = matches!(sight, Sight::NoFace { .. });
+        self.turned = matches!(sight, Sight::Back(_));
         let back = self.last_frame.is_some_and(|last| now < last);
         let gap = self.last_frame.map_or(0, |last| now.abs_diff(last));
         if back || gap > BREAK_MS {
@@ -263,7 +288,7 @@ impl<L: Lens> Engine<L> {
         }
         self.last_frame = Some(now);
         let zoom = match sight {
-            Sight::Measured(frame) => frame.zoom,
+            Sight::Measured(frame) | Sight::Back(frame) => frame.zoom,
             Sight::NoFace { zoom, .. } => zoom,
         };
         if let Some(zoom) = zoom {
@@ -285,6 +310,7 @@ impl<L: Lens> Engine<L> {
                     tracing::info!(sharpness, size, zoom, focus = self.focus, "sharp face");
                 }
             }
+            Sight::Back(frame) => self.meter.read_back(now, &frame),
             Sight::NoFace { .. } => self.meter.no_face(now),
         }
         if now < self.hands_off_until {
@@ -327,6 +353,13 @@ impl<L: Lens> Engine<L> {
                     self.pilot.resume(self.waiting.unwrap_or(focus));
                 }
                 self.pilot.on_frame(now, frame, focus)
+            }
+            Sight::Back(mut frame) => {
+                frame.zooming |= ignored;
+                if std::mem::take(&mut self.no_face) {
+                    self.pilot.resume(self.waiting.unwrap_or(focus));
+                }
+                self.pilot.on_back(now, frame)
             }
             Sight::NoFace {
                 detail, zooming, ..
@@ -453,6 +486,7 @@ impl<L: Lens> Engine<L> {
             Ok(()) => {
                 tracing::debug!(target, "focus moved");
                 self.focus = Some(target);
+                self.sent.push(target);
                 if self.just_zoomed(now) {
                     self.next_read = self.next_read.min(now + READABLE_MS);
                     self.untaken = Some(target);
@@ -477,6 +511,7 @@ impl<L: Lens> Engine<L> {
             focus: self.focus,
             sharpness: self.sharpness,
             quality: self.meter.quality(),
+            turned: self.turned,
             moves: self.moves,
             problem: self.problem.clone(),
         }
@@ -498,8 +533,21 @@ impl<L: Lens> Engine<L> {
             }
         };
         self.problem = None;
-        let by_itself = self.focus.is_some_and(|f| (real - f).abs() > MOVED)
-            && self.lens_went_by_itself(now, real);
+        let elsewhere = self.focus.is_some_and(|f| (real - f).abs() > MOVED);
+        // It stands where it stood before one of the commands since the last reading. A hand would
+        // have moved it.
+        let old = self.real.replace(real);
+        let sent = std::mem::take(&mut self.sent);
+        let target = self.focus.unwrap_or(real);
+        let stood = !sent.is_empty()
+            && old.iter().chain(&sent).any(|at| {
+                // Clearly nearer to there than to where it was sent: a slow hand is not.
+                let off = (at - real).abs();
+                off < DEAF_DRIFT && off < 0.5 * (target - real).abs()
+            });
+        self.deaf = if elsewhere && stood { self.deaf + 1 } else { 0 };
+        let by_itself =
+            elsewhere && ((stood && self.deaf < DEAF_TIMES) || self.lens_went_by_itself(now, real));
         match self.focus {
             Some(expected) if (real - expected).abs() <= MOVED => {
                 self.find_base(now, real);
@@ -565,12 +613,16 @@ impl<L: Lens> Engine<L> {
         self.waiting = None;
         self.no_face = false;
         self.focus = None;
+        self.real = None;
+        self.deaf = 0;
+        self.sent.clear();
         self.base = None;
         self.untaken = None;
         self.ignored = false;
         self.sharpness = None;
         self.meter.lose();
         self.lost = false;
+        self.turned = false;
         self.last_frame = None;
         self.next_read = 0;
     }

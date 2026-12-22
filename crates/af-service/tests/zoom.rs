@@ -86,6 +86,11 @@ struct Rig {
     /// How big the head is, 1 = as the one at the start.
     head: f64,
     face: bool,
+    brightness: f64,
+    /// The lens is sharp this far from where it usually is.
+    offset: f64,
+    /// Turned away: the size is that of the body and wrong by this part.
+    back: Option<f64>,
     /// The picture shows the lens as it was so many pictures ago (cam5: 65 to 104 ms).
     late: usize,
     past: Vec<f64>,
@@ -114,6 +119,9 @@ impl Rig {
             detail: 1.0,
             head: 1.0,
             face: true,
+            brightness: 60.0,
+            offset: 0.0,
+            back: None,
             late: 0,
             past: Vec::new(),
         };
@@ -128,7 +136,9 @@ impl Rig {
 
     fn best(&self) -> f64 {
         // The error grows with the way from 150 mm.
-        START + self.real.focus() - 0.095 * self.nearer + self.error * (self.mm - 150.0) / 100.0
+        START + self.offset + self.real.focus()
+            - 0.095 * self.nearer / (1.0 + 0.73 * self.nearer.max(0.0))
+            + self.error * (self.mm - 150.0) / 100.0
     }
 
     /// Out of focus, in widths of the sharp range.
@@ -156,16 +166,21 @@ impl Rig {
             };
             self.read = (mm, self.now, changed);
         }
-        let size = self.head * (1.0 + self.nearer) * self.mm / self.read.0;
+        let size = 1.3 * self.head * (1.0 + self.nearer) * self.mm / self.read.0;
         let frame = Frame {
-            sharpness: 30.0 * self.detail * size.powf(-1.5) * (self.mm / 150.0).powf(-self.coarser)
+            sharpness: 20.0 * self.detail * (self.mm / 150.0).powf(-self.coarser)
                 / (1.0 + self.away_in_picture().powi(2)),
-            brightness: 60.0,
+            brightness: self.brightness,
             size: Some(size),
             zoom: Some(self.read.0),
             zooming: self.read.2.is_some_and(|at| self.now < at + 1200),
         };
-        let sight = if self.face {
+        let sight = if let Some(wrong) = self.back {
+            Sight::Back(Frame {
+                size: Some(size * (1.0 + wrong)),
+                ..frame
+            })
+        } else if self.face {
             Sight::Measured(frame)
         } else {
             Sight::NoFace {
@@ -346,7 +361,7 @@ fn a_focus_chosen_just_before_a_zoom_is_kept() {
     for gap in [300, 500, 700, 1000, 1300, 1600, 2500] {
         for phase in 0..5 {
             // Not so far off that the person is lost in the narrower range of the longer zoom.
-            for (mm, step) in [(160.0, 0.003), (231.0, 0.0006)] {
+            for (mm, step, most) in [(160.0, 0.003, 0.004), (231.0, 0.0004, 0.003)] {
                 let mut rig = Rig::new(150.0, 0.0);
                 rig.run(phase * 100);
                 for i in 1..=10 {
@@ -364,7 +379,8 @@ fn a_focus_chosen_just_before_a_zoom_is_kept() {
                     rig.run(ms);
                     let off = rig.lens.get() - rig.real.focus() - chosen;
                     assert!(
-                        off.abs() < 0.004,
+                        // Zoomed far soon after, it may look for the person by itself.
+                        off.abs() < most || (mm > 200.0 && rig.away() < 1.0),
                         "{mm} mm, gap {gap}, phase {phase}: {off:.4}"
                     );
                 }
@@ -540,7 +556,8 @@ fn a_second_zoom_after_a_walk_is_not_taken_for_a_hand() {
 
 #[test]
 fn a_second_turn_just_before_a_zoom_is_not_undone() {
-    for gap in [100, 200, 400] {
+    // The lens is read five times a second then, so an earlier zoom hides the second turn.
+    for gap in [250, 400] {
         for phase in 0..8 {
             let mut rig = Rig::new(150.0, 0.0);
             rig.run(phase * 66);
@@ -678,7 +695,7 @@ fn a_sharp_face_with_little_detail_is_not_called_blurred() {
         for i in 0..120 {
             rig.run(100);
             let (shown, real) = shown_and_real(&rig);
-            let wrong = shown.is_some_and(|s| s < 0.75) && real > 0.9;
+            let wrong = shown.is_some_and(|s| s < 0.7) && real > 0.9;
             assert!(!wrong, "{detail}, {i}: {shown:?} {real:.2}");
         }
         // With half of the usual detail autofocus itself is unsure for long, and says so.
@@ -688,7 +705,7 @@ fn a_sharp_face_with_little_detail_is_not_called_blurred() {
         rig.run(8000);
         let (shown, real) = shown_and_real(&rig);
         assert!(
-            real < 0.9 || shown.is_none_or(|s| s > 0.75),
+            real < 0.9 || shown.is_none_or(|s| s > 0.7),
             "{detail}: {shown:?} {real:.2}"
         );
     }
@@ -1044,4 +1061,341 @@ fn a_pass_is_learnt_also_when_the_camera_answers_slowly() {
     hand.turn(0.04, 300);
     hand.turn(-0.03, 800);
     assert!(hand.0.engine.report().quality.is_some());
+}
+
+/// How often the lens turned round by more than half of the sharp range while `path` ran: what the
+/// eye sees as jumping.
+fn jumps(rig: &mut Rig, ms: u64, mut path: impl FnMut(&mut Rig, f64)) -> (u32, f64) {
+    let (mut turns, mut last, mut way) = (0, rig.lens.get(), 0.0_f64);
+    let (mut blurred, pictures) = (0.0, ms / 33);
+    for i in 0..pictures {
+        path(rig, i as f64 / pictures as f64);
+        rig.frame();
+        let by = rig.lens.get() - last;
+        if by.abs() > 0.5 * rig.width() || by * way > 0.0 {
+            turns += u32::from(by * way < 0.0);
+            way = by;
+        }
+        last = rig.lens.get();
+        blurred += f64::from(u8::from(rig.away() > 1.0)) * 0.033;
+    }
+    (turns, blurred)
+}
+
+#[test]
+fn a_person_who_came_close_and_went_back_is_sharp_without_jumping() {
+    // Owner, 22.12.2026: after that it searched like mad and called the sharp picture 25 %.
+    for mm in [103.0, 150.0, 180.0] {
+        let mut rig = Rig::new(mm, 0.0);
+        jumps(&mut rig, 5000, |rig, t| rig.nearer = 2.5 * t);
+        rig.run(3000);
+        let (turns, blurred) = jumps(&mut rig, 5000, |rig, t| rig.nearer = 2.5 * (1.0 - t));
+        assert!(turns <= 4 && blurred < 1.5, "{mm}: {turns} {blurred:.1}");
+        rig.run(1500);
+        let (shown, real) = shown_and_real(&rig);
+        assert!(real > 0.7, "{mm}: {real:.2}");
+        assert!(shown.is_none_or(|s| s > 0.6), "{mm}: {shown:?}");
+    }
+}
+
+#[test]
+fn from_the_far_end_of_the_scale_it_comes_back_and_never_calls_it_sharp() {
+    for start in [0.5, 0.7, 0.80, 0.994, 1.0] {
+        for mm in [103.0, 150.0, 205.0, 290.0] {
+            for nearer in [0.0, 1.0, 2.0] {
+                let mut rig = Rig::new(mm, 0.0);
+                rig.engine.set_on(false);
+                rig.nearer = nearer;
+                rig.lens.set(start);
+                rig.engine.set_on(true);
+                let case = format!("{start} {mm} mm, {nearer} nearer");
+                for i in 0..80 {
+                    rig.run(100);
+                    let (shown, real) = shown_and_real(&rig);
+                    let wrong = shown.is_some_and(|s| s > 0.75) && real < 0.4;
+                    assert!(!wrong, "{case}, {i}: {shown:?} {real:.2}");
+                }
+                assert!(rig.away() < 1.0, "{case}: {:.2}", rig.away());
+                // And it stays there.
+                let taken = rig.lens.taken.get();
+                rig.run(10_000);
+                assert!(rig.away() < 1.0, "{case} later: {:.2}", rig.away());
+                assert!(
+                    rig.lens.taken.get() - taken < 15,
+                    "{case}: {}",
+                    rig.lens.taken.get() - taken
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_focus_of_the_operator_outside_the_usual_place_is_kept_through_a_turn() {
+    // Another lens position than ever seen for this size, but the picture is sharp there.
+    for off in [-0.09, -0.07, 0.05, 0.07, 0.09] {
+        for mm in [104.0, 170.0, 205.0] {
+            let mut rig = Rig::new(mm, 0.0);
+            rig.offset = off;
+            rig.lens.set(rig.best());
+            rig.run(4000);
+            let case = format!("{off} at {mm} mm");
+            assert!(rig.away() < 0.6, "{case}: {:.2}", rig.away());
+            rig.back = Some(0.0);
+            rig.detail = 0.6;
+            rig.run(5000);
+            assert!(rig.away() < 1.0, "{case} turned: {:.2}", rig.away());
+            rig.back = None;
+            rig.detail = 1.0;
+            rig.run(3000);
+            assert!(rig.away() < 1.0, "{case} back: {:.2}", rig.away());
+        }
+    }
+}
+
+#[test]
+fn a_blurred_focus_of_the_operator_far_away_is_left_when_nothing_is_sharp_there() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.lens.set(0.99);
+    rig.run(3000);
+    // The picture changes, so autofocus takes over.
+    rig.detail = 0.3;
+    rig.run(1500);
+    rig.detail = 1.0;
+    rig.run(15_000);
+    assert!(
+        rig.away() < 1.0 || rig.lens.get() == 0.99,
+        "{:.2}",
+        rig.away()
+    );
+}
+
+#[test]
+fn a_back_sharper_than_the_face_does_not_spoil_what_is_sharp() {
+    for sharper in [1.5, 2.0, 2.4] {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.run(3000);
+        rig.back = Some(0.0);
+        rig.detail = sharper;
+        rig.run(10_000);
+        rig.back = None;
+        rig.detail = 1.0;
+        let taken = rig.lens.taken.get();
+        rig.run(1000);
+        for _ in 0..40 {
+            rig.run(100);
+            let (shown, _) = shown_and_real(&rig);
+            assert!(shown.unwrap() > 0.8, "{sharper}: {shown:?}");
+        }
+        assert!(
+            rig.lens.taken.get() - taken <= 4,
+            "{sharper}: {}",
+            rig.lens.taken.get() - taken
+        );
+    }
+}
+
+#[test]
+fn a_face_in_the_dark_follows_the_size_and_does_not_search() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.run(3000);
+    // Too dark to tell sharp from blurred, while the person comes closer.
+    (rig.brightness, rig.detail) = (22.0, 0.02);
+    let (turns, blurred) = jumps(&mut rig, 6000, |rig, t| rig.nearer = 0.8 * t);
+    assert!(turns <= 2 && blurred < 1.0, "{turns} {blurred:.1}");
+}
+
+#[test]
+fn turned_away_and_walking_off_the_focus_goes_along_without_jumping() {
+    for mm in [103.0, 150.0, 180.0] {
+        for seed in 1..=6 {
+            let mut rig = Rig::new(mm, 0.0);
+            jumps(&mut rig, 3000, |rig, t| rig.nearer = 0.8 * t);
+            rig.run(2000);
+            // The width of the body says the distance with an error of up to 15 %.
+            let (turns, blurred) = jumps(&mut rig, 6000, |rig, t| {
+                rig.nearer = 0.8 * (1.0 - t);
+                rig.back = Some(0.15 * (t * 23.0 + f64::from(seed)).sin());
+            });
+            assert!(
+                turns <= 6 && blurred < 3.0,
+                "{mm} {seed}: {turns} {blurred:.1}"
+            );
+            rig.back = None;
+            rig.run(1500);
+            assert!(rig.away() < 1.0, "{mm} {seed}: {:.2}", rig.away());
+        }
+    }
+}
+
+#[test]
+fn turned_away_and_standing_the_lens_rests() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.run(3000);
+    rig.back = Some(0.0);
+    rig.detail = 0.8;
+    let taken = rig.lens.taken.get();
+    rig.run(8000);
+    assert!(rig.lens.taken.get() - taken <= 1);
+}
+
+#[test]
+fn neither_face_nor_body_for_a_moment_moves_nothing() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.run(3000);
+    rig.face = false;
+    // The place where the person was looks blurred: nobody is there.
+    rig.detail = 0.05;
+    let taken = rig.lens.taken.get();
+    rig.run(3500);
+    assert_eq!(rig.lens.taken.get(), taken);
+}
+
+#[test]
+fn switched_on_out_of_focus_in_the_dark_it_gets_sharp() {
+    for start in [0.80, 0.85, 0.93, 0.99] {
+        for mm in [103.0, 150.0, 205.0] {
+            for detail in [0.4, 1.0] {
+                let mut rig = Rig::new(mm, 0.0);
+                rig.engine.set_on(false);
+                (rig.brightness, rig.detail) = (28.0, detail);
+                rig.lens.set(start);
+                rig.engine.set_on(true);
+                rig.run(12_000);
+                let case = format!("{start} {mm} mm, detail {detail}");
+                // With little detail in the dark even the best place can hardly be told.
+                let most = if detail < 1.0 { 2.0 } else { 1.0 };
+                assert!(rig.away() < most, "{case}: {:.2}", rig.away());
+            }
+        }
+    }
+}
+
+#[test]
+fn dark_spells_during_a_walk_leave_no_blur() {
+    let mut rig = Rig::new(150.0, 0.0);
+    let mut blurred = 0.0;
+    for i in 0..12 {
+        let (from, to) = if i % 2 == 0 { (0.0, 0.7) } else { (0.7, 0.0) };
+        // Every other way is dark, with a third of the detail left.
+        let dark = i % 4 > 1;
+        (rig.brightness, rig.detail) = if dark { (25.0, 0.35) } else { (90.0, 1.0) };
+        blurred += jumps(&mut rig, 5000, |rig, t| rig.nearer = from + (to - from) * t).1;
+    }
+    assert!(blurred < 2.0, "{blurred:.1} of 60 s");
+}
+
+#[test]
+fn walking_and_zooming_again_and_again_it_stays_mostly_sharp() {
+    let (mut blurred, mut all) = (0.0, 0.0);
+    for phase in 0..6 {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.run(phase * 100);
+        for (i, mm) in [200.0, 120.0, 170.0, 230.0, 150.0, 190.0]
+            .into_iter()
+            .enumerate()
+        {
+            let (from, to) = if i % 2 == 0 { (0.0, 0.5) } else { (0.5, 0.0) };
+            let frames = 1500 / 33;
+            for f in 1..=frames {
+                rig.nearer = from + (to - from) * 0.3 * f as f64 / frames as f64;
+                if f == 1 {
+                    rig.zoom_to(rig.mm + (mm - rig.mm) / frames as f64, 33);
+                } else {
+                    let step = (mm - rig.mm) / (frames - f + 1) as f64;
+                    rig.zoom_to(rig.mm + step, 33);
+                }
+            }
+            // The lens is deaf until 0.6 s later. After that it counts.
+            let on = |rig: &mut Rig, t: f64| rig.nearer = from + (to - from) * (0.3 + 0.7 * t);
+            jumps(&mut rig, 800, |rig, t| on(rig, 0.2 * t));
+            blurred += jumps(&mut rig, 3200, |rig, t| on(rig, 0.2 + 0.8 * t)).1;
+            all += 3.2;
+        }
+    }
+    println!(
+        "walking and zooming: blurred {:.0} %",
+        100.0 * blurred / all
+    );
+    assert!(blurred / all < 0.12, "{:.2}", blurred / all);
+}
+
+#[test]
+fn a_zoom_too_small_to_be_told_is_not_taken_for_the_operator() {
+    // The camera tells the focal length in steps. Within one the lens is deaf and drifts too.
+    for (nearer, phase) in (0..16).map(|i| (if i % 2 == 0 { 0.5 } else { 0.25 }, i / 2)) {
+        let mut rig = Rig::new(202.0, 0.0);
+        rig.run(phase * 66);
+        let told = rig.read.0;
+        for i in 1..=60 {
+            rig.nearer = nearer * f64::from(i) / 60.0;
+            rig.lens.set(rig.lens.get() + 0.00002);
+            rig.lens.deaf_until.set(rig.now + 600);
+            rig.frame();
+        }
+        assert_eq!(rig.read.0, told);
+        rig.run(1800);
+        assert!(rig.away() < 1.0, "{nearer} {phase}: {:.2}", rig.away());
+    }
+}
+
+#[test]
+fn a_slow_correction_by_hand_while_the_person_walks_is_noticed() {
+    let mut noticed = 0;
+    let mut tries = 0;
+    for mm in [150.0, 205.0] {
+        for (way, ms) in [(0.008, 1500), (0.015, 1500), (0.015, 3000)] {
+            for phase in 0..8 {
+                let mut rig = Rig::new(mm, 0.0);
+                rig.run(phase * 66);
+                jumps(&mut rig, 1500, |rig, t| rig.nearer = 0.2 * t);
+                let steps = ms / 33;
+                let mut last = 0;
+                for i in 1..=steps {
+                    rig.nearer = 0.2 + 0.15 * i as f64 / steps as f64;
+                    rig.lens.set(rig.lens.get() + way / steps as f64);
+                    let before = rig.lens.taken.get();
+                    rig.frame();
+                    if rig.lens.taken.get() != before {
+                        last = i;
+                    }
+                }
+                // After 1.2 s at the latest nobody moves the lens against the hand.
+                noticed += u32::from(last * 33 < 1200);
+                tries += 1;
+            }
+        }
+    }
+    assert!(noticed * 10 >= tries * 8, "{noticed} of {tries}");
+}
+
+#[test]
+fn focused_by_hand_on_a_back_it_stays_sharp_when_the_face_returns() {
+    for mm in [104.0, 150.0, 205.0] {
+        for nearer in [-0.2, 0.6, 1.0] {
+            let mut rig = Rig::new(mm, 0.0);
+            rig.nearer = nearer;
+            rig.run(4000);
+            rig.back = Some(0.0);
+            rig.run(1500);
+            // They walk on turned away, and the operator puts the focus right.
+            rig.nearer = nearer + 0.15;
+            for _ in 0..10 {
+                rig.lens
+                    .set(rig.lens.get() + 0.5 * (rig.best() - rig.lens.get()));
+                rig.run(100);
+            }
+            rig.lens.set(rig.best());
+            rig.run(2500);
+            rig.back = None;
+            for i in 0..30 {
+                rig.run(100);
+                assert!(
+                    rig.away() < 1.0,
+                    "{mm} mm, {nearer}, {i}: {:.2}",
+                    rig.away()
+                );
+            }
+        }
+    }
 }

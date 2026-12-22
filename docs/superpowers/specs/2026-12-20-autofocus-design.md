@@ -84,3 +84,12 @@ Not yet tried on a camera.
 ## Picking the face (#5)
 
 The cameraman sees the found faces on the monitor (vcapture draws them from `GET /api/faces`) and goes on to the next one, from left to right, with the camera's HFR button. The relay tells the button's state, autofocus counts its changes. A picked face that is lost for 3 s gives way to autofocus' own choice. The next person's head may have another size, so at a long zoom it takes up to about 4 s until they are sharp.
+
+## Turned away, and where the lens may look (v0.8.0)
+
+The test at the camera on 22.12.2026 showed three faults: total blur passed for sharp, a person who had been near the camera made every other picture look blurred, and without a face the lens jumped to and fro.
+
+- **Sharpness** takes away the noise that is measured in the picture itself, and total blur is 0.
+- **The size of the face tells where the focus can be.** The lens looks only within 0.045 of the place where faces of that size were sharp (0.06 before the first one).
+- **A person detector ties the body to the face.** Nobody has to know who the preacher is: while the face is seen the body is his, and turned away it is followed by place, size and brightness. Others who are turned away are never chosen, because they had no face that was followed. When two bodies cannot be told apart, or the body is lost, the lens holds.
+- Turned away, the lens goes with the size of the body and does not test. Only 2 s of blur start a search, and each one in vain doubles the time to the next.

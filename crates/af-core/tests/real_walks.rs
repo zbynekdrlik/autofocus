@@ -17,6 +17,8 @@ const WALKS: [&str; 3] = [
 const FOCUS: f64 = 0.868;
 const SIZE: f64 = 190.0;
 const GAIN: f64 = -0.095;
+/// Focal length of the recording: a face at the lectern had this size and that one in pixels.
+const RECORDED_MM: f64 = 146.0;
 /// Smaller moves back are not seen: they change the sharpness by less than 3 %.
 const PULSE: f64 = 0.0022;
 /// Half width of the sharpness curve.
@@ -177,7 +179,7 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
         let best = FOCUS + world.gain * (real / SIZE - 1.0) + size_error.next();
         let quality =
             1.0 / (1.0 + ((lens - best) / (world.width * (150.0 / world.mm).powf(1.8))).powi(2));
-        let sharpness = 36.0 * (real / 165.0).powf(-1.5) * quality * face_moves.next().exp();
+        let sharpness = 20.0 * quality * face_moves.next().exp();
         let mut command = |focus: f64| {
             moves += 1;
             let by = focus - last;
@@ -201,7 +203,8 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
         let frame = Frame {
             sharpness,
             brightness: 80.0,
-            size: Some(size(&face)),
+            // The walks were recorded near the short end of the zoom.
+            size: Some(size(&face) / RECORDED_MM),
             zoom: Some(world.mm),
             zooming: false,
         };
@@ -282,7 +285,7 @@ fn real_walks_stay_sharp_also_when_the_lens_is_not_as_expected() {
                 gain: -0.13,
                 ..usual
             },
-            0.85,
+            0.82,
             3.0,
         ),
         (

@@ -19,6 +19,23 @@ const NARROWER: f64 = 1.8;
 /// still target on cam5 did not show it. A wrong guess leaves the picture blurred after a zoom, so
 /// it stays 0 until it is measured on a face from the `sharp face` lines of the log (issue #1).
 const COARSER: f64 = 0.0;
+/// Face sizes are in pixels for each millimetre of focal length. At the lectern of cam5 it is this.
+pub const USUAL_SIZE: f64 = 1.3;
+/// How the focus changes with the size: per doubling from the usual one, and how fast that gets
+/// less for a person who comes close. Measured on 22.12.2026 from size 1.3 to 5.0; the first part
+/// also on 20.12.2026.
+const NEARER: f64 = 0.73;
+/// Where a face of the usual size was sharp, against the curve of the still target. It held on two
+/// days with the camera switched off between them.
+const FACE: f64 = -0.0074;
+
+/// The part of the focus position that belongs to the distance, 0 at the usual size. `gain` is the
+/// change for a doubling near it.
+pub fn by_size(size: f64, gain: f64) -> f64 {
+    let bigger = size / USUAL_SIZE - 1.0;
+    gain * bigger / (1.0 + NEARER * bigger.max(0.0))
+}
+
 /// The focal length at which the width of the estimator was measured.
 const USUAL_MM: f64 = 150.0;
 /// Focal lengths are whole millimetres. A smaller change says nothing about the direction.
@@ -95,6 +112,17 @@ impl Zoom {
         })
     }
 
+    /// The lens position where a face of the usual size should be sharp. `None` for another lens
+    /// than the one that was measured.
+    pub fn usual_place(&self) -> Option<f64> {
+        let mm = self.focal_length.filter(|mm| (98.0..=305.0).contains(mm))?;
+        let place = match self.direction {
+            Some(direction) => curve(mm, direction),
+            None => (curve(mm, Direction::In) + curve(mm, Direction::Out)) / 2.0,
+        };
+        Some(place + FACE)
+    }
+
     /// How much coarser the detail of a face gets by zooming in, compared with the usual focal
     /// length: multiply its sharpness by this.
     pub fn coarser(&self) -> f64 {
@@ -129,6 +157,29 @@ mod tests {
             zoom.read(mm);
         }
         zoom.focus() - start
+    }
+
+    #[test]
+    fn a_near_face_changes_the_focus_less_and_less() {
+        let shift = |size| by_size(size, -0.095);
+        assert_eq!(shift(USUAL_SIZE), 0.0);
+        // Measured on 22.12.2026 at 103 mm: 0.067 from size 1.28 to 3.23 and 0.084 to 5.02.
+        assert!((shift(1.28) - shift(3.23) - 0.067).abs() < 0.006);
+        assert!((shift(1.28) - shift(5.02) - 0.084).abs() < 0.008);
+    }
+
+    #[test]
+    fn the_usual_place_is_where_faces_were_sharp() {
+        // The preacher at the lectern, 22.12.2026, sizes 1.31 to 1.44.
+        for (readings, focus) in [
+            (&[120.0, 103.0][..], 0.8812),
+            (&[103.0, 205.0], 0.8855),
+            (&[205.0, 290.0], 0.8889),
+        ] {
+            let place = after(readings).usual_place().unwrap();
+            assert!((place - focus).abs() < 0.01, "{readings:?}: {place}");
+        }
+        assert_eq!(after(&[50.0]).usual_place(), None);
     }
 
     #[test]

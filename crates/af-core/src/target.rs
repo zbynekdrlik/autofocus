@@ -51,6 +51,8 @@ pub struct Target {
     seen: Vec<Face>,
     followed: Option<usize>,
     seen_at: u64,
+    /// Where the head of the followed person was last, while they were turned away.
+    head: Option<(u64, Face)>,
 }
 
 /// The bigger size divided by the smaller one.
@@ -70,6 +72,7 @@ impl Target {
             seen: Vec::new(),
             followed: None,
             seen_at: 0,
+            head: None,
         }
     }
 
@@ -85,6 +88,13 @@ impl Target {
             .is_some_and(|(seen, _)| now.saturating_sub(seen) > LOYAL_MS)
         {
             self.last = None;
+        }
+        // The last sight of the body counts as one of the face.
+        let head = self
+            .head
+            .filter(|h| now.saturating_sub(h.0) <= LOYAL_MS && self.last.is_none_or(|l| l.0 < h.0));
+        if let Some((seen, face)) = head {
+            self.last = Some((seen.min(now.saturating_sub(self.keep_ms + 1)), face));
         }
         let old = self.last.map(|(_, face)| face);
         let (x, y) = old.map_or((x, y), |f| (f.x, f.y));
@@ -116,6 +126,27 @@ impl Target {
             };
             self.follow(now, new, face);
         }
+    }
+
+    /// Take the faces found at `now`, but only `mine` can be the followed one: its body is known.
+    pub fn found_by_body(&mut self, now: u64, faces: &[Face], mine: Option<Face>) {
+        self.seen = faces.to_vec();
+        self.seen.sort_by(|a, b| a.x.total_cmp(&b.x));
+        self.seen_at = now;
+        self.followed = None;
+        if let Some(face) = mine {
+            self.follow(now, face, face);
+        }
+    }
+
+    /// The followed person is turned away and has the head here.
+    pub fn turned(&mut self, now: u64, head: Face) {
+        self.head = Some((now, head));
+    }
+
+    /// Whether the followed face was found by the last detection.
+    pub fn is_found(&self) -> bool {
+        self.followed.is_some()
     }
 
     /// `found` is one of the faces of the last detection, `face` the same one with a smooth size.
@@ -281,6 +312,27 @@ mod tests {
             t.found(600, &[left, right], 960.0, 540.0);
             assert_eq!(t.faces(600).1, Some(1), "{apart}");
         }
+    }
+
+    #[test]
+    fn after_a_long_turn_nobody_else_is_taken_at_once() {
+        let mut t = target();
+        t.found(0, &[face(1500.0, 300.0)], 1500.0, 300.0);
+        for i in 1..40 {
+            t.turned(i * 260, face(1500.0 - 20.0 * i as f64, 300.0));
+            t.found_by_body(i * 260, &[], None);
+        }
+        // The body is lost at 720. Somebody else looks at the camera in the middle.
+        let now = 40 * 260;
+        t.found(now, &[face(1300.0, 300.0)], 960.0, 540.0);
+        assert_eq!(t.region(now), None);
+        t.found(
+            now + 260,
+            &[face(700.0, 300.0), face(1300.0, 300.0)],
+            960.0,
+            540.0,
+        );
+        assert_eq!(middle(&t, now + 260), Some((700, 300)));
     }
 
     #[test]

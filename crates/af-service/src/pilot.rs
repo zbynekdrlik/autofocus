@@ -139,6 +139,16 @@ impl Pilot {
         }
     }
 
+    /// Take one frame of the person turned away.
+    pub fn on_back(&mut self, now: u64, frame: Frame) -> Option<f64> {
+        if self.guided && frame.size.is_some() {
+            self.guide.on_back(now, frame)
+        } else {
+            // Without the size nobody knows how far they are: hold.
+            self.pause(now, frame.zooming)
+        }
+    }
+
     /// Take one frame with the lens at `focus`. Returns where the lens should go, if anywhere.
     pub fn on_frame(&mut self, now: u64, frame: Frame, focus: f64) -> Option<f64> {
         let guided = frame.size.is_some();
