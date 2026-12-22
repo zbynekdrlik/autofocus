@@ -1338,3 +1338,64 @@ fn a_zoom_too_small_to_be_told_is_not_taken_for_the_operator() {
         assert!(rig.away() < 1.0, "{nearer} {phase}: {:.2}", rig.away());
     }
 }
+
+#[test]
+fn a_slow_correction_by_hand_while_the_person_walks_is_noticed() {
+    let mut noticed = 0;
+    let mut tries = 0;
+    for mm in [150.0, 205.0] {
+        for (way, ms) in [(0.008, 1500), (0.015, 1500), (0.015, 3000)] {
+            for phase in 0..8 {
+                let mut rig = Rig::new(mm, 0.0);
+                rig.run(phase * 66);
+                jumps(&mut rig, 1500, |rig, t| rig.nearer = 0.2 * t);
+                let steps = ms / 33;
+                let mut last = 0;
+                for i in 1..=steps {
+                    rig.nearer = 0.2 + 0.15 * i as f64 / steps as f64;
+                    rig.lens.set(rig.lens.get() + way / steps as f64);
+                    let before = rig.lens.taken.get();
+                    rig.frame();
+                    if rig.lens.taken.get() != before {
+                        last = i;
+                    }
+                }
+                // In the second half of the turn nobody moves the lens against the hand.
+                noticed += u32::from(last < steps / 2);
+                tries += 1;
+            }
+        }
+    }
+    assert!(noticed * 10 >= tries * 8, "{noticed} of {tries}");
+}
+
+#[test]
+fn focused_by_hand_on_a_back_it_stays_sharp_when_the_face_returns() {
+    for mm in [104.0, 150.0, 205.0] {
+        for nearer in [-0.2, 0.6, 1.0] {
+            let mut rig = Rig::new(mm, 0.0);
+            rig.nearer = nearer;
+            rig.run(4000);
+            rig.back = Some(0.0);
+            rig.run(1500);
+            // They walk on turned away, and the operator puts the focus right.
+            rig.nearer = nearer + 0.15;
+            for _ in 0..10 {
+                rig.lens
+                    .set(rig.lens.get() + 0.5 * (rig.best() - rig.lens.get()));
+                rig.run(100);
+            }
+            rig.lens.set(rig.best());
+            rig.run(2500);
+            rig.back = None;
+            for i in 0..30 {
+                rig.run(100);
+                assert!(
+                    rig.away() < 1.0,
+                    "{mm} mm, {nearer}, {i}: {:.2}",
+                    rig.away()
+                );
+            }
+        }
+    }
+}
