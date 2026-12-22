@@ -18,8 +18,8 @@ pub struct Config {
     /// Change of the sharp focus position when the face gets twice as big. A start value, the
     /// controller learns from the sharp pictures it sees.
     pub size_gain: f64,
-    /// Frames captured this soon after a command may not show it yet.
-    pub settle_ms: u64,
+    /// Time from a command to the picture that shows it.
+    pub delay_ms: u64,
     /// How long one position is measured.
     pub measure_ms: u64,
     /// Relative loss of sharpness that starts a search.
@@ -45,7 +45,7 @@ impl Default for Config {
             max_step: 0.012,
             max_travel: 0.12,
             size_gain: -0.095,
-            settle_ms: 120,
+            delay_ms: 85,
             measure_ms: 50,
             drop: 0.12,
             drop_ms: 150,
@@ -54,6 +54,16 @@ impl Default for Config {
             light_change: 0.25,
             max_lost: 8,
         }
+    }
+}
+
+/// The lens still moves, and the delay varies by about this much.
+const SETTLE_MS: u64 = 35;
+
+impl Config {
+    /// Frames captured this soon after a command may not show it yet.
+    pub fn settle_ms(&self) -> u64 {
+        self.delay_ms + SETTLE_MS
     }
 }
 
@@ -93,12 +103,12 @@ impl Measurement {
     fn add(&mut self, now: u64, sharpness: f64, cfg: &Config) -> Option<f64> {
         let since = *self.since.get_or_insert(now);
         let age = now.saturating_sub(since);
-        if age < cfg.settle_ms {
+        if age < cfg.settle_ms() {
             return None;
         }
         self.sum += sharpness;
         self.frames += 1;
-        (age >= cfg.settle_ms + cfg.measure_ms).then(|| self.sum / f64::from(self.frames))
+        (age >= cfg.settle_ms() + cfg.measure_ms).then(|| self.sum / f64::from(self.frames))
     }
 }
 
@@ -330,14 +340,14 @@ impl Controller {
                 // Follow the face size without any search.
                 if let Some(expected) = expected
                     && (expected - self.centre).abs() > cfg.probe * FOLLOW
-                    && now >= self.followed + cfg.settle_ms
+                    && now >= self.followed + cfg.settle_ms()
                 {
                     *low_since = None;
                     self.followed = now;
                     self.centre = expected;
                     return Some(expected);
                 }
-                if now < self.followed + cfg.settle_ms {
+                if now < self.followed + cfg.settle_ms() {
                     return None;
                 }
                 let drop = if expected.is_some() {

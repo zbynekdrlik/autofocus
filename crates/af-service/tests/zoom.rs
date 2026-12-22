@@ -103,13 +103,26 @@ struct Rig {
 
 impl Rig {
     fn new(mm: f64, error: f64) -> Self {
+        Self::with(mm, error, Config::default(), 0)
+    }
+
+    /// A camera whose picture is so many pictures late, and a service that is told so. A command
+    /// goes out after one picture was measured, so the first that shows it comes one later.
+    fn far_away(mm: f64, late: usize) -> Self {
+        let told = format!(r#"{{"picture_delay_ms": {}}}"#, (late + 1) * 33);
+        let config: af_api::config::Config = serde_json::from_str(&told).unwrap();
+        config.check().unwrap();
+        Self::with(mm, 0.0, config.controller(), late)
+    }
+
+    fn with(mm: f64, error: f64, config: Config, late: usize) -> Self {
         let mut real = Zoom::default();
         real.read(mm);
         let lens = Rc::new(Focus::default());
         lens.set(START);
         lens.deaf.set(600);
         lens.drift.set(0.00024);
-        let mut engine = Engine::new(Handle(lens.clone()), Config::default());
+        let mut engine = Engine::new(Handle(lens.clone()), config);
         engine.set_on(true);
         let mut rig = Self {
             engine,
@@ -129,7 +142,7 @@ impl Rig {
             brightness: 60.0,
             offset: 0.0,
             back: None,
-            late: 0,
+            late,
             past: Vec::new(),
         };
         rig.run(4000);
@@ -1635,5 +1648,152 @@ fn another_person_who_turns_away_at_once_is_measured_when_they_turn_back() {
                 assert!(quality.is_some_and(|q| q > 0.9), "{case}: {quality:?}");
             }
         }
+    }
+}
+
+#[test]
+fn with_a_picture_that_comes_late_it_gets_sharp_and_rests() {
+    // The three wireless cameras: the command goes over WiFi, the picture comes over Teradek (#11).
+    let mut bad = Vec::new();
+    for late in [2, 4, 8, 12] {
+        for mm in [103.0, 150.0, 205.0] {
+            for off in [-0.05, -0.02, 0.02, 0.05] {
+                let mut rig = Rig::far_away(mm, late);
+                rig.run(3000);
+                rig.engine.set_on(false);
+                rig.lens.set(rig.best() + off);
+                // Nobody switches it on before the picture shows what their hand did.
+                rig.run(600);
+                rig.engine.set_on(true);
+                let (turns, _) = jumps(&mut rig, 9000, |_, _| ());
+                let case = format!("{} ms, {mm} mm, {off}", (late + 1) * 33);
+                let away = rig.away();
+                let taken = rig.lens.taken.get();
+                rig.run(5000);
+                let moves = rig.lens.taken.get() - taken;
+                if away > 0.6 || turns > 6 || moves > 1 {
+                    bad.push(format!(
+                        "{case}: {away:.2} away, {turns} turns, {moves} moves"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn with_a_picture_that_comes_late_somebody_who_walks_stays_mostly_sharp() {
+    for late in [2, 4, 8] {
+        let mut rig = Rig::far_away(150.0, late);
+        rig.run(3000);
+        let (turns, blurred) = jumps(&mut rig, 16_000, |rig, t| {
+            rig.nearer = 0.3 * (1.0 - (t * 4.0 * std::f64::consts::PI).cos());
+        });
+        let case = format!("{} ms", (late + 1) * 33);
+        assert!(blurred < 1.6, "{case}: {blurred:.1} s blurred");
+        assert!(turns <= 8, "{case}: {turns} turns");
+    }
+}
+
+#[test]
+fn with_a_picture_that_comes_late_the_panel_still_tells_a_peak_from_a_turn_back() {
+    // Only the lens tells the two apart, so its place has to be that of the picture.
+    for late in [2, 4, 8, 12] {
+        for ms in [400, 800, 2000] {
+            let mut rig = Rig::far_away(150.0, late);
+            rig.engine.set_on(false);
+            rig.engine.unwatch();
+            let config = af_api::config::Config {
+                picture_delay_ms: (late as u64 + 1) * 33,
+                ..af_api::config::Config::default()
+            };
+            // As when the operator saves the setting while the service runs.
+            rig.engine = Engine::new(Handle(rig.lens.clone()), Config::default());
+            rig.engine.set_config(config.controller());
+            let mut hand = Hand(rig);
+            hand.turn(0.045, 1000);
+            // Back before the sharp place: that was no peak.
+            hand.turn(0.014, ms);
+            hand.turn(0.045, ms);
+            hand.turn(0.014, ms);
+            // Through the sharp place and back to it.
+            hand.turn(-0.03, ms);
+            hand.turn(0.0, ms);
+            hand.0.run(500);
+            let (shown, _) = shown_and_real(&hand.0);
+            let case = format!("{} ms, turned in {ms} ms", (late + 1) * 33);
+            assert!(shown.is_some_and(|s| s > 0.85), "{case}: {shown:?}");
+        }
+    }
+}
+
+#[test]
+fn with_a_picture_that_comes_late_a_face_lost_in_the_blur_is_found_again() {
+    for late in [4, 8, 12] {
+        for to in [0.4233, 1.0] {
+            let mut rig = Rig::far_away(150.0, late);
+            rig.vanishes = 8.0;
+            rig.run(5000);
+            rig.lens.set(to);
+            rig.run(14_000);
+            let case = format!("{} ms, {to}", (late + 1) * 33);
+            assert!(rig.away() < 0.6, "{case}: {:.2} away", rig.away());
+        }
+    }
+}
+
+#[test]
+fn switched_on_before_the_picture_shows_what_the_hand_did_it_gets_sharp() {
+    // Review of 0.9.3: the first pictures still showed the lens as it was before, and were taken
+    // for the blurred place. It rested there for good.
+    let mut bad = Vec::new();
+    for late in [2, 4, 8, 14] {
+        for mm in [103.0, 150.0, 205.0] {
+            for off in [-0.05, -0.02, 0.02, 0.05] {
+                for wait in [0, 66, 200, 400] {
+                    let mut rig = Rig::far_away(mm, late);
+                    rig.run(3000);
+                    rig.engine.set_on(false);
+                    rig.lens.set(rig.best() + off);
+                    rig.run(wait);
+                    rig.engine.set_on(true);
+                    rig.run(9000);
+                    if rig.away() > 0.6 {
+                        bad.push(format!(
+                            "{} ms, {mm} mm, {off}, on after {wait} ms: {:.2} away",
+                            (late + 1) * 33,
+                            rig.away()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn looking_around_it_waits_at_each_place_until_the_picture_shows_it() {
+    for late in [2, 8, 14] {
+        let mut rig = Rig::far_away(150.0, late);
+        for nearer in [0.0, 0.4, 0.8] {
+            rig.nearer = nearer;
+            rig.run(4000);
+        }
+        // Nobody is there any more.
+        (rig.face, rig.detail) = (false, 0.02);
+        let (mut moved, mut last) = (Vec::new(), rig.lens.get());
+        for _ in 0..400 {
+            rig.frame();
+            if rig.lens.get() != last {
+                moved.push(rig.now);
+                last = rig.lens.get();
+            }
+        }
+        assert!(moved.len() > 3, "{late}: {moved:?}");
+        let shown = (late as u64 + 1) * 33 + 300;
+        let least = moved.windows(2).map(|m| m[1] - m[0]).min().unwrap();
+        assert!(least >= shown, "{late}: {least} ms, wanted {shown}");
     }
 }

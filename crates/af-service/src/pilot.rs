@@ -20,6 +20,7 @@ impl Pilot {
         let guide = guide::Config {
             probe: config.probe,
             max_travel: config.max_travel,
+            delay_ms: config.delay_ms,
             ..guide::Config::default()
         };
         Self {
@@ -107,7 +108,11 @@ impl Pilot {
     /// was. Returns where the lens should look.
     pub fn look_around(&mut self, now: u64, detail: Option<f64>, zooming: bool) -> Option<f64> {
         if self.guided {
-            self.guide.look_around(now, detail, zooming)
+            let next = self.guide.look_around(now, detail, zooming);
+            if next.is_some() && !zooming {
+                tracing::info!(next, detail, "search without a face");
+            }
+            next
         } else {
             None
         }
@@ -144,10 +149,27 @@ impl Pilot {
         }
     }
 
+    /// One line for each place of a search that was measured: a trace of the lens alone does not
+    /// tell why it went on from there. `next` is where it goes now.
+    fn log_search(&mut self, frame: &Frame, back: bool, next: Option<f64>) {
+        if let Some(place) = self.guide.looked() {
+            tracing::info!(
+                ?place,
+                next,
+                size = frame.size,
+                zoom = frame.zoom,
+                back,
+                "search"
+            );
+        }
+    }
+
     /// Take one frame of the person turned away.
     pub fn on_back(&mut self, now: u64, frame: Frame) -> Option<f64> {
         if self.guided && frame.size.is_some() {
-            self.guide.on_back(now, frame)
+            let target = self.guide.on_back(now, frame);
+            self.log_search(&frame, true, target);
+            target
         } else {
             // Without the size nobody knows how far they are: hold.
             self.pause(now, frame.zooming)
@@ -163,7 +185,9 @@ impl Pilot {
             self.take_over(focus);
         }
         if guided {
-            self.guide.on_frame(now, frame)
+            let target = self.guide.on_frame(now, frame);
+            self.log_search(&frame, false, target);
+            target
         } else {
             self.controller.on_frame(now, frame)
         }

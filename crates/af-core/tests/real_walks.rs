@@ -106,6 +106,8 @@ struct World {
     face_noise: f64,
     start: f64,
     delay: u64,
+    /// What the guide is told about it.
+    told: u64,
     /// The person stands still: only the jitter of the detector is left of the walk.
     stands: bool,
     /// The focal length. The sharp range and `width` belong to 150 mm.
@@ -121,6 +123,7 @@ impl Default for World {
             face_noise: 0.12,
             start: 0.0,
             delay: 85,
+            told: 85,
             stands: false,
             mm: 150.0,
         }
@@ -137,7 +140,10 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
         }
     };
     let mut lens = start(0) + world.start;
-    let mut controller = Guide::new(Config::default());
+    let mut controller = Guide::new(Config {
+        delay_ms: world.told,
+        ..Config::default()
+    });
     controller.read_zoom(world.mm);
     controller.take_over(lens);
     let mut target = Target::new(1920, 1080, 600);
@@ -373,5 +379,25 @@ fn real_walks_stay_sharp_also_when_the_lens_is_not_as_expected() {
         let calm = s.moves < 65.0 && s.pulses < 12.0;
         assert!(s.sharp > sharp && s.worst < worst && calm, "{name}");
         assert!(!world.stands || s.pulses < 3.0, "{name}");
+    }
+}
+
+#[test]
+fn real_walks_stay_sharp_with_a_picture_that_comes_late() {
+    // Told 85 ms as on cam5, it is 0.84 sharp at 250 ms, and 0.77 at 430 ms with a blur of 9 s.
+    for (delay, sharp) in [(250, 0.90), (430, 0.865)] {
+        let s = summary(&World {
+            delay,
+            told: delay,
+            ..World::default()
+        });
+        println!(
+            "{delay} ms: sharp {:.3}, blurred for {:.1} s at most, {:.0} moves and {:.1} pulses a minute",
+            s.sharp, s.worst, s.moves, s.pulses
+        );
+        assert!(
+            s.sharp > sharp && s.worst < 1.5 && s.pulses < 6.0,
+            "{delay}"
+        );
     }
 }

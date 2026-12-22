@@ -19,6 +19,8 @@ struct Rig {
     faces: bool,
     gain: f64,
     now: u64,
+    /// From a command to the picture that shows it.
+    delay: u64,
     commands: Vec<f64>,
 }
 
@@ -39,8 +41,21 @@ impl Rig {
             faces: false,
             gain: Config::default().size_gain,
             now: 0,
+            delay: 104,
             commands: Vec::new(),
         }
+    }
+
+    /// A camera whose picture comes this late, and a controller that is told so.
+    fn with_delay(delay_ms: u64) -> Self {
+        let mut rig = Self::new();
+        rig.controller = Controller::new(Config {
+            delay_ms,
+            ..Config::default()
+        });
+        rig.controller.enable(START);
+        rig.delay = delay_ms;
+        rig
     }
 
     /// Uniform in -1..1, the same on every run.
@@ -73,7 +88,7 @@ impl Rig {
         };
         if let Some(focus) = self.controller.on_frame(self.now, frame) {
             self.commands.push(focus);
-            self.pending.push_back((self.now + 104, focus));
+            self.pending.push_back((self.now + self.delay, focus));
         }
         sharp
     }
@@ -154,6 +169,19 @@ fn after_one_step_of_the_subject_the_lens_finds_it_and_rests() {
         let moves = rig.commands.len();
         rig.run(60, |_| START + step, 1.0);
         assert!(rig.commands.len() - moves <= 4, "step {step}: still moving");
+    }
+}
+
+#[test]
+fn with_a_picture_that_comes_late_it_finds_the_subject_too() {
+    for delay in [150, 250, 400] {
+        for step in [-0.025, -0.01, 0.01, 0.025] {
+            let mut rig = Rig::with_delay(delay);
+            rig.run(2, |_| START, 1.0);
+            rig.run(9, |_| START + step, 1.0);
+            let away = rig.focus - START - step;
+            assert!(away.abs() < 0.003, "{delay} ms, step {step}: {away}");
+        }
     }
 }
 
