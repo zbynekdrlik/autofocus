@@ -262,3 +262,35 @@ fn somebody_turned_away_has_a_square_too() {
     // Nobody counts a back as a face.
     assert_eq!(faces.counted(), (0, None));
 }
+
+#[test]
+fn a_box_too_slow_for_the_detectors_still_measures() {
+    // The rows for the detectors are read in time, but after the detectors the picture is gone.
+    let (mut eye, mut photo) = (Eye::new(Faces::default()).unwrap(), photo());
+    let config = Config::default();
+    let mut measured = 0;
+    for i in 0..60 {
+        let rows = HEIGHT / 6;
+        let sight = eye.look(i * 33, &mut Late(&mut photo, rows), &config);
+        measured += u32::from(matches!(sight, Ok(Sight::Measured(_))));
+    }
+    assert!(measured > 40, "{measured} of 60");
+}
+
+#[test]
+fn the_button_finds_somebody_who_walks_and_waits_for_a_picture() {
+    let faces = Faces::default();
+    let (mut eye, config) = (Eye::new(faces.clone()).unwrap(), Config::default());
+    let mut twins = Twins(photo());
+    for i in 0..4 {
+        eye.look(i * 33, &mut twins, &config).unwrap();
+    }
+    let before = faces.shown(Activity::Holding).locked;
+    faces.press();
+    // This picture is late, so the press has to wait for the next one.
+    assert!(eye.look(140, &mut Late(&mut twins.0, 20), &config).is_err());
+    twins.0.copied.clear();
+    eye.look(173, &mut twins, &config).unwrap();
+    assert!(twins.0.copied.len() > 100, "it took the old places");
+    assert_ne!(faces.shown(Activity::Holding).locked, before);
+}
