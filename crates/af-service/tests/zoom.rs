@@ -1579,3 +1579,61 @@ fn turned_sideways_on_the_spot_the_lens_comes_back_soon() {
     // One of the 36 stays long, in 0.9.0 it was three with the same one among them.
     assert!(long.len() <= 1, "{long:?}");
 }
+
+#[test]
+fn another_person_with_less_detail_is_a_hundred_percent_sharp_too() {
+    // cam5, 22.12.2026, 16:50: HFR went to somebody who reaches 20 at the peak, the one before
+    // reached 28. The panel stayed at 70 % and the lens looked for a better place in vain.
+    for by_hand in [false, true] {
+        for detail in [0.5, 0.7, 1.0, 1.8] {
+            for (head, nearer) in [(1.0, 0.1), (0.92, -0.1), (1.08, 0.0)] {
+                let mut rig = Rig::new(150.0, 0.0);
+                rig.detail = 1.4;
+                rig.run(8000);
+                if by_hand {
+                    rig.lens.set(rig.lens.get() + 0.01);
+                    rig.run(1000);
+                    rig.lens.set(rig.best());
+                    rig.run(4000);
+                }
+                let case = format!("{by_hand} {detail} {head} {nearer}");
+                (rig.detail, rig.head, rig.nearer) = (detail, head, nearer);
+                rig.engine.another_person();
+                let taken = rig.lens.taken.get();
+                rig.run(3500);
+                assert!(rig.away() < 0.5, "{case}: {:.2}", rig.away());
+                let quality = rig.engine.report().quality;
+                assert!(quality.is_some_and(|q| q > 0.93), "{case}: {quality:?}");
+                rig.run(3500);
+                let moves = rig.lens.taken.get() - taken;
+                assert!(moves <= 6, "{case}: {moves} moves");
+            }
+        }
+    }
+}
+
+#[test]
+fn another_person_who_turns_away_at_once_is_measured_when_they_turn_back() {
+    // Review of 0.9.2: the look was broken off, and the lens searched again for half a minute.
+    for mm in [150.0, 250.0, 300.0] {
+        for after in [100, 200, 300, 400, 500] {
+            for (detail, narrow) in [(0.5, 0.6), (0.7, 1.0), (0.7, 0.6)] {
+                let mut rig = Rig::new(mm, 0.0);
+                (rig.detail, rig.narrow, rig.late) = (1.4, narrow, 2);
+                rig.run(8000);
+                rig.detail = detail;
+                rig.engine.another_person();
+                rig.run(after);
+                rig.back = Some(0.0);
+                rig.run(3000);
+                rig.back = None;
+                rig.run(5000);
+                let (_, blurred) = jumps(&mut rig, 25_000, |_, _| {});
+                let case = format!("{mm} {after} {detail} {narrow}");
+                assert!(blurred < 0.3, "{case}: {blurred:.1} s blurred");
+                let quality = rig.engine.report().quality;
+                assert!(quality.is_some_and(|q| q > 0.9), "{case}: {quality:?}");
+            }
+        }
+    }
+}

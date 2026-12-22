@@ -121,6 +121,11 @@ impl Pilot {
         }
     }
 
+    /// The button chose another person.
+    pub fn another_person(&mut self) {
+        self.guide.another_person();
+    }
+
     /// By how much the zoom makes the detail of a face coarser.
     pub fn zoom_coarser(&self) -> f64 {
         self.guide.zoom_coarser()

@@ -285,6 +285,7 @@ fn the_button_finds_somebody_who_walks_and_waits_for_a_picture() {
     for i in 0..4 {
         eye.look(i * 33, &mut twins, &config).unwrap();
     }
+    assert!(!eye.another_person());
     let before = faces.shown(Activity::Holding).locked;
     faces.press();
     // This picture is late, so the press has to wait for the next one.
@@ -293,4 +294,6 @@ fn the_button_finds_somebody_who_walks_and_waits_for_a_picture() {
     eye.look(173, &mut twins, &config).unwrap();
     assert!(twins.0.copied.len() > 100, "it took the old places");
     assert_ne!(faces.shown(Activity::Holding).locked, before);
+    assert!(eye.another_person(), "nobody is told");
+    assert!(!eye.another_person(), "told twice");
 }

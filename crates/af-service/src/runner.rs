@@ -15,6 +15,11 @@ pub trait Frames {
     /// Wait for the next frame and measure it as `config` says. Returns its capture time in
     /// milliseconds, monotonic, and what was seen. An error (also no frame for a while) closes the source.
     fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String>;
+
+    /// Whether the button chose another person since the last call.
+    fn another_person(&mut self) -> bool {
+        false
+    }
 }
 
 /// Sharpness changes with every frame; nobody reads it that fast.
@@ -69,9 +74,14 @@ pub fn run<F: Frames>(
         }
 
         let result = match &mut frames {
-            Some(source) => F::next(source, &now.config).map(|(at, sight)| match sight {
-                Some(sight) => engine.on_frame(at, sight),
-                None => engine.unread(at),
+            Some(source) => F::next(source, &now.config).map(|(at, sight)| {
+                if source.another_person() {
+                    engine.another_person();
+                }
+                match sight {
+                    Some(sight) => engine.on_frame(at, sight),
+                    None => engine.unread(at),
+                }
             }),
             None => open().map(|source| frames = Some(source)),
         };

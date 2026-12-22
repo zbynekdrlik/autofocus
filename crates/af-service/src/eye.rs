@@ -69,6 +69,7 @@ pub struct Eye {
     rounds: u32,
     /// Presses of the button that wait for a picture.
     presses: u32,
+    another: bool,
     face_worth: f64,
     focal_length: Option<f64>,
     next_find: u64,
@@ -90,6 +91,7 @@ impl Eye {
             turned: false,
             rounds: 0,
             presses: 0,
+            another: false,
             face_worth: FACE_WORTH,
             focal_length: None,
             next_find: 0,
@@ -102,6 +104,11 @@ impl Eye {
     /// Tell the zoom, before the picture that was taken with it.
     pub fn zoomed(&mut self, focal_length: Option<f64>) {
         self.focal_length = focal_length;
+    }
+
+    /// Whether the button chose another person since the last call.
+    pub fn another_person(&mut self) -> bool {
+        std::mem::take(&mut self.another)
     }
 
     /// Measure the picture captured at `now`.
@@ -122,6 +129,7 @@ impl Eye {
             let changed = config.follow_face && self.target.next(now);
             tracing::info!(changed, "the next face was asked for");
             if changed {
+                self.another = true;
                 self.body.let_go();
                 (self.turned, self.rounds) = (false, 0);
                 self.show(now);
