@@ -29,6 +29,8 @@ const GROWN: f64 = 1.6;
 /// alone after that may be theirs. For this long the place is held until the two part.
 const CROSSING: f64 = 1.5;
 const PARTED_MS: u64 = 4000;
+/// So long nobody else is taken for them.
+const HIDDEN_MS: u64 = 12_000;
 /// A face seen beside the body stays a stranger's for this long, while it moves by less than its
 /// width from one look to the next.
 const STRANGER_MS: u64 = 1500;
@@ -53,13 +55,19 @@ struct Followed {
     high: f64,
     /// The face as it was seen last.
     face: Face,
-    /// When somebody else was near last.
+    /// When somebody else was near last, and how many people were in the picture then.
     crowded: Option<u64>,
+    count: usize,
 }
 
 impl Followed {
     fn is_crowded(&self, now: u64) -> bool {
-        self.crowded.is_some_and(|at| now < at + PARTED_MS)
+        self.crowded.is_some_and(|at| now < at + HIDDEN_MS)
+    }
+
+    /// Hidden for this long, somebody alike at the same place is taken for them.
+    fn may_have_parted(&self, now: u64) -> bool {
+        self.crowded.is_none_or(|at| now >= at + PARTED_MS)
     }
 }
 
@@ -117,6 +125,7 @@ impl Body {
             high: face.height / face.width,
             face: *face,
             crowded: crowd(&place, people).then_some(now),
+            count: people.len(),
         };
         let old = self.followed.filter(|f| f.place.shared(&place) > 0.2);
         self.followed = Some(old.map_or(new, |old| Followed {
@@ -152,14 +161,16 @@ impl Body {
                 away(p) < near && ratio.max(1.0 / ratio) < OTHER
             })
             .collect();
-        let crowded = old.is_crowded(now);
-        if crowded && possible.len() < 2 {
-            // One of the two hides the other, and nobody knows which one is seen.
+        // When there is one less than before, they are hidden, or they hide somebody.
+        let hidden = old.is_crowded(now) && people.len() < old.count;
+        let same = |(p, look): &(Face, Look)| away(p) < ALONE && alike(look, &old.look) > ALIKE;
+        if hidden && !(old.may_have_parted(now) && possible.iter().any(|p| same(p))) {
             self.followed = Some(Followed { seen: now, ..old });
             return;
         }
-        let alone =
-            !crowded && possible.len() == 1 && (people.len() == 1 || away(&possible[0].0) < ALONE);
+        let alone = !old.is_crowded(now)
+            && possible.len() == 1
+            && (people.len() == 1 || away(&possible[0].0) < ALONE);
         let cost = |(p, look): &(Face, Look)| PLACE_WEIGHT * away(p) - alike(look, &old.look);
         let mine = possible
             .into_iter()
@@ -181,6 +192,7 @@ impl Body {
                 } else {
                     old.look
                 },
+                count: people.len(),
                 ..old
             });
         }
@@ -452,6 +464,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn walking_away_from_somebody_who_stays_it_is_followed() {
+        for gap in [0.6, 1.0, 1.3] {
+            for clothes in [DARK, WHITE] {
+                let mut body = tied();
+                let other = (person(1000.0 + gap * 560.0, 560.0), clothes);
+                for i in 1..=12_u32 {
+                    let x = 1000.0 - 60.0 * f64::from(i);
+                    let now = u64::from(i) * 260;
+                    body.follow(now, &[(person(x, 560.0), WHITE), other], None);
+                    let head = body.head(now).unwrap().x;
+                    assert!((head - x).abs() < 1.0, "{gap}: {head} {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn somebody_who_stops_in_front_is_not_followed_when_they_go_on() {
+        let mut body = tied();
+        let me = (person(1000.0, 560.0), WHITE);
+        body.follow(260, &[me, (person(400.0, 560.0), DARK)], None);
+        // For eight seconds they hide the preacher, then they walk on.
+        for i in 2..=32 {
+            body.follow(i * 260, &[(person(1000.0, 570.0), DARK)], None);
+        }
+        for i in 33..=45_u32 {
+            let x = 1000.0 + 70.0 * f64::from(i - 32);
+            let other = (person(x, 570.0), DARK);
+            let people = if x < 1280.0 {
+                vec![other]
+            } else {
+                vec![me, other]
+            };
+            body.follow(u64::from(i) * 260, &people, None);
+        }
+        assert_eq!(body.head(45 * 260).map(|h| h.x), Some(1000.0));
     }
 
     #[test]

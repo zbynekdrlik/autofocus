@@ -1319,3 +1319,22 @@ fn walking_and_zooming_again_and_again_it_stays_mostly_sharp() {
     );
     assert!(blurred / all < 0.12, "{:.2}", blurred / all);
 }
+
+#[test]
+fn a_zoom_too_small_to_be_told_is_not_taken_for_the_operator() {
+    // The camera tells the focal length in steps. Within one the lens is deaf and drifts too.
+    for (nearer, phase) in (0..16).map(|i| (if i % 2 == 0 { 0.5 } else { 0.25 }, i / 2)) {
+        let mut rig = Rig::new(202.0, 0.0);
+        rig.run(phase * 66);
+        let told = rig.read.0;
+        for i in 1..=60 {
+            rig.nearer = nearer * f64::from(i) / 60.0;
+            rig.lens.set(rig.lens.get() + 0.00002);
+            rig.lens.deaf_until.set(rig.now + 600);
+            rig.frame();
+        }
+        assert_eq!(rig.read.0, told);
+        rig.run(1800);
+        assert!(rig.away() < 1.0, "{nearer} {phase}: {:.2}", rig.away());
+    }
+}

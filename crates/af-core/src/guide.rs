@@ -87,6 +87,8 @@ const PATIENCE_BACK_MS: u64 = 2000;
 /// Distance between them, in half widths, and their number.
 const SCAN_STEP: f64 = 0.9;
 const SCAN_PLACES: usize = 11;
+/// Turned away only the nearest ones: far away the lens would lose the person.
+const SCAN_PLACES_BACK: usize = 5;
 /// When it is sharpest at the edge, the search goes on around there, so many times.
 const SCAN_ROUNDS: u32 = 2;
 const SCAN_SETTLE_MS: u64 = 35;
@@ -125,6 +127,10 @@ const COMMAND_MS: u64 = 165;
 const CONTENT_LEARN_MS: u64 = 500;
 const CONTENT: f64 = 0.65;
 const CONTENT_LOST_MS: u64 = 600;
+/// A face below this part of a usual one is completely blurred. After this time nobody can have
+/// wanted that: a small movement of the zoom, which the camera does not tell, moves the lens too.
+const NOBODY_WANTS: f64 = 0.12;
+const NOBODY_WANTS_MS: u64 = 4000;
 /// The zoom is noticed this late at most.
 const ZOOM_LAG_MS: u64 = 700;
 /// Smoothing of the face size, times how much narrower the sharp range is than usual, less one.
@@ -257,6 +263,8 @@ pub struct Guide {
     home: Option<f64>,
     /// The person is turned away: the sharpness is that of head and shoulders.
     back: bool,
+    /// The offset when they turned away: the size of a body is less exact than that of a face.
+    face_offset: f64,
     /// Searches in vain, in a row.
     in_vain: u32,
     /// The operator chose the last focus, so what counts as sharp may be blurred.
@@ -288,6 +296,7 @@ pub struct Guide {
 struct Content {
     since: Option<u64>,
     lost_since: Option<u64>,
+    blurred_since: Option<u64>,
 }
 
 impl Guide {
@@ -310,6 +319,7 @@ impl Guide {
             sized: false,
             home: None,
             back: false,
+            face_offset: 0.0,
             in_vain: 0,
             chosen: false,
             shift: 0.0,
@@ -336,6 +346,7 @@ impl Guide {
         self.content = Some(Content {
             since: None,
             lost_since: None,
+            blurred_since: None,
         });
     }
 
@@ -349,6 +360,9 @@ impl Guide {
         self.lens
             .push_back((now.saturating_sub(self.cfg.delay_ms), focus));
         self.astray = true;
+        // A blurred picture says nothing as long as the lens does not go where it is sent.
+        self.scan = None;
+        self.lost_since = None;
     }
 
     /// Measure the largest travel from here, not from where it was enabled last.
@@ -546,7 +560,12 @@ impl Guide {
 
     fn turn(&mut self, back: bool) {
         if std::mem::replace(&mut self.back, back) != back {
-            // Two ways to measure do not fit into one estimate, but the focus stays.
+            // Two ways to measure do not fit into one estimate.
+            if back {
+                self.face_offset = self.offset;
+            } else {
+                self.offset = self.face_offset;
+            }
             self.scan = None;
             let unsure = self.unsure;
             self.forget();
@@ -727,6 +746,18 @@ impl Guide {
         } else {
             self.now_seen + (dt / SEEN_MS).min(1.0) * (seen - self.now_seen)
         };
+        if self.now_seen >= (NOBODY_WANTS * self.cfg.usual).ln() {
+            content.blurred_since = None;
+        } else if self.sized
+            && now.saturating_sub(*content.blurred_since.get_or_insert(now)) >= NOBODY_WANTS_MS
+        {
+            self.home = None;
+            (self.content, self.chosen) = (None, false);
+            self.offset = self.possible(self.offset);
+            self.best = self.cfg.usual.ln();
+            self.forget();
+            return None;
+        }
         if now.saturating_sub(since) < CONTENT_LEARN_MS {
             self.best = self.now_seen;
         } else if self.now_seen < self.best + CONTENT.ln() {
@@ -801,8 +832,13 @@ impl Guide {
             scan.sharpest = (sharp, here);
         }
         scan.index += 1;
+        let (places, rounds) = if self.back {
+            (SCAN_PLACES_BACK, 0)
+        } else {
+            (SCAN_PLACES, SCAN_ROUNDS)
+        };
         // Places where no face of this size can be sharp are left out.
-        while scan.index < SCAN_PLACES {
+        while scan.index < places {
             let next = scan.middle + scan.place() * self.half_width();
             if (self.possible(next) - next).abs() < 0.3 * self.half_width() {
                 break;
@@ -810,7 +846,7 @@ impl Guide {
             scan.index += 1;
         }
         let found = sharp > self.best + SHARP.ln();
-        if !found && scan.index >= SCAN_PLACES && scan.rounds < SCAN_ROUNDS {
+        if !found && scan.index >= places && scan.rounds < rounds {
             let edge = ((SCAN_PLACES / 2) as f64 - 0.5) * SCAN_STEP * self.half_width();
             if (scan.sharpest.1 - scan.middle).abs() > edge {
                 scan.middle = scan.sharpest.1;
@@ -818,7 +854,7 @@ impl Guide {
                 scan.index = 1;
             }
         }
-        if found || scan.index >= SCAN_PLACES {
+        if found || scan.index >= places {
             self.scan = None;
             self.offset = self.possible(scan.sharpest.1);
             let poorest = (POOREST * self.cfg.usual).ln();

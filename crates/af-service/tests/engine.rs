@@ -417,10 +417,14 @@ fn autofocus_keeps_its_hands_off_while_the_operator_turns_the_focus() {
     }
     // At most the one command that was under way when the hand came.
     assert!(rig.moves() - moves <= 1, "{}", rig.moves() - moves);
-    // Out of focus on purpose, with the face in the picture: it stays.
-    rig.lens.focus.set(0.53);
+    // A little out of focus on purpose, with the face in the picture: it stays.
+    rig.lens.focus.set(0.519);
     rig.run(20_000);
-    assert!((rig.lens.focus.get() - 0.53).abs() < 1e-9);
+    assert!((rig.lens.focus.get() - 0.519).abs() < 1e-9);
+    // Completely blurred is not wanted by anybody.
+    rig.lens.focus.set(0.56);
+    rig.run(10_000);
+    assert!((rig.lens.focus.get() - 0.5).abs() < 0.0065);
 }
 
 #[test]
