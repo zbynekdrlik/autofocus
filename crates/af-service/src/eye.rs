@@ -104,6 +104,11 @@ impl Eye {
         self.focal_length = focal_length;
     }
 
+    /// Whether the button chose another person since the last call.
+    pub fn another_person(&mut self) -> bool {
+        false
+    }
+
     /// Measure the picture captured at `now`.
     pub fn look(
         &mut self,

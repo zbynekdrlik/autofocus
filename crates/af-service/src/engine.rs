@@ -257,6 +257,9 @@ impl<L: Lens> Engine<L> {
         }
     }
 
+    /// The button chose another person.
+    pub fn another_person(&mut self) {}
+
     /// Pictures come, but the box was too busy to read any for a while. That says nothing about the
     /// person, so the lens rests and nothing is forgotten.
     pub fn unread(&mut self, now: u64) {
