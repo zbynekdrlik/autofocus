@@ -1611,3 +1611,29 @@ fn another_person_with_less_detail_is_a_hundred_percent_sharp_too() {
         }
     }
 }
+
+#[test]
+fn another_person_who_turns_away_at_once_is_measured_when_they_turn_back() {
+    // Review of 0.9.2: the look was broken off, and the lens searched again for half a minute.
+    for mm in [150.0, 250.0, 300.0] {
+        for after in [100, 200, 300, 400, 500] {
+            for (detail, narrow) in [(0.5, 0.6), (0.7, 1.0), (0.7, 0.6)] {
+                let mut rig = Rig::new(mm, 0.0);
+                (rig.detail, rig.narrow, rig.late) = (1.4, narrow, 2);
+                rig.run(8000);
+                rig.detail = detail;
+                rig.engine.another_person();
+                rig.run(after);
+                rig.back = Some(0.0);
+                rig.run(3000);
+                rig.back = None;
+                rig.run(5000);
+                let (_, blurred) = jumps(&mut rig, 25_000, |_, _| {});
+                let case = format!("{mm} {after} {detail} {narrow}");
+                assert!(blurred < 0.3, "{case}: {blurred:.1} s blurred");
+                let quality = rig.engine.report().quality;
+                assert!(quality.is_some_and(|q| q > 0.9), "{case}: {quality:?}");
+            }
+        }
+    }
+}

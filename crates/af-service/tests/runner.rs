@@ -13,11 +13,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Where a face of this size is sharp at 150 mm.
+const SHARP: f64 = 0.888;
+
 #[derive(Default)]
 struct World {
     open: AtomicUsize,
     time: AtomicU64,
     no_picture: AtomicBool,
+    /// The zoom is known, so the face has a size and a percentage.
+    sized: AtomicBool,
+    pressed: AtomicBool,
+    /// How far the lens is from the sharp place.
+    away: Mutex<f64>,
     config: Mutex<Option<Config>>,
 }
 
@@ -37,17 +45,27 @@ impl Drop for Source {
 }
 
 impl Frames for Source {
+    fn another_person(&mut self) -> bool {
+        self.0.pressed.load(Ordering::SeqCst)
+    }
+
     fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
         std::thread::sleep(Duration::from_millis(1));
         if self.0.no_picture.load(Ordering::SeqCst) {
             return Err("no picture".into());
         }
         *self.0.config.lock().unwrap() = Some(*config);
+        let sized = self.0.sized.load(Ordering::SeqCst);
+        let away = *self.0.away.lock().unwrap();
         let frame = Frame {
-            sharpness: 780.0,
+            sharpness: if sized {
+                20.0 / (1.0 + (away / 0.0129).powi(2))
+            } else {
+                780.0
+            },
             brightness: 60.0,
-            size: None,
-            zoom: None,
+            size: sized.then_some(1.3),
+            zoom: sized.then_some(150.0),
             zooming: false,
         };
         Ok((
@@ -57,14 +75,18 @@ impl Frames for Source {
     }
 }
 
-struct StillLens;
+/// It moves only while the face has a size.
+struct Focus(Arc<World>);
 
-impl Lens for StillLens {
+impl Lens for Focus {
     fn position(&self) -> Result<f64, String> {
-        Ok(0.5)
+        Ok(SHARP + *self.0.away.lock().unwrap())
     }
 
-    fn move_to(&self, _: f64) -> Result<(), String> {
+    fn move_to(&self, to: f64) -> Result<(), String> {
+        if self.0.sized.load(Ordering::SeqCst) {
+            *self.0.away.lock().unwrap() = to - SHARP;
+        }
         Ok(())
     }
 }
@@ -95,7 +117,8 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
     let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         let _entered = runtime.enter();
-        run(&loop_service, StillLens, || Ok(Source::open(&loop_world)))
+        let lens = Focus(loop_world.clone());
+        run(&loop_service, lens, || Ok(Source::open(&loop_world)))
     });
     tokio::task::spawn_blocking(move || {
         let activity = || service.report().activity;
@@ -123,6 +146,15 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
         assert_eq!(activity(), Activity::Waiting);
         world.no_picture.store(false, Ordering::SeqCst);
         until("holding again", || activity() == Activity::Holding);
+
+        // As long as the button chooses somebody else, nobody knows what a hundred percent is.
+        world.sized.store(true, Ordering::SeqCst);
+        until("a percentage", || service.report().quality.is_some());
+        world.pressed.store(true, Ordering::SeqCst);
+        until("another person", || service.report().quality.is_none());
+        world.pressed.store(false, Ordering::SeqCst);
+        world.sized.store(false, Ordering::SeqCst);
+        until("holding without a size", || activity() == Activity::Holding);
 
         wanted.state = PowerState::Off;
         service.want(wanted);
