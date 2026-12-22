@@ -162,7 +162,12 @@ mod tests {
     fn the_delay_of_the_picture_can_be_set_and_is_85_ms_when_an_old_file_has_none() {
         let told = |text: &str| serde_json::from_str::<Config>(text).map(|c| c.controller());
         assert_eq!(told("{}").unwrap(), controller::Config::default());
-        assert!(told(r#"{"picture_delay_ms": 250}"#).is_ok());
+        for good in [40, 250, 500] {
+            let text = format!(r#"{{"picture_delay_ms": {good}}}"#);
+            let config = serde_json::from_str::<Config>(&text).unwrap();
+            assert_eq!(config.check(), Ok(()));
+            assert_eq!(config.controller().delay_ms, good);
+        }
         for bad in [0, 39, 501] {
             let text = format!(r#"{{"picture_delay_ms": {bad}}}"#);
             let error = serde_json::from_str::<Config>(&text).unwrap().check();
