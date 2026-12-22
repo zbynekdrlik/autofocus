@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 /// No new frame for this long means that the camera sends no picture.
 const NO_PICTURE: Duration = Duration::from_secs(2);
 
+/// Pictures come, but this long all of them were overwritten while they were read: the box is busy.
+/// The engine has to hear of the time, or it takes this for a break and starts over.
+const BUSY: Duration = Duration::from_millis(500);
 /// Late pictures are logged this often.
 const NOTE_EVERY: Duration = Duration::from_secs(60);
 
@@ -100,6 +103,16 @@ impl Tap {
 }
 
 impl Tap {
+    /// What was seen when no picture could be read: nothing. The lens rests.
+    fn unread(&self) -> Sight {
+        let reading = self.focal_length.get();
+        Sight::NoFace {
+            detail: None,
+            zoom: reading.map(|(mm, _)| mm),
+            zooming: reading.is_some_and(|(_, moving)| moving),
+        }
+    }
+
     /// Tell when the box is too busy for some of the pictures.
     fn note(&mut self) {
         if self.noted.elapsed() < NOTE_EVERY {
@@ -174,7 +187,9 @@ impl Frames for Tap {
                 // Too slow for this frame, the next one is there already.
                 Err(_) if picture.late => {
                     self.late += 1;
-                    why = "this box is too busy to read the frames in time";
+                    if asked.elapsed() >= BUSY {
+                        return Ok((now, self.unread()));
+                    }
                 }
                 Err(e) => return Err(e),
             }
