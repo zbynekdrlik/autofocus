@@ -612,7 +612,8 @@ impl Guide {
             // Only a face shows how sharp it can be.
             seen = seen.min(self.best);
         }
-        if frame.brightness < DARK && frame.sharpness < POOREST * self.cfg.usual && self.met {
+        let known = self.home.is_some() || self.chosen;
+        if frame.brightness < DARK && seen < self.best + LOST.ln() && known {
             // Too dark to tell sharp from blurred: only the size says something.
             self.last = Some(now);
             self.lost_since = None;

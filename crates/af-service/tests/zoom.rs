@@ -1263,7 +1263,9 @@ fn switched_on_out_of_focus_in_the_dark_it_gets_sharp() {
                 rig.engine.set_on(true);
                 rig.run(12_000);
                 let case = format!("{start} {mm} mm, detail {detail}");
-                assert!(rig.away() < 1.4, "{case}: {:.2}", rig.away());
+                // With little detail in the dark even the best place can hardly be told.
+                let most = if detail < 1.0 { 2.0 } else { 1.0 };
+                assert!(rig.away() < most, "{case}: {:.2}", rig.away());
             }
         }
     }

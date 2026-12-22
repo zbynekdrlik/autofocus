@@ -108,6 +108,8 @@ pub struct Engine<L> {
     /// While it is off: when the lens was where, and when it is read again.
     seen: VecDeque<(u64, f64)>,
     next_look: u64,
+    /// The last answer with the position came late.
+    slow: bool,
     /// The last picture had no face.
     lost: bool,
     /// It showed the person turned away.
@@ -146,6 +148,7 @@ impl<L: Lens> Engine<L> {
             meter: Meter::default(),
             seen: VecDeque::new(),
             next_look: 0,
+            slow: false,
             lost: false,
             turned: false,
             moves: 0,
@@ -187,7 +190,10 @@ impl<L: Lens> Engine<L> {
         let position = self.lens.position();
         // A relay that hangs may hold up only a tenth of the pictures.
         let took = asked.elapsed().as_millis() as u64;
-        let pause = if took > SLOW_MS || position.is_err() {
+        let slow = took > SLOW_MS;
+        // One late answer may be this busy box, two are the relay.
+        let hangs = std::mem::replace(&mut self.slow, slow) && slow;
+        let pause = if hangs || position.is_err() {
             tracing::warn!(
                 took,
                 failed = position.is_err(),

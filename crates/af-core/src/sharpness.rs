@@ -24,6 +24,8 @@ const MARGIN: f64 = 1.3;
 /// is blurred, whatever the ratio of the little that is left.
 const CONTRAST: f64 = 0.02;
 const DARKEST: f64 = 30.0;
+/// Below this brightness there are only a few grey values, and their steps look like detail.
+const BLACK: f64 = 10.0;
 
 /// Fine detail in percent of coarse detail, without the sensor noise.
 ///
@@ -40,6 +42,9 @@ pub fn sharpness(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
         .map(|y| &luma[y * stride + region.x..][..region.width]);
     let total: u64 = rows.flatten().map(|&p| u64::from(p)).sum();
     let light = total as f64 / (region.width * region.height) as f64;
+    if light < BLACK {
+        return Some(0.0);
+    }
     let whole = (coarse - noise).max(0.0) + CONTRAST * light * light + DARKEST;
     Some(100.0 * (fine - MARGIN * noise).max(0.0) / whole)
 }

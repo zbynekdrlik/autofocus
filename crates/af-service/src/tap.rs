@@ -126,6 +126,7 @@ impl Frames for Tap {
             self.last_picture = info.content_hash;
             let now = info.capture_mono_ns / 1_000_000;
             let mut picture = Shared { frame, late: false };
+            self.eye.zoomed(self.focal_length.get().map(|(mm, _)| mm));
             match self.eye.look(now, &mut picture, config) {
                 Ok(mut measured) => {
                     let reading = self.focal_length.get();

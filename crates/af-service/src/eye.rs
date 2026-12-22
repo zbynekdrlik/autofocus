@@ -68,6 +68,7 @@ pub struct Eye {
     turned: bool,
     rounds: u32,
     face_worth: f64,
+    focal_length: Option<f64>,
     next_find: u64,
     luma: Vec<u8>,
     small: Vec<u8>,
@@ -87,11 +88,17 @@ impl Eye {
             turned: false,
             rounds: 0,
             face_worth: FACE_WORTH,
+            focal_length: None,
             next_find: 0,
             luma: Vec::new(),
             small: Vec::new(),
             place: None,
         })
+    }
+
+    /// Tell the zoom, before the picture that was taken with it.
+    pub fn zoomed(&mut self, focal_length: Option<f64>) {
+        self.focal_length = focal_length;
     }
 
     /// Measure the picture captured at `now`.
@@ -200,9 +207,8 @@ impl Eye {
         if self.turned && self.body.is_followed() {
             // Only a face of that body can be the same person, however big it is now.
             let people = self.people()?;
-            self.body.follow(now, &people);
-            let mine = faces.iter().filter(|f| self.body.owns(f, &people));
-            let mine = mine.max_by(|a, b| a.width.total_cmp(&b.width)).copied();
+            self.body.follow(now, &people, self.focal_length);
+            let mine = self.body.mine(now, &faces, &people);
             if let Some(head) = self.body.head(now) {
                 self.target.turned(now, head);
                 self.target.found_by_body(now, &faces, mine);
@@ -227,6 +233,15 @@ impl Eye {
             }
             None => self.rounds = 0,
         }
+        if !self.turned {
+            let (seen, followed) = self.target.faces(now);
+            let others = seen
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != followed);
+            let others: Vec<Face> = others.map(|(_, f)| *f).collect();
+            self.body.others(now, &others);
+        }
         self.show(now);
         Ok(())
     }
@@ -240,10 +255,11 @@ impl Eye {
     /// The face was found a moment ago and is not now: go on with its body.
     fn miss(&mut self, now: u64, faces: &[Face]) -> Result<(), String> {
         let people = self.people()?;
-        self.body.follow(now, &people);
+        self.body.follow(now, &people, self.focal_length);
         // The only person in the picture with the only face: the camera was turned quickly.
         if let ([face], [_]) = (faces, people.as_slice())
-            && self.body.owns(face, &people)
+            && !self.body.is_crowded(now)
+            && self.body.mine(now, faces, &people).is_some()
         {
             self.target.found_by_body(now, faces, Some(*face));
             self.turned = false;
@@ -254,7 +270,7 @@ impl Eye {
     /// Tie the body to the face. Returns whether it was found.
     fn tie(&mut self, now: u64, face: &Face, picture: &mut impl Picture) -> Result<bool, String> {
         let people = self.people()?;
-        if !self.body.tie(now, face, &people) {
+        if !self.body.tie(now, face, &people, self.focal_length) {
             self.body.go_along(now, face);
             return Ok(false);
         }
