@@ -22,6 +22,8 @@ struct Focus {
     deaf: Cell<u64>,
     /// Its own focus movement for each millimetre of zooming.
     drift: Cell<f64>,
+    /// So long the answer with the position takes, in milliseconds.
+    slow: Cell<u64>,
     /// The next reading of the position fails.
     lost: Cell<bool>,
     /// Afterwards it carries out only every other command for this long.
@@ -45,6 +47,7 @@ struct Handle(Rc<Focus>);
 
 impl Lens for Handle {
     fn position(&self) -> Result<f64, String> {
+        std::thread::sleep(std::time::Duration::from_millis(self.0.slow.get()));
         if self.0.lost.take() {
             return Err("no answer".to_owned());
         }
@@ -1032,4 +1035,13 @@ fn what_is_sharp_stays_known_when_nobody_watches_for_a_moment() {
         hand.turn(0.02, 600);
         assert_eq!(hand.0.engine.report().quality.is_some(), known, "{away}");
     }
+}
+
+#[test]
+fn a_pass_is_learnt_also_when_the_camera_answers_slowly() {
+    let mut hand = Hand::new(false, 1.0);
+    hand.0.lens.slow.set(30);
+    hand.turn(0.04, 300);
+    hand.turn(-0.03, 800);
+    assert!(hand.0.engine.report().quality.is_some());
 }
