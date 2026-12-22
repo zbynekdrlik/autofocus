@@ -1250,3 +1250,70 @@ fn neither_face_nor_body_for_a_moment_moves_nothing() {
     rig.run(3500);
     assert_eq!(rig.lens.taken.get(), taken);
 }
+
+#[test]
+fn switched_on_out_of_focus_in_the_dark_it_gets_sharp() {
+    for start in [0.80, 0.85, 0.93, 0.99] {
+        for mm in [103.0, 150.0, 205.0] {
+            for detail in [0.4, 1.0] {
+                let mut rig = Rig::new(mm, 0.0);
+                rig.engine.set_on(false);
+                (rig.brightness, rig.detail) = (28.0, detail);
+                rig.lens.set(start);
+                rig.engine.set_on(true);
+                rig.run(12_000);
+                let case = format!("{start} {mm} mm, detail {detail}");
+                assert!(rig.away() < 1.4, "{case}: {:.2}", rig.away());
+            }
+        }
+    }
+}
+
+#[test]
+fn dark_spells_during_a_walk_leave_no_blur() {
+    let mut rig = Rig::new(150.0, 0.0);
+    let mut blurred = 0.0;
+    for i in 0..12 {
+        let (from, to) = if i % 2 == 0 { (0.0, 0.7) } else { (0.7, 0.0) };
+        // Every other way is dark, with a third of the detail left.
+        let dark = i % 4 > 1;
+        (rig.brightness, rig.detail) = if dark { (25.0, 0.35) } else { (90.0, 1.0) };
+        blurred += jumps(&mut rig, 5000, |rig, t| rig.nearer = from + (to - from) * t).1;
+    }
+    assert!(blurred < 2.0, "{blurred:.1} of 60 s");
+}
+
+#[test]
+fn walking_and_zooming_again_and_again_it_stays_mostly_sharp() {
+    let (mut blurred, mut all) = (0.0, 0.0);
+    for phase in 0..6 {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.run(phase * 100);
+        for (i, mm) in [200.0, 120.0, 170.0, 230.0, 150.0, 190.0]
+            .into_iter()
+            .enumerate()
+        {
+            let (from, to) = if i % 2 == 0 { (0.0, 0.5) } else { (0.5, 0.0) };
+            let frames = 1500 / 33;
+            for f in 1..=frames {
+                rig.nearer = from + (to - from) * 0.3 * f as f64 / frames as f64;
+                if f == 1 {
+                    rig.zoom_to(rig.mm + (mm - rig.mm) / frames as f64, 33);
+                } else {
+                    let step = (mm - rig.mm) / (frames - f + 1) as f64;
+                    rig.zoom_to(rig.mm + step, 33);
+                }
+            }
+            // The lens is deaf until 0.6 s later. After that it counts.
+            let on = |rig: &mut Rig, t: f64| rig.nearer = from + (to - from) * (0.3 + 0.7 * t);
+            jumps(&mut rig, 800, |rig, t| on(rig, 0.2 * t));
+            blurred += jumps(&mut rig, 3200, |rig, t| on(rig, 0.2 + 0.8 * t)).1;
+            all += 3.2;
+        }
+    }
+    println!(
+        "walking and zooming: blurred {:.0} %",
+        100.0 * blurred / all
+    );
+    assert!(blurred / all < 0.12, "{:.2}", blurred / all);
+}
