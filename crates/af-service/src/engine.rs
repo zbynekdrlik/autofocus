@@ -46,6 +46,9 @@ const ZOOMED_MM: f64 = 2.0;
 const FAR_MM: f64 = 12.0;
 /// A sharp face is logged this often.
 const NOTE_EVERY_MS: u64 = 5000;
+/// While it is off and the panels are watched, the position is read this often. A quick turn by
+/// hand takes about half a second.
+const LOOK_EVERY_MS: u64 = 100;
 /// The lens settles within 0.0001 of a command and its smallest step is 0.0006. A bigger
 /// difference means that somebody else moved it.
 const MOVED: f64 = 0.0015;
@@ -92,6 +95,9 @@ pub struct Engine<L> {
     sharpness: Option<f64>,
     /// For the people who watch.
     meter: Meter,
+    /// While it is off: the last position of the lens, and when it is read again.
+    seen_at: Option<f64>,
+    next_look: u64,
     /// The last picture had no face.
     lost: bool,
     moves: u64,
@@ -126,6 +132,8 @@ impl<L: Lens> Engine<L> {
             fresh: false,
             sharpness: None,
             meter: Meter::default(),
+            seen_at: None,
+            next_look: 0,
             lost: false,
             moves: 0,
             problem: None,
@@ -157,6 +165,17 @@ impl<L: Lens> Engine<L> {
         self.start_over();
     }
 
+    /// While it is off: where the operator has turned the lens.
+    fn look_at_lens(&mut self, now: u64) {
+        if now < self.next_look && now + RETRY_MS >= self.next_look {
+            return;
+        }
+        let position = self.lens.position().ok();
+        // A relay that does not answer costs time, so it is asked less often.
+        self.next_look = now + position.map_or(RETRY_MS, |_| LOOK_EVERY_MS);
+        self.seen_at = position;
+    }
+
     /// Nobody watches while it is off.
     pub fn unwatch(&mut self) {
         self.meter.lose();
@@ -174,10 +193,16 @@ impl<L: Lens> Engine<L> {
     /// Take one frame captured at `now` (milliseconds, monotonic).
     pub fn on_frame(&mut self, now: u64, sight: Sight) {
         if !self.on {
-            // Only for the people who watch. The lens belongs to the operator.
+            // Only for the people who watch. The lens belongs to the operator: it is read, never
+            // moved.
             match sight {
-                Sight::Measured(frame) => self.meter.read_by_hand(now, &frame),
-                Sight::NoFace { .. } => self.meter.lose(),
+                Sight::Measured(frame) => {
+                    if frame.size.is_some() {
+                        self.look_at_lens(now);
+                    }
+                    self.meter.read_by_hand(now, &frame, self.seen_at);
+                }
+                Sight::NoFace { .. } => self.meter.lose_by_hand(now),
             }
             return;
         }

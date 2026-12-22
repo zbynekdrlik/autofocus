@@ -20,6 +20,10 @@ const PEAK: f64 = 2.0;
 const QUICK: f64 = 0.5;
 /// When the face was gone for this long, another person may have come.
 const GONE_MS: u64 = 3000;
+/// The same when nobody measured at all: the panel was not on the screen.
+const UNSEEN_MS: u64 = 30_000;
+/// The lens has moved when its position differs by more than this. Its smallest step is 0.0006.
+const MOVED: f64 = 0.001;
 /// Bigger faces show coarser detail, as in af-core's guide.
 const SIZE_POWER: f64 = 1.5;
 
@@ -32,6 +36,8 @@ pub struct Meter {
     least: f64,
     last: Option<u64>,
     sure_since: Option<u64>,
+    /// Since when there are pictures without a face.
+    gone_since: Option<u64>,
     /// The operator turns the focus by hand.
     turn: Option<Turn>,
 }
@@ -41,14 +47,36 @@ pub struct Meter {
 struct Turn {
     quick: f64,
     low: f64,
-    /// It has risen enough: the sharpest since then.
-    top: Option<f64>,
+    /// It has risen enough.
+    top: Option<Top>,
+}
+
+/// The sharpest since the rise.
+#[derive(Debug)]
+struct Top {
+    sharpness: f64,
+    /// Where the lens was at the rise and at the top.
+    risen_at: Option<f64>,
+    at: Option<f64>,
+}
+
+impl Top {
+    /// Whether the lens went on in the same direction. Turned back before the sharp point, the
+    /// sharpness rises and falls just the same.
+    fn passed(&self, lens: Option<f64>) -> bool {
+        let (Some(risen), Some(top), Some(fallen)) = (self.risen_at, self.at, lens) else {
+            return false;
+        };
+        let (up, down) = (top - risen, fallen - top);
+        up * down > 0.0 && up.abs() > MOVED && down.abs() > MOVED
+    }
 }
 
 impl Meter {
     /// Take a picture. `coarser`: by how much the zoom makes the detail coarser. `sure`: autofocus
     /// found this focus by itself and is sure of it.
     pub fn read(&mut self, now: u64, frame: &Frame, coarser: f64, sure: bool) {
+        self.gone_since = None;
         let dt = self.last.replace(now).map_or(0, |l| now.saturating_sub(l)) as f64;
         let Some(size) = frame.size.filter(|s| s.is_finite() && *s > 0.0) else {
             // Nothing tells what would be sharp.
@@ -77,9 +105,10 @@ impl Meter {
     }
 
     /// Take a picture while autofocus is off. What is sharp shows when the operator turns the focus
-    /// through it: the picture gets much sharper and then much more blurred again.
-    pub fn read_by_hand(&mut self, now: u64, frame: &Frame) {
-        if self.last.is_some_and(|last| now > last + GONE_MS) {
+    /// through it: the picture gets much sharper and then much more blurred again. `lens`: its
+    /// position, if it was read lately.
+    pub fn read_by_hand(&mut self, now: u64, frame: &Frame, lens: Option<f64>) {
+        if self.last.is_some_and(|last| now > last + UNSEEN_MS) {
             self.sharp = None;
         }
         self.read(now, frame, 1.0, false);
@@ -98,19 +127,34 @@ impl Meter {
             None => {
                 turn.low = turn.low.min(quick);
                 if quick > turn.low + step {
-                    turn.top = Some(quick);
+                    turn.top = Some(Top {
+                        sharpness: quick,
+                        risen_at: lens,
+                        at: lens,
+                    });
                 }
             }
             Some(top) => {
-                *top = top.max(quick);
-                if quick < *top - step {
-                    let peak = *top;
+                if quick > top.sharpness {
+                    (top.sharpness, top.at) = (quick, lens);
+                }
+                if quick < top.sharpness - step {
+                    let (peak, passed) = (top.sharpness, top.passed(lens));
                     (turn.low, turn.top) = (quick, None);
-                    if peak > self.least && self.sharp.is_none_or(|sharp| peak > sharp) {
+                    let known = self.sharp.is_some_and(|sharp| sharp >= peak);
+                    if passed && peak > self.least && !known {
                         self.sharp = Some(peak);
                     }
                 }
             }
+        }
+    }
+
+    /// A picture without a face while autofocus is off.
+    pub fn lose_by_hand(&mut self, now: u64) {
+        self.lose();
+        if now > *self.gone_since.get_or_insert(now) + GONE_MS {
+            self.sharp = None;
         }
     }
 
