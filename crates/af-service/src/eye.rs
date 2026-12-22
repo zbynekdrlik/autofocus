@@ -67,6 +67,8 @@ pub struct Eye {
     /// The followed face was not found by the last detection.
     turned: bool,
     rounds: u32,
+    /// Presses of the button that wait for a picture.
+    presses: u32,
     face_worth: f64,
     focal_length: Option<f64>,
     next_find: u64,
@@ -87,6 +89,7 @@ impl Eye {
             body: Body::default(),
             turned: false,
             rounds: 0,
+            presses: 0,
             face_worth: FACE_WORTH,
             focal_length: None,
             next_find: 0,
@@ -108,7 +111,14 @@ impl Eye {
         picture: &mut impl Picture,
         config: &Config,
     ) -> Result<Sight, String> {
-        for _ in 0..self.faces.pressed() {
+        self.presses += self.faces.pressed();
+        if self.presses > 0 && config.follow_face {
+            // The others may be known from a second ago, and they walk. A late picture fails here,
+            // and the press waits for the next one.
+            self.rounds = 0;
+            self.find(now, picture, config)?;
+        }
+        for _ in 0..std::mem::take(&mut self.presses) {
             let changed = config.follow_face && self.target.next(now);
             tracing::info!(changed, "the next face was asked for");
             if changed {
@@ -120,9 +130,7 @@ impl Eye {
         let region = if config.follow_face {
             // Also when the clock went back.
             if now >= self.next_find || now + FIND_EVERY_MS < self.next_find {
-                // A picture that was overwritten meanwhile fails: then again in the next one.
                 self.find(now, picture, config)?;
-                self.next_find = now + FIND_EVERY_MS;
             }
             match self.target.region(now) {
                 Some(region) => {
@@ -201,6 +209,9 @@ impl Eye {
                 (sum / (2 * SHRINK as u32)) as u8
             }));
         }
+        // A picture that is overwritten sooner fails, and the next one is searched. Later than this
+        // a slow box would do nothing but search.
+        self.next_find = now + FIND_EVERY_MS;
         let faces = self.faces_in_small(now)?;
         let a = config.area;
         let middle = |start: usize, size: usize| start as f64 + size as f64 / 2.0;
@@ -293,15 +304,22 @@ impl Eye {
 
     /// Tie the body to the face. Returns whether it was found.
     fn tie(&mut self, now: u64, face: &Face, picture: &mut impl Picture) -> Result<bool, String> {
+        // Before the slow detector: afterwards the picture may be overwritten.
+        let sharp = match self.target.region(now) {
+            Some(region) => self.measure(picture, region)?,
+            None => None,
+        };
+        let outer = match shoulders(face) {
+            Some(around) => self.measure(picture, around)?,
+            None => None,
+        };
         let people = self.people()?;
         if !self.body.tie(now, face, &people, self.focal_length) {
             self.body.go_along(now, face);
             return Ok(false);
         }
         // Side by side: how much the sharpness of head and shoulders is worth.
-        if let (Some(region), Some(around)) = (self.target.region(now), shoulders(face))
-            && let Some((sharp, _)) = self.measure(picture, region)?
-            && let Some((outer, _)) = self.measure(picture, around)?
+        if let (Some((sharp, _)), Some((outer, _))) = (sharp, outer)
             && sharp > LEARN_FROM
         {
             let worth = (sharp / (outer - OUTLINE).max(1.0)).clamp(0.5, 4.0);

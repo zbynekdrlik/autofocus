@@ -96,6 +96,8 @@ const ENOUGH: f64 = 0.9;
 /// Below this part of the sharpness in focus the picture is soft. When it stays so for this long
 /// with a resting lens, the lens looks once whether it is sharper beside.
 const SOFT: f64 = 0.8;
+/// Once it was looked, a pose with less detail is more likely than a wrong focus.
+const SOFT_LATER: f64 = 0.6;
 const SOFT_MS: u64 = 1500;
 /// Not again at the same place, until it is this much softer still.
 const SOFTER: f64 = 0.75;
@@ -359,6 +361,7 @@ pub struct Guide {
     /// Since when the picture is soft with a resting lens, and where and how soft it was when the
     /// lens found nothing sharper beside.
     soft_since: Option<u64>,
+    has_looked: bool,
     as_good_as_it_gets: Option<(f64, f64)>,
     /// How many times as wide as usual the sharp range is.
     wide: f64,
@@ -430,6 +433,7 @@ impl Guide {
             sharp_offset: 0.0,
             scan: None,
             soft_since: None,
+            has_looked: false,
             as_good_as_it_gets: None,
             wide: 1.0,
             had_face: false,
@@ -506,6 +510,7 @@ impl Guide {
         self.sized = false;
         self.back = false;
         self.in_vain = 0;
+        self.has_looked = false;
         self.chosen = false;
         self.shift = 0.0;
         self.offset = focus - self.zoom.focus();
@@ -884,7 +889,7 @@ impl Guide {
             && !self.back
             && !self.lost
             && !looked
-            && self.now_seen < self.best + SOFT.ln();
+            && self.now_seen < self.best + if self.has_looked { SOFT_LATER } else { SOFT }.ln();
         if !soft || now < self.next_command + SAME_WAY_MS {
             self.soft_since = None;
         }
@@ -1037,6 +1042,7 @@ impl Guide {
             return self.command(now, offset + rest);
         }
         let peak = scan.peak();
+        self.has_looked = scan.look;
         self.offset = self.possible(scan.middle + peak.place * step);
         if let Some(half) = peak.half {
             let wide = (half * SCAN_STEP).clamp(NARROWEST, WIDEST);

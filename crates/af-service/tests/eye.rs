@@ -210,9 +210,9 @@ fn without_the_face_the_same_person_is_followed_by_the_body() {
 }
 
 /// A picture that is overwritten after so many copies.
-struct Late<'a>(&'a mut Photo, usize);
+struct Late<'a, P>(&'a mut P, usize);
 
-impl Picture for Late<'_> {
+impl<P: Picture> Picture for Late<'_, P> {
     fn copy(&mut self, r: Region, luma: &mut Vec<u8>) -> Result<(), String> {
         self.1 = self.1.checked_sub(1).ok_or("overwritten")?;
         self.0.copy(r, luma)
@@ -288,7 +288,7 @@ fn the_button_finds_somebody_who_walks_and_waits_for_a_picture() {
     let before = faces.shown(Activity::Holding).locked;
     faces.press();
     // This picture is late, so the press has to wait for the next one.
-    assert!(eye.look(140, &mut Late(&mut twins.0, 20), &config).is_err());
+    assert!(eye.look(140, &mut Late(&mut twins, 20), &config).is_err());
     twins.0.copied.clear();
     eye.look(173, &mut twins, &config).unwrap();
     assert!(twins.0.copied.len() > 100, "it took the old places");
