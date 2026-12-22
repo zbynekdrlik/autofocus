@@ -42,6 +42,9 @@ pub struct Config {
     pub probe: f64,
     /// Largest distance from where autofocus was switched on.
     pub max_travel: f64,
+    /// Time from a command to the picture that shows it, in milliseconds. 65 to 104 on cam5, longer
+    /// when the command or the picture goes by radio.
+    pub picture_delay_ms: u64,
 }
 
 impl Default for Config {
@@ -57,12 +60,14 @@ impl Default for Config {
             },
             probe: core.probe,
             max_travel: core.max_travel,
+            picture_delay_ms: core.delay_ms,
         }
     }
 }
 
 const PROBE: (f64, f64) = (0.001, 0.02);
 const TRAVEL: (f64, f64) = (0.005, 0.5);
+const DELAY: (u64, u64) = (40, 500);
 
 impl Config {
     /// Refuse values the service cannot work with. The text starts with the field.
@@ -84,6 +89,10 @@ impl Config {
                 return Err(format!("{name} must be between {low} and {high}"));
             }
         }
+        let (low, high) = DELAY;
+        if !(low..=high).contains(&self.picture_delay_ms) {
+            return Err(format!("picture_delay_ms must be between {low} and {high}"));
+        }
         if self.max_travel < 2.0 * self.probe {
             return Err("max_travel must be at least twice the probe".into());
         }
@@ -97,6 +106,7 @@ impl Config {
             // Keeps the proportion of the values measured on cam5.
             max_step: core.max_step * self.probe / core.probe,
             max_travel: self.max_travel,
+            delay_ms: self.picture_delay_ms,
             ..core
         }
     }
@@ -122,6 +132,7 @@ impl Config {
                 },
                 "probe": {"type": "number", "title": "Focus test step", "minimum": PROBE.0, "maximum": PROBE.1},
                 "max_travel": {"type": "number", "title": "Largest focus travel", "minimum": TRAVEL.0, "maximum": TRAVEL.1},
+                "picture_delay_ms": {"type": "integer", "title": "Delay of the picture", "unit": "ms", "minimum": DELAY.0, "maximum": DELAY.1},
             },
         })
     }

@@ -117,8 +117,8 @@ const SCAN_MEASURE_MS: u64 = 60;
 const BLIND_AFTER_MS: u64 = 4000;
 const BLIND_MAX_MS: u64 = 30_000;
 const BLIND_PICTURES: u32 = 10;
-/// Time at one place: the picture has to show it and the face has to be found there.
-const BLIND_PLACE_MS: u64 = 420;
+/// Time at one place after the picture shows it: the face has to be found there.
+const BLIND_PLACE_MS: u64 = 335;
 /// Distance of two places in half widths. A face is found also when it is a little blurred.
 const BLIND_APART: f64 = 1.6;
 /// So many usual places, and so many on each side of the last one.
@@ -617,7 +617,7 @@ impl Guide {
             blind.since = now;
             // `drop_scan`, while `blind` is borrowed.
             self.stranger |= self.scan.take().is_some_and(|scan| scan.first);
-        } else if now.saturating_sub(blind.since) < BLIND_PLACE_MS {
+        } else if now.saturating_sub(blind.since) < self.cfg.delay_ms + BLIND_PLACE_MS {
             return None;
         }
         let next = blind.order.pop()?;
@@ -651,6 +651,12 @@ impl Guide {
             && !self.chosen
             && self.scan.is_none()
             && self.soft_since.is_none()
+    }
+
+    /// The place of a search that is measured now, and the part of the focus that the size
+    /// explains. For the log.
+    pub fn looking_at(&self) -> Option<(i32, f64)> {
+        self.scan.as_ref().map(|scan| (scan.at, self.shift))
     }
 
     pub fn activity(&self) -> Activity {
