@@ -257,8 +257,11 @@ impl<L: Lens> Engine<L> {
         }
     }
 
-    /// The button chose another person.
-    pub fn another_person(&mut self) {}
+    /// The button chose another person: what was sharp for the one before says nothing about them.
+    pub fn another_person(&mut self) {
+        self.meter = Meter::default();
+        self.pilot.another_person();
+    }
 
     /// Pictures come, but the box was too busy to read any for a while. That says nothing about the
     /// person, so the lens rests and nothing is forgotten.

@@ -1585,27 +1585,29 @@ fn another_person_with_less_detail_is_a_hundred_percent_sharp_too() {
     // cam5, 22.12.2026, 16:50: HFR went to somebody who reaches 20 at the peak, the one before
     // reached 28. The panel stayed at 70 % and the lens looked for a better place in vain.
     for by_hand in [false, true] {
-        for (detail, nearer) in [(0.5, 0.1), (0.7, 0.1), (0.7, -0.1), (1.0, 0.1)] {
-            let mut rig = Rig::new(150.0, 0.0);
-            rig.detail = 1.4;
-            rig.run(8000);
-            if by_hand {
-                rig.lens.set(rig.lens.get() + 0.01);
-                rig.run(1000);
-                rig.lens.set(rig.best());
-                rig.run(4000);
+        for detail in [0.5, 0.7, 1.0, 1.8] {
+            for (head, nearer) in [(1.0, 0.1), (0.92, -0.1), (1.08, 0.0)] {
+                let mut rig = Rig::new(150.0, 0.0);
+                rig.detail = 1.4;
+                rig.run(8000);
+                if by_hand {
+                    rig.lens.set(rig.lens.get() + 0.01);
+                    rig.run(1000);
+                    rig.lens.set(rig.best());
+                    rig.run(4000);
+                }
+                let case = format!("{by_hand} {detail} {head} {nearer}");
+                (rig.detail, rig.head, rig.nearer) = (detail, head, nearer);
+                rig.engine.another_person();
+                let taken = rig.lens.taken.get();
+                rig.run(3500);
+                assert!(rig.away() < 0.5, "{case}: {:.2}", rig.away());
+                let quality = rig.engine.report().quality;
+                assert!(quality.is_some_and(|q| q > 0.93), "{case}: {quality:?}");
+                rig.run(3500);
+                let moves = rig.lens.taken.get() - taken;
+                assert!(moves <= 6, "{case}: {moves} moves");
             }
-            let case = format!("{by_hand} {detail} {nearer}");
-            (rig.detail, rig.nearer) = (detail, nearer);
-            rig.engine.another_person();
-            rig.run(1500);
-            let taken = rig.lens.taken.get();
-            rig.run(4500);
-            assert!(rig.away() < 0.5, "{case}: {:.2}", rig.away());
-            let quality = rig.engine.report().quality;
-            assert!(quality.is_some_and(|q| q > 0.93), "{case}: {quality:?}");
-            let moves = rig.lens.taken.get() - taken;
-            assert!(moves <= 2, "{case}: {moves} moves");
         }
     }
 }

@@ -136,6 +136,10 @@ impl Picture for Shared<'_> {
 }
 
 impl Frames for Tap {
+    fn another_person(&mut self) -> bool {
+        self.eye.another_person()
+    }
+
     fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
         let asked = Instant::now();
         self.note();

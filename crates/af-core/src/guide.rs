@@ -103,6 +103,8 @@ const SOFT: f64 = 0.8;
 /// Once it was looked, a pose with less detail is more likely than a wrong focus.
 const SOFT_LATER: f64 = 0.6;
 const SOFT_MS: u64 = 1500;
+/// No face gets this many times sharper than a usual one.
+const STRANGER: f64 = 5.0;
 /// Not again at the same place, until it is this much softer still.
 const SOFTER: f64 = 0.75;
 /// The sharp range is so many times as wide as usual: it depends on the aperture.
@@ -390,6 +392,8 @@ pub struct Guide {
     in_vain: u32,
     /// The operator chose the last focus, so what counts as sharp may be blurred.
     chosen: bool,
+    /// Nobody knows yet how sharp this person gets.
+    stranger: bool,
     /// The part of the focus position that follows the face size.
     shift: f64,
     last: Option<u64>,
@@ -454,6 +458,7 @@ impl Guide {
             face_offset: 0.0,
             in_vain: 0,
             chosen: false,
+            stranger: false,
             shift: 0.0,
             last: None,
             now_seen: cfg.usual.ln(),
@@ -482,6 +487,18 @@ impl Guide {
             blurred_since: None,
             had_face: self.had_face,
         });
+    }
+
+    /// Somebody else is followed from now on. Where faces are sharp stays known, how sharp this one
+    /// gets is not: one has a beard, another one has not. Nobody chose a focus for them either.
+    pub fn another_person(&mut self) {
+        self.content = None;
+        self.chosen = false;
+        self.has_looked = false;
+        self.scan = None;
+        self.in_vain = 0;
+        self.forget();
+        self.stranger = true;
     }
 
     /// The lens is at this position and not where it was sent. What was learnt still holds.
@@ -519,6 +536,7 @@ impl Guide {
         self.in_vain = 0;
         self.has_looked = false;
         self.chosen = false;
+        self.stranger = false;
         self.shift = 0.0;
         self.offset = focus - self.zoom.focus();
         self.sharp_offset = self.offset;
@@ -824,6 +842,13 @@ impl Guide {
             self.lens.pop_front();
         }
         let shown = self.lens[0].1;
+        if self.stranger && self.sized && !self.back {
+            // Another face has another size at the same distance and other detail. So the peak is
+            // looked for at once, and nothing seen on the way is taken for sharp enough.
+            self.stranger = false;
+            self.best = (STRANGER * self.cfg.usual).ln();
+            return self.search(now, self.offset, true);
+        }
         if let Some(scan) = self.scan.take() {
             return self.scan(now, scan, seen, shift);
         }

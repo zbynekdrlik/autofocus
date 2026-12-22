@@ -74,9 +74,14 @@ pub fn run<F: Frames>(
         }
 
         let result = match &mut frames {
-            Some(source) => F::next(source, &now.config).map(|(at, sight)| match sight {
-                Some(sight) => engine.on_frame(at, sight),
-                None => engine.unread(at),
+            Some(source) => F::next(source, &now.config).map(|(at, sight)| {
+                if source.another_person() {
+                    engine.another_person();
+                }
+                match sight {
+                    Some(sight) => engine.on_frame(at, sight),
+                    None => engine.unread(at),
+                }
             }),
             None => open().map(|source| frames = Some(source)),
         };
