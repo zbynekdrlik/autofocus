@@ -166,6 +166,33 @@ mod tests {
         assert!((low / high - 1.0).abs() < 0.05, "{low} {high}");
     }
 
+    /// The picture with the noise of a camera, the same on every run.
+    fn noisy(luma: &[u8], strength: i32) -> Vec<u8> {
+        let mut random = 7_u32;
+        let mut next = || {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            (random % (2 * strength as u32 + 1)) as i32 - strength
+        };
+        luma.iter()
+            .map(|&p| (i32::from(p) + next()).clamp(0, 255) as u8)
+            .collect()
+    }
+
+    #[test]
+    fn noise_alone_is_not_sharp_however_strong_it_is() {
+        // As a completely blurred face: a slow change of brightness and noise. On 22.12.2026 that
+        // passed for sharp.
+        let blurred: Vec<u8> = (0..64 * 64).map(|i| 80 + (i % 64) as u8 / 2).collect();
+        for strength in [0, 2, 4, 6, 8] {
+            let s = sharpness(&noisy(&blurred, strength), 64, BIG).unwrap();
+            assert!(s < 2.0, "{strength}: {s}");
+            let edges = sharpness(&noisy(&stripes(12, 40), strength), 64, BIG).unwrap();
+            assert!(edges > 12.0, "{strength}: {edges}");
+        }
+    }
+
     #[test]
     fn blur_lowers_it() {
         let sharp = stripes(12, 60);
