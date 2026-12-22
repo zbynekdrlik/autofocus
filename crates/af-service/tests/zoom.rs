@@ -1482,3 +1482,100 @@ fn the_panel_does_not_get_used_to_a_soft_picture() {
         }
     }
 }
+
+#[test]
+fn a_complete_blur_made_by_hand_ends_at_the_last_sharp_place_at_once() {
+    // cam5, 22.12.2026: from 1.0 it first searched from the limit, 2.4 s with ten moves.
+    for narrow in [0.6, 1.0] {
+        for to in [0.76, 1.0] {
+            let mut rig = Rig::new(150.0, 0.0);
+            rig.narrow = narrow;
+            rig.run(5000);
+            rig.lens.set(to);
+            rig.run(3000);
+            assert!((rig.lens.get() - to).abs() < 1e-9, "{to}: nobody waits");
+            let taken = rig.lens.taken.get();
+            rig.run(4500);
+            let moves = rig.lens.taken.get() - taken;
+            assert!(rig.away() < 0.6, "{narrow} {to}: {:.2}", rig.away());
+            assert!(moves <= 4, "{narrow} {to}: {moves} moves");
+        }
+    }
+}
+
+#[test]
+fn turned_away_and_off_fast_the_lens_goes_the_way_the_person_does() {
+    // cam5, 22.12.2026, 15:32: the width of the body fell by 8 % while the preacher went off by
+    // about 25 % in 2 s. The search tried both sides in turn, 4 s across the sharp place.
+    for mm in [103.0, 150.0, 180.0] {
+        for lag in [0.5, 0.65, 0.8] {
+            let mut rig = Rig::new(mm, 0.0);
+            jumps(&mut rig, 3000, |rig, t| rig.nearer = 0.36 * t);
+            rig.run(2000);
+            let (turns, blurred) = jumps(&mut rig, 6000, |rig, t| {
+                let gone = (t * 6.0 / 2.0).min(1.0);
+                rig.nearer = 0.36 * (1.0 - gone);
+                let seen = 1.36 * (1.0 - (1.0 - lag) * 0.265 * gone);
+                rig.back = Some(seen / (1.0 + rig.nearer) - 1.0);
+            });
+            assert!(
+                turns <= 3 && blurred < 2.2 && rig.away() < 1.0,
+                "{mm} {lag}: {turns} turns, {blurred:.1} s, {:.2}",
+                rig.away()
+            );
+        }
+    }
+}
+
+#[test]
+fn turned_away_after_a_blur_by_hand_it_stays_sharp_when_the_face_returns() {
+    // Review of 0.9.1: the lens went back to the sharp place, and left it for good when the face
+    // returned, with 100 % on the panel.
+    for narrow in [0.6, 1.0] {
+        for to in [0.76, 1.0] {
+            for turned_first in [true, false] {
+                let mut rig = Rig::new(150.0, 0.0);
+                rig.narrow = narrow;
+                rig.run(5000);
+                if turned_first {
+                    rig.back = Some(0.0);
+                    rig.run(1000);
+                }
+                rig.lens.set(to);
+                rig.run(1000);
+                rig.back = Some(0.0);
+                rig.run(8000);
+                rig.back = None;
+                rig.run(6000);
+                let case = format!("{narrow} {to} {turned_first}");
+                assert!(rig.away() < 0.6, "{case}: {:.2}", rig.away());
+            }
+        }
+    }
+}
+
+#[test]
+fn turned_sideways_on_the_spot_the_lens_comes_back_soon() {
+    // The body gets narrower as if the person went off, but the sharp place stays.
+    let mut long = Vec::new();
+    for mm in [120.0, 150.0, 180.0] {
+        for narrower in [0.1, 0.2, 0.3] {
+            for off in [-3.0, -2.0, 2.0, 3.0] {
+                let mut rig = Rig::new(mm, 0.0);
+                rig.narrow = 0.6;
+                rig.run(3000);
+                rig.back = Some(0.0);
+                rig.run(500);
+                rig.offset = off * 0.6 * rig.width();
+                let (_, blurred) = jumps(&mut rig, 15_000, |rig, t| {
+                    rig.back = Some(-narrower * (t * 10.0).min(1.0));
+                });
+                if blurred > 8.0 {
+                    long.push(format!("{mm} {narrower} {off}: {blurred:.1}"));
+                }
+            }
+        }
+    }
+    // One of the 36 stays long, in 0.9.0 it was three with the same one among them.
+    assert!(long.len() <= 1, "{long:?}");
+}

@@ -546,3 +546,49 @@ fn the_travel_limit_does_not_creep() {
     let focus = rig.lens.focus.get();
     assert!(focus <= 0.5 + travel + 0.003, "{focus}");
 }
+
+#[test]
+fn pictures_that_nobody_could_read_change_nothing_and_are_told() {
+    let mut rig = Rig::switched_on();
+    // The operator corrects the focus a little and keeps it.
+    rig.lens.focus.set(rig.lens.focus.get() + 0.006);
+    rig.run(4000);
+    let (chosen, moves) = (rig.lens.focus.get(), rig.lens.moves.borrow().len());
+    for i in 1..=24 {
+        rig.now += 500;
+        rig.lens.time.set(rig.now);
+        rig.engine.unread(rig.now);
+        let told = rig.engine.report().problem;
+        assert_eq!(told.is_some(), i > 10, "{i}: {told:?}");
+        assert_ne!(rig.engine.report().activity, Activity::NoFace);
+    }
+    rig.run(3000);
+    assert_eq!(rig.engine.report().problem, None);
+    assert_eq!(rig.engine.report().activity, Activity::Holding);
+    assert_eq!(rig.lens.focus.get(), chosen);
+    assert_eq!(rig.lens.moves.borrow().len(), moves, "nothing started over");
+}
+
+#[test]
+fn a_box_too_busy_is_told_after_a_long_gap_and_from_the_start_and_shows_no_old_value() {
+    for started in [true, false] {
+        let mut rig = if started {
+            Rig::switched_on()
+        } else {
+            let mut rig = Rig::new();
+            rig.engine.set_on(true);
+            rig
+        };
+        rig.now += 1100;
+        for _ in 0..14 {
+            rig.lens.time.set(rig.now);
+            rig.engine.unread(rig.now);
+            assert_eq!(rig.engine.report().quality, None, "{started}");
+            rig.now += 500;
+        }
+        assert!(rig.engine.report().problem.is_some(), "{started}");
+        rig.run(3000);
+        assert_eq!(rig.engine.report().problem, None, "{started}");
+        assert_eq!(rig.engine.report().activity, Activity::Holding);
+    }
+}

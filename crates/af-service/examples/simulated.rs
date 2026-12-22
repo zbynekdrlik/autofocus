@@ -35,7 +35,7 @@ impl Lens for Stage {
 }
 
 impl Frames for Stage {
-    fn next(&mut self, _: &Config) -> Result<(u64, Sight), String> {
+    fn next(&mut self, _: &Config) -> Result<(u64, Option<Sight>), String> {
         std::thread::sleep(Duration::from_millis(33));
         let t = self.began.elapsed();
         let subject = START + 0.02 * (t.as_secs_f64() * std::f64::consts::TAU / 20.0).sin();
@@ -47,7 +47,7 @@ impl Frames for Stage {
             zoom: None,
             zooming: false,
         };
-        Ok((t.as_millis() as u64, Sight::Measured(frame)))
+        Ok((t.as_millis() as u64, Some(Sight::Measured(frame))))
     }
 }
 

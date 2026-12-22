@@ -90,7 +90,11 @@ const SCAN_STEP: f64 = 0.9;
 const SCAN_SIDE: i32 = 5;
 const SCAN_FAR: i32 = 14;
 /// Turned away only the nearest ones: far away the lens would lose the person.
-const SCAN_SIDE_BACK: i32 = 2;
+const SCAN_SIDE_BACK: i32 = 3;
+/// Turned away, the size is compared with that of about this long ago. This part of a half width
+/// further, the person goes that way.
+const GONE_MS: f64 = 2500.0;
+const GOING: f64 = 0.12;
 /// At least this part of the sharpness in focus ends the search at once.
 const ENOUGH: f64 = 0.9;
 /// Below this part of the sharpness in focus the picture is soft. When it stays so for this long
@@ -378,6 +382,8 @@ pub struct Guide {
     home: Option<f64>,
     /// The person is turned away: the sharpness is that of head and shoulders.
     back: bool,
+    /// Turned away: what the size asked for a while ago.
+    gone: Option<f64>,
     /// The offset when they turned away: the size of a body is less exact than that of a face.
     face_offset: f64,
     /// Searches in vain, in a row.
@@ -444,6 +450,7 @@ impl Guide {
             sized: false,
             home: None,
             back: false,
+            gone: None,
             face_offset: 0.0,
             in_vain: 0,
             chosen: false,
@@ -721,6 +728,7 @@ impl Guide {
             } else {
                 self.offset = self.face_offset;
             }
+            self.gone = None;
             self.scan = None;
             let unsure = self.unsure;
             self.forget();
@@ -786,6 +794,11 @@ impl Guide {
         {
             self.shifts.pop_front();
         }
+        if self.back {
+            // Where the person was a while ago, to tell which way they go.
+            let before = self.gone.get_or_insert(shift);
+            *before += (since / GONE_MS).min(1.0) * (shift - *before);
+        }
         let mut seen = (frame.sharpness.max(LEAST) * self.zoom.coarser()).ln();
         if self.back {
             // Only a face shows how sharp it can be.
@@ -840,7 +853,7 @@ impl Guide {
             self.places.sharp_at(shown - zoomed, dt.min(200.0), apart);
         }
         if self.lost {
-            let patience = if self.back {
+            let patience = if self.back && self.going_way().is_none() {
                 PATIENCE_BACK_MS
             } else {
                 PATIENCE_MS
@@ -896,13 +909,20 @@ impl Guide {
         soft
     }
 
+    /// Turned away and on the way nearer or farther: that way. The width of a body tells it late and
+    /// too little, so the sharp place is on that side.
+    fn going_way(&self) -> Option<i32> {
+        let by = self.shift - self.gone.filter(|_| self.back)?;
+        (by.abs() > GOING * self.half_width()).then_some(if by < 0.0 { -1 } else { 1 })
+    }
+
     /// Look for the sharp position, from here.
     fn search(&mut self, now: u64, middle: f64, look: bool) -> Option<f64> {
-        // First to where faces usually are sharp.
-        let way = match self.home() {
+        // First the way the person goes, else to where faces usually are sharp.
+        let way = self.going_way().unwrap_or(match self.home() {
             Some((home, _, _)) if home < middle => -1,
             _ => 1,
-        };
+        });
         self.unsure = true;
         self.soft_since = None;
         self.scan = Some(Scan::new(now, middle, way, look));
@@ -941,10 +961,15 @@ impl Guide {
         {
             self.home = None;
             (self.content, self.chosen) = (None, false);
-            self.offset = self.possible(self.offset);
+            // Where the lens stands says nothing. Where a face was sharp last says most.
+            let sharp = self.places.sharp.map_or(self.offset, |s| s - self.shift);
+            self.offset = self.possible(sharp);
+            self.sharp_offset = self.offset;
+            // Turned away: the face that returns must not bring the blur back.
+            self.face_offset = self.offset;
             self.best = self.cfg.usual.ln();
             self.forget();
-            return None;
+            return self.command(now, self.offset + self.shift + self.zoom.focus());
         }
         if now.saturating_sub(since) < CONTENT_LEARN_MS {
             self.best = self.now_seen;

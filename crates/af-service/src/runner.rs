@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub trait Frames {
     /// Wait for the next frame and measure it as `config` says. Returns its capture time in
     /// milliseconds, monotonic, and what was seen. An error (also no frame for a while) closes the source.
-    fn next(&mut self, config: &Config) -> Result<(u64, Sight), String>;
+    fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String>;
 }
 
 /// Sharpness changes with every frame; nobody reads it that fast.
@@ -69,9 +69,10 @@ pub fn run<F: Frames>(
         }
 
         let result = match &mut frames {
-            Some(source) => {
-                F::next(source, &now.config).map(|(at, sight)| engine.on_frame(at, sight))
-            }
+            Some(source) => F::next(source, &now.config).map(|(at, sight)| match sight {
+                Some(sight) => engine.on_frame(at, sight),
+                None => engine.unread(at),
+            }),
             None => open().map(|source| frames = Some(source)),
         };
         if let Err(why) = result {

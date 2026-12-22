@@ -6,7 +6,8 @@ use af_service::faces::Faces;
 use af_service::runner::Frames;
 use af_service::tap::{FocalLength, Tap};
 use frame_tap::{Offer, Publisher, SourceFrame};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 static PORTRAIT: &[u8] = include_bytes!("../../af-face/tests/astronaut_320x180.gray");
 
@@ -37,7 +38,7 @@ fn it_measures_the_face_from_the_frame_tap() {
 
     publish(5, 1);
     let (at, frame) = tap.next(&config).unwrap();
-    let Sight::Measured(frame) = frame else {
+    let Some(Sight::Measured(frame)) = frame else {
         panic!("no face: {frame:?}");
     };
     assert_eq!(at, 5000);
@@ -49,7 +50,7 @@ fn it_measures_the_face_from_the_frame_tap() {
 
     zoom.set(Some(200.0));
     publish(6, 2);
-    let Sight::Measured(frame) = tap.next(&config).unwrap().1 else {
+    let Some(Sight::Measured(frame)) = tap.next(&config).unwrap().1 else {
         panic!("no face");
     };
     let size = frame.size.unwrap();
@@ -62,4 +63,49 @@ fn it_measures_the_face_from_the_frame_tap() {
     drop(publisher);
     assert!(tap.next(&config).is_err());
     assert!(Tap::open(&socket, zoom, Faces::default()).is_err());
+}
+
+#[test]
+fn a_box_too_busy_for_a_while_is_no_missing_camera() {
+    // cam5, 22.12.2026: after 2 s without one picture read in time everything started over, 3 to
+    // 4 s without autofocus. Here the search for faces is due in every picture, and the
+    // publisher has overwritten it before the face can be measured.
+    let socket = std::env::temp_dir().join(format!("af-busy-{}.sock", std::process::id()));
+    let mut publisher = Publisher::bind(&socket, WIDTH as u32, HEIGHT as u32, None).unwrap();
+    let yuyv: Vec<u8> = (0..WIDTH * HEIGHT)
+        .flat_map(|i| [PORTRAIT[i / WIDTH / 6 * 320 + i % WIDTH / 6], 128])
+        .collect();
+    let mut tap = Tap::open(&socket, FocalLength::default(), Faces::default()).unwrap();
+    while !publisher.attached() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let done = AtomicBool::new(false);
+    let seen = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut n = 0;
+            while !done.load(Ordering::Relaxed) {
+                n += 1;
+                let _ = publisher.offer(&SourceFrame {
+                    yuyv: &yuyv,
+                    stride: WIDTH * 2,
+                    v4l2_sequence: n,
+                    capture_mono_ns: u64::from(n) * 1_000_000_000,
+                    repeat: false,
+                    content_hash: u64::from(n),
+                });
+            }
+        });
+        let look = |_| {
+            let asked = Instant::now();
+            (tap.next(&Config::default()), asked.elapsed())
+        };
+        let seen: Vec<_> = (0..3).map(look).collect();
+        done.store(true, Ordering::Relaxed);
+        seen
+    });
+    for (seen, took) in seen {
+        // The engine starts over after a second without news.
+        assert!(took < Duration::from_millis(950), "{took:?}");
+        assert!(matches!(seen, Ok((_, None))), "{seen:?}");
+    }
 }

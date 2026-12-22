@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 /// No new frame for this long means that the camera sends no picture.
 const NO_PICTURE: Duration = Duration::from_secs(2);
 
+/// Pictures come, but this long all of them were overwritten while they were read: the box is busy.
+/// The engine has to hear of the time, or it takes this for a break and starts over.
+const BUSY: Duration = Duration::from_millis(500);
 /// Late pictures are logged this often.
 const NOTE_EVERY: Duration = Duration::from_secs(60);
 
@@ -133,7 +136,7 @@ impl Picture for Shared<'_> {
 }
 
 impl Frames for Tap {
-    fn next(&mut self, config: &Config) -> Result<(u64, Sight), String> {
+    fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
         let asked = Instant::now();
         self.note();
         let mut why = "no picture from the camera";
@@ -169,12 +172,14 @@ impl Frames for Tap {
                         }
                         Sight::NoFace { zoom, zooming, .. } => (*zoom, *zooming) = (mm, moving),
                     }
-                    return Ok((now, measured));
+                    return Ok((now, Some(measured)));
                 }
                 // Too slow for this frame, the next one is there already.
                 Err(_) if picture.late => {
                     self.late += 1;
-                    why = "this box is too busy to read the frames in time";
+                    if asked.elapsed() >= BUSY {
+                        return Ok((now, None));
+                    }
                 }
                 Err(e) => return Err(e),
             }

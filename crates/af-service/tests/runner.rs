@@ -37,7 +37,7 @@ impl Drop for Source {
 }
 
 impl Frames for Source {
-    fn next(&mut self, config: &Config) -> Result<(u64, Sight), String> {
+    fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
         std::thread::sleep(Duration::from_millis(1));
         if self.0.no_picture.load(Ordering::SeqCst) {
             return Err("no picture".into());
@@ -52,7 +52,7 @@ impl Frames for Source {
         };
         Ok((
             self.0.time.fetch_add(33, Ordering::SeqCst),
-            Sight::Measured(frame),
+            Some(Sight::Measured(frame)),
         ))
     }
 }
