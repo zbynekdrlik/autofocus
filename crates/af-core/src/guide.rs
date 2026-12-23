@@ -919,6 +919,8 @@ impl Guide {
                 let share = (dt / HOME_MS).min(1.0);
                 let home = self.home.get_or_insert(self.offset);
                 *home += share * (self.offset - *home);
+                let known = PASSES * self.cfg.half_width * self.zoom.width();
+                self.known = self.known.min(known);
             }
             let apart = BLIND_APART * self.half_width();
             self.places.sharp_at(shown - zoomed, dt.min(200.0), apart);
@@ -1158,14 +1160,18 @@ impl Guide {
         let peak = scan.peak();
         self.has_looked = scan.look;
         self.offset = self.possible(scan.middle + peak.place * step);
-        if peak.half.is_some() && peak.sharpness >= poorest {
-            self.known = 0.0;
-        }
         if let Some(half) = peak.half {
             let wide = (half * SCAN_STEP).clamp(NARROWEST, WIDEST);
             self.wide += 0.5 * (wide - self.wide);
         }
         let found = !scan.first && peak.sharpness > self.best + SHARP.ln();
+        if found || (peak.half.is_some() && peak.sharpness >= poorest) {
+            if self.known > HOME && !self.back {
+                // The place from the wide picture was a guess, and this one was seen.
+                self.home = Some(self.offset);
+            }
+            self.known = 0.0;
+        }
         if !found && peak.sharpness < poorest {
             // Blurred everywhere, so none of it says anything: go where faces are sharp.
             // If that was the operator's choice, it is no use any more.
