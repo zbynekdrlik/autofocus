@@ -615,6 +615,73 @@ fn turned_sharp_and_then_zoomed_far_it_does_not_stay_blurred() {
 }
 
 #[test]
+fn a_zoom_that_drags_the_lens_along_is_not_the_operator() {
+    // cam5 on 23.12.2026, 136 to 177 mm: the lens was found elsewhere again and again, and the
+    // last of it was taken for the hand of the operator. It stayed blurred for a minute.
+    for stops in [
+        [150.0, 163.0, 177.0],
+        [150.0, 177.0, 140.0],
+        [160.0, 177.0, 136.0],
+    ] {
+        let mut seed = 7_u64;
+        // A number from 0 to 1, the same ones every time.
+        let mut any = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 40) as f64 / f64::from(1 << 24)
+        };
+        let mut blurred = Vec::new();
+        for case in 0..800 {
+            let mut rig = Rig::new(136.0, 0.06 * any() - 0.03);
+            rig.run((any() * 500.0) as u64);
+            // Turned in several goes, and the lens is not dragged along evenly.
+            for stop in stops {
+                // It starts with a jerk, sooner than the zoom is told.
+                rig.lens.set(rig.lens.get() + 0.004 * any());
+                rig.run((any() * 600.0) as u64);
+                rig.lens.drift.set(0.0004 * any());
+                rig.zoom_to(stop, 300 + (any() * 1200.0) as u64);
+                rig.run((any() * 1200.0) as u64);
+            }
+            rig.run(6000);
+            if rig.away() > 0.8 {
+                blurred.push(case);
+            }
+        }
+        // A long drag cannot be told from a hand. It was 10 when the zoom was counted in parts.
+        assert!(blurred.len() <= 2, "{stops:?}: blurred {blurred:?}");
+    }
+}
+
+#[test]
+fn a_focus_turned_between_two_zooms_is_kept() {
+    for wait in [900, 1200, 1800] {
+        for hold in [100, 400, 800] {
+            for phase in 0..16 {
+                let mut rig = Rig::new(136.0, 0.0);
+                rig.run(phase * 33);
+                rig.zoom_to(177.0, 1500);
+                rig.run(wait);
+                for _ in 0..5 {
+                    rig.lens.set(rig.lens.get() - 0.003);
+                    rig.run(100);
+                }
+                rig.run(hold);
+                let chosen = rig.lens.get() - rig.real.focus();
+                rig.zoom_to(180.0, 300);
+                rig.run(6000);
+                let off = rig.lens.get() - rig.real.focus() - chosen;
+                assert!(
+                    off.abs() < 0.005,
+                    "wait {wait}, hold {hold}, phase {phase}: {off:.4}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn the_next_person_gets_sharp_wherever_they_stand() {
     // How big their head is nobody knows, so at a long zoom the lens has to search.
     for (mm, ms) in [(150.0, 2000), (230.0, 5000)] {
