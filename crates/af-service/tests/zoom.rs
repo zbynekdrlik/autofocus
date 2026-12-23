@@ -320,24 +320,48 @@ fn zoomed_in_from_a_wide_picture_the_canon_gets_sharp() {
     let mut blurred = Vec::new();
     for (from, to, most) in [(24.0, 105.0, 0.08), (35.0, 105.0, 0.04), (24.0, 70.0, 0.08)] {
         for part in [-1.0, -0.75, -0.5, 0.0, 0.5, 0.75, 1.0] {
-            for by_hand in [true, false] {
+            for (by_hand, stay) in [(true, 5000), (true, 60_000), (false, 5000), (false, 60_000)] {
                 let mut rig = Rig::canon(from, 0.0, true);
                 // By hand, or switched on where the lens stands: both look sharp enough.
                 rig.engine.set_on(by_hand);
                 rig.lens.set(rig.best() + part * most);
                 rig.run(300);
                 rig.engine.set_on(true);
-                rig.run(5000);
+                rig.run(stay);
                 rig.zoom_to(to, 1500);
                 rig.run(12_000);
-                if rig.away() > 1.0 {
-                    let (off, away) = (part * most, rig.away().round());
-                    blurred.push(format!("{from}-{to} {off} by hand {by_hand}: {away}"));
+                // And it stays there.
+                let mut worst = 0.0_f64;
+                for _ in 0..240 {
+                    rig.run(200);
+                    worst = worst.max(rig.away());
+                }
+                if worst > 1.0 {
+                    let off = part * most;
+                    blurred.push(format!(
+                        "{from}-{to} {off} by hand {by_hand}, {stay} ms: {worst:.1}"
+                    ));
                 }
             }
         }
     }
     assert!(blurred.is_empty(), "{} {blurred:#?}", blurred.len());
+}
+
+#[test]
+fn once_the_place_is_known_a_long_zoom_is_searched_no_farther_than_usual() {
+    let mut rig = Rig::canon(24.0, 0.0, true);
+    rig.zoom_to(105.0, 1500);
+    rig.run(120_000);
+    let from = rig.lens.get();
+    // The face shows no detail anywhere.
+    rig.detail = 0.05;
+    let mut farthest = 0.0_f64;
+    for _ in 0..200 {
+        rig.run(100);
+        farthest = farthest.max((rig.lens.get() - from).abs());
+    }
+    assert!((0.02..0.05).contains(&farthest), "{farthest:.3}");
 }
 
 #[test]
