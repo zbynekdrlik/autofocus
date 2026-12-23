@@ -4,6 +4,7 @@ use af_api::config::Config;
 use af_api::{Activity, Report};
 use af_core::target::Face;
 use af_service::api::{Service, Wanted, router};
+use af_service::button::Buttons;
 use af_service::engine::Lens;
 use af_service::relay::{Assist, Relay};
 use af_service::store::Store;
@@ -439,4 +440,65 @@ async fn the_panels_are_sent_again_only_when_they_look_different() {
     // The engine has said nothing for a while: the pictures have stopped.
     tokio::time::sleep(std::time::Duration::from_millis(850)).await;
     assert_eq!(ask(Some(&soft)).await.0, StatusCode::OK);
+}
+
+/// A camera with these buttons: peaking (`None`: it hides its displays) and HFR.
+fn camera(peaking: Option<bool>, hfr: bool) -> Option<Assist> {
+    Some(Assist {
+        peaking,
+        no_displays: peaking.is_none(),
+        focal_length: Some(24.0),
+        off_speed: Some(hfr),
+    })
+}
+
+#[test]
+fn without_displays_hfr_switches_and_off_and_on_again_is_the_next_person() {
+    // Owner, 23.12.2026, for the Pocket 6K of cam3 (#11).
+    let dir = Dir::new("hfr");
+    let service = service(&dir);
+    let mut buttons = Buttons::default();
+    let start = std::time::Instant::now();
+    let mut read = |hfr, ms| {
+        let now = start + std::time::Duration::from_millis(ms);
+        buttons.read(&service, camera(None, hfr).as_ref(), now);
+        (service.is_on(), service.faces().pressed())
+    };
+    assert_eq!(read(true, 0), (false, 0), "only a change counts");
+    assert_eq!(read(false, 200), (false, 0));
+    assert_eq!(read(true, 5000), (true, 0));
+    assert_eq!(read(true, 5200), (true, 0));
+    // Off for a while, then on: the same as at first.
+    assert_eq!(read(false, 9000), (false, 0));
+    assert!(service.faces_watched(), "it must still know who it was");
+    assert_eq!(read(true, 11_500), (true, 0));
+    // Twice at once.
+    assert_eq!(read(false, 20_000), (false, 0));
+    assert_eq!(read(true, 20_600), (true, 1));
+    assert_eq!(read(true, 20_800), (true, 0));
+    // A reading that failed between them changes nothing.
+    assert_eq!(read(false, 30_000), (false, 0));
+    buttons.read(&service, None, start);
+    let now = start + std::time::Duration::from_millis(30_800);
+    buttons.read(&service, camera(None, true).as_ref(), now);
+    assert_eq!((service.is_on(), service.faces().pressed()), (true, 1));
+}
+
+#[test]
+fn with_displays_the_peaking_switches_and_hfr_is_the_next_person() {
+    let dir = Dir::new("peaking");
+    let service = service(&dir);
+    let mut buttons = Buttons::default();
+    let start = std::time::Instant::now();
+    let mut read = |peaking, hfr, ms| {
+        let now = start + std::time::Duration::from_millis(ms);
+        buttons.read(&service, camera(Some(peaking), hfr).as_ref(), now);
+        (service.is_on(), service.faces().pressed())
+    };
+    assert_eq!(read(true, false, 0), (false, 0));
+    assert_eq!(read(true, true, 500), (false, 0), "off, nobody is picked");
+    assert_eq!(read(false, true, 1000), (true, 0));
+    assert_eq!(read(false, false, 1500), (true, 1));
+    assert_eq!(read(true, false, 2000), (false, 0));
+    assert_eq!(read(false, false, 2500), (true, 0));
 }
