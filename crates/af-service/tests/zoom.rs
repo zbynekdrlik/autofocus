@@ -2271,7 +2271,10 @@ fn a_near_thing_that_the_operator_made_sharp_stays_sharp_without_a_face() {
             rig.run(1500);
             rig.lens.set(choice);
             // The place where the face was is blurred now.
-            rig.run(60_000);
+            rig.run(20_000);
+            // Pictures break off for a moment, as on cam5 on 23.12.2026.
+            rig.now += 3000;
+            rig.run(40_000);
             assert_eq!(rig.lens.get(), choice, "{kind:?} {mm}");
         }
     }
