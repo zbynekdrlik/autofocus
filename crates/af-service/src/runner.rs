@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Where frames come from. Dropped while autofocus is off and nobody watches the panels.
+/// Where frames come from. Dropped while autofocus is off and nobody watches the panels or the faces.
 pub trait Frames {
     /// Wait for the next frame and measure it as `config` says. Returns its capture time in
     /// milliseconds, monotonic, and what was seen. An error (also no frame for a while) closes the source.
@@ -25,7 +25,7 @@ pub trait Frames {
 /// Sharpness changes with every frame; nobody reads it that fast.
 const REPORT_EVERY: Duration = Duration::from_millis(200);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
-/// While it is off: how often to see whether somebody watches the panels.
+/// While it is off: how often to see whether somebody watches the panels or the faces.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 /// Run on a thread of its own, entered into the tokio runtime.
@@ -40,6 +40,7 @@ pub fn run<F: Frames>(
     let mut engine = Engine::new(lens, now.config.controller());
     engine.set_on(now.state == PowerState::On);
     let mut frames = None;
+    let mut was_measured = false;
     let mut shown: Option<(Instant, Report)> = None;
     loop {
         let report = engine.report();
@@ -52,11 +53,15 @@ pub fn run<F: Frames>(
             shown = Some((Instant::now(), report));
         }
 
-        // While it is off the picture is measured only for somebody who watches the panels.
-        if now.state == PowerState::Off && !service.watched() {
+        // While it is off the picture is measured only for somebody who watches the panels or the faces.
+        let measured = now.state == PowerState::On || service.watched();
+        if !measured && was_measured {
+            engine.unwatch();
+        }
+        was_measured = measured;
+        if !measured && !service.faces_watched() {
             if frames.take().is_some() {
-                tracing::info!("nobody watches the panels, the frames are let go");
-                engine.unwatch();
+                tracing::info!("nobody watches the panels or the faces, the frames are let go");
                 service.publish(engine.report());
             }
             let wait = async { tokio::time::timeout(LOOK_EVERY, wanted.changed()).await };
@@ -79,6 +84,8 @@ pub fn run<F: Frames>(
                     engine.another_person();
                 }
                 match sight {
+                    // Only the faces are wanted. The engine would read the lens for the panels.
+                    _ if !measured => {}
                     Some(sight) => engine.on_frame(at, sight),
                     None => engine.unread(at),
                 }

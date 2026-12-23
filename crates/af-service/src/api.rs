@@ -7,7 +7,7 @@ use crate::tap::FocalLength;
 use af_api::config::Config;
 use af_api::{Activity, Report};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
@@ -23,7 +23,8 @@ use tokio::sync::watch;
 
 /// The engine reports five times a second while pictures come.
 const SILENT: Duration = Duration::from_millis(800);
-/// vcapture asks for the panels 2 to 4 times a second while they are on the screen.
+/// vcapture asks for the panels 2 to 4 times a second while they are on the screen, shading for the
+/// faces about once a second.
 const WATCHED: Duration = Duration::from_secs(3);
 
 /// What the operator wants. The engine follows every change of it.
@@ -47,8 +48,9 @@ pub struct Service {
     travel: Mutex<Travel>,
     /// When the engine said last what it is doing.
     published: Mutex<Instant>,
-    /// When somebody asked for the panels last.
+    /// When somebody asked last for the panels, and for the faces also while autofocus is off.
     asked: Mutex<Option<Instant>>,
+    asked_faces: Mutex<Option<Instant>>,
     /// One change at a time.
     changing: Mutex<()>,
 }
@@ -68,6 +70,7 @@ impl Service {
             travel: Mutex::default(),
             published: Mutex::new(Instant::now()),
             asked: Mutex::default(),
+            asked_faces: Mutex::default(),
             changing: Mutex::new(()),
         })
     }
@@ -82,19 +85,18 @@ impl Service {
         &self.focal_length
     }
 
-    fn shown(&self) -> Shown {
+    fn activity(&self) -> Activity {
         // The report may still be from before it was switched off.
-        let activity = match self.wanted.borrow().state {
+        match self.wanted.borrow().state {
             PowerState::On => self.report.borrow().activity,
             PowerState::Off => Activity::Off,
-        };
-        self.faces.shown(activity)
+        }
     }
 
     fn view(&self) -> View {
         let mut travel = self.travel.lock().unwrap_or_else(PoisonError::into_inner);
         let zoom = self.focal_length.get().map(|(mm, _)| mm);
-        let (mut activity, mut report) = (self.shown().activity, self.report());
+        let (mut activity, mut report) = (self.activity(), self.report());
         if self.published().elapsed() > SILENT {
             // No pictures come, so nobody knows how it looks now.
             report.quality = None;
@@ -111,16 +113,22 @@ impl Service {
 
     /// Somebody reads the panels.
     pub fn watch(&self) {
-        *self.asked() = Some(Instant::now());
+        note_time(&self.asked);
     }
 
     /// Somebody has the panels on a screen.
     pub fn watched(&self) -> bool {
-        self.asked().is_some_and(|at| at.elapsed() < WATCHED)
+        lately(&self.asked)
     }
 
-    fn asked(&self) -> MutexGuard<'_, Option<Instant>> {
-        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Somebody reads the faces also while autofocus is off.
+    pub fn watch_faces(&self) {
+        note_time(&self.asked_faces);
+    }
+
+    /// Somebody needs the faces also while autofocus is off.
+    pub fn faces_watched(&self) -> bool {
+        lately(&self.asked_faces)
     }
 
     fn published(&self) -> MutexGuard<'_, Instant> {
@@ -226,6 +234,15 @@ impl Service {
     }
 }
 
+fn note_time(asked: &Mutex<Option<Instant>>) {
+    *asked.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+}
+
+fn lately(asked: &Mutex<Option<Instant>>) -> bool {
+    let asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+    asked.is_some_and(|at| at.elapsed() < WATCHED)
+}
+
 type Shared = State<Arc<Service>>;
 
 pub fn router(service: Arc<Service>) -> Router {
@@ -273,8 +290,19 @@ async fn status(State(service): Shared) -> Json<Value> {
     Json(service.status())
 }
 
-async fn faces(State(service): Shared) -> Json<Shown> {
-    Json(service.shown())
+#[derive(serde::Deserialize)]
+struct Asked {
+    /// Also while autofocus is off. vcapture asks without it all the time, and that must not keep
+    /// the detector running.
+    #[serde(default)]
+    always: bool,
+}
+
+async fn faces(State(service): Shared, Query(asked): Query<Asked>) -> Json<Shown> {
+    if asked.always {
+        service.watch_faces();
+    }
+    Json(service.faces.shown(service.activity(), asked.always))
 }
 
 /// The cameraman's panels as pixels. Nothing is sent while they look the same.

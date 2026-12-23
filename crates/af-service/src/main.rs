@@ -2,7 +2,7 @@
 
 use af_service::api::{Service, Wanted, router};
 use af_service::button::{self, Presses};
-use af_service::relay::{Assist, Relay};
+use af_service::relay::Relay;
 use af_service::runner::run;
 use af_service::store::Store;
 use af_service::tap::{FocalLength, Tap};
@@ -87,14 +87,7 @@ fn reader(
                 if presses.read(assist.off_speed) && service.is_on() {
                     service.faces().press();
                 }
-                let problem = match assist {
-                    Assist { peaking: None, .. } => Some("the camera button cannot be read"),
-                    Assist {
-                        focal_length: None, ..
-                    } => Some("the zoom is not known, so the focus is only searched"),
-                    _ => None,
-                };
-                (problem.map(str::to_owned), assist.peaking)
+                (assist.problem().map(str::to_owned), assist.peaking)
             }
             Err(e) => {
                 presses.read(None);

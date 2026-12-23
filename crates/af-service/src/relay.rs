@@ -36,10 +36,25 @@ struct AssistAnswer {
 pub struct Assist {
     /// Peaking is on, on any display. `None` when a display could not be read.
     pub peaking: Option<bool>,
+    /// The camera tells nothing about its displays (Pocket 6K), so it has no peaking button.
+    pub no_displays: bool,
     /// In millimetres. `None` while the relay does not tell it.
     pub focal_length: Option<f64>,
     /// The HFR button is on. `None` while the relay does not tell it.
     pub off_speed: Option<bool>,
+}
+
+impl Assist {
+    /// What of it should be there and is not.
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.peaking.is_none() && !self.no_displays {
+            Some("the camera button cannot be read")
+        } else if self.focal_length.is_none() {
+            Some("the zoom is not known, so the focus is only searched")
+        } else {
+            None
+        }
+    }
 }
 
 /// The relay's focus route.
@@ -81,6 +96,7 @@ impl Relay {
             .map_err(|e| format!("cannot read the peaking state from the shading relay: {e}"))?;
         let known = answer.unread.is_empty() && !answer.displays.is_empty();
         Ok(Assist {
+            no_displays: answer.unread.iter().any(|name| name == "*"),
             peaking: known.then(|| answer.displays.values().any(|&on| on)),
             focal_length: answer.focal_length.filter(|f| *f > 0.0),
             off_speed: answer.off_speed,

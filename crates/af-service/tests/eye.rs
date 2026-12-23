@@ -61,7 +61,8 @@ fn measured(sight: Sight) -> Frame {
 
 #[test]
 fn it_measures_the_face_and_follows_it() {
-    let (mut eye, mut photo) = (Eye::new(Faces::default()).unwrap(), photo());
+    let faces = Faces::default();
+    let (mut eye, mut photo) = (Eye::new(faces.clone()).unwrap(), photo());
     let config = Config::default();
     let middle = |photo: &Photo| {
         let r = photo.copied.last().unwrap();
@@ -82,6 +83,12 @@ fn it_measures_the_face_and_follows_it() {
         "{:?}",
         middle(&photo)
     );
+
+    // Its age counts from when the picture was taken.
+    let taken = frame_tap::monotonic_ns() / 1_000_000 - 5000;
+    eye.look(taken, &mut photo, &config).unwrap();
+    let age = faces.shown(Activity::Holding, false).age_ms.unwrap();
+    assert!((5000..9000).contains(&age), "{age}");
 }
 
 #[test]
@@ -145,12 +152,15 @@ fn the_button_moves_on_to_the_next_face() {
         (r.x + r.width / 2) / APART
     };
     let first = look(0);
-    let shown = faces.shown(Activity::Holding);
+    let shown = faces.shown(Activity::Holding, false);
     assert_eq!((shown.faces.len(), shown.locked), (2, Some(first)));
     assert!(shown.faces[0].x < shown.faces[1].x);
     faces.press();
     assert_eq!(look(33), 1 - first);
-    assert_eq!(faces.shown(Activity::Holding).locked, Some(1 - first));
+    assert_eq!(
+        faces.shown(Activity::Holding, false).locked,
+        Some(1 - first)
+    );
     // It stays there when the faces are found again, and goes round.
     assert_eq!(look(300), 1 - first);
     faces.press();
@@ -235,7 +245,7 @@ fn a_picture_overwritten_while_it_was_read_does_not_cost_the_face() {
         assert!(photo.copied.len() > 100, "{round}: it did not look again");
         now += 330;
     }
-    assert_eq!(faces.shown(Activity::Holding).faces.len(), 1);
+    assert_eq!(faces.shown(Activity::Holding, false).faces.len(), 1);
 }
 
 #[test]
@@ -247,15 +257,15 @@ fn somebody_turned_away_has_a_square_too() {
     for i in 0..5 {
         eye.look(i * 270, &mut photo, &config).unwrap();
     }
-    let face = faces.shown(Activity::Holding).faces[0];
+    let face = faces.shown(Activity::Holding, false).faces[0];
     photo.faceless = true;
     for i in 5..15 {
         eye.look(i * 270, &mut photo, &config).unwrap();
-        let shown = faces.shown(Activity::Holding);
+        let shown = faces.shown(Activity::Holding, false);
         assert_eq!((shown.faces.len(), shown.locked), (1, Some(0)), "{i}");
-        assert_eq!(shown.back, i > 6, "{i}");
+        assert_eq!((shown.held, shown.back), (i <= 6, i > 6), "{i}");
     }
-    let back = faces.shown(Activity::Holding).faces[0];
+    let back = faces.shown(Activity::Holding, false).faces[0];
     assert!(back.width > face.width, "{back:?} {face:?}");
     let middle = |o: af_service::faces::Outline| o.x + o.width / 2;
     assert!(middle(back).abs_diff(middle(face)) < face.width, "{back:?}");
@@ -286,14 +296,14 @@ fn the_button_finds_somebody_who_walks_and_waits_for_a_picture() {
         eye.look(i * 33, &mut twins, &config).unwrap();
     }
     assert!(!eye.another_person());
-    let before = faces.shown(Activity::Holding).locked;
+    let before = faces.shown(Activity::Holding, false).locked;
     faces.press();
     // This picture is late, so the press has to wait for the next one.
     assert!(eye.look(140, &mut Late(&mut twins, 20), &config).is_err());
     twins.0.copied.clear();
     eye.look(173, &mut twins, &config).unwrap();
     assert!(twins.0.copied.len() > 100, "it took the old places");
-    assert_ne!(faces.shown(Activity::Holding).locked, before);
+    assert_ne!(faces.shown(Activity::Holding, false).locked, before);
     assert!(eye.another_person(), "nobody is told");
     assert!(!eye.another_person(), "told twice");
 }

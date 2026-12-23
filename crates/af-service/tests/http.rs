@@ -272,6 +272,7 @@ async fn the_relay_client_speaks_the_agreed_route() {
         r#"{"displays":{"LCD":true,"HDMI":false},"unread":[]}"#,
         r#"{"displays":{"HDMI":false},"unread":["LCD"],"focalLength":null,"offSpeed":null}"#,
         r#"{"displays":{"LCD":false,"HDMI":false},"unread":[],"focalLength":162,"offSpeed":true}"#,
+        r#"{"displays":{},"unread":["*"],"focalLength":24,"offSpeed":false}"#,
     ];
     let asked = Arc::new(Mutex::new(0));
     let assist = get(move || async move {
@@ -295,13 +296,27 @@ async fn the_relay_client_speaks_the_agreed_route() {
         let assist = |peaking, focal_length, off_speed| {
             Ok(Assist {
                 peaking,
+                no_displays: false,
                 focal_length,
                 off_speed,
             })
         };
+        let problem = |assist: Result<Assist, String>| assist.unwrap().problem();
         assert_eq!(relay.assist(), assist(Some(true), None, None));
-        assert_eq!(relay.assist(), assist(None, None, None));
+        let unread = relay.assist();
+        assert_eq!(unread, assist(None, None, None));
+        assert_eq!(problem(unread), Some("the camera button cannot be read"));
         assert_eq!(relay.assist(), assist(Some(false), Some(162.0), Some(true)));
+        // A Pocket 6K tells nothing about its displays (#11). That is no fault, and never "off".
+        let pocket_6k = relay.assist().unwrap();
+        assert_eq!(
+            (pocket_6k.peaking, pocket_6k.focal_length),
+            (None, Some(24.0))
+        );
+        assert_eq!(
+            (pocket_6k.off_speed, pocket_6k.problem()),
+            (Some(false), None)
+        );
         let nobody = Relay::new("http://127.0.0.1:1");
         assert!(nobody.position().is_err());
     })
@@ -325,11 +340,30 @@ async fn the_faces_are_shown_only_while_it_is_on() {
     };
     // The second one is cut by the edge of the picture.
     let found = [face(902.0, 350.0), face(1900.0, 100.0)];
-    service.faces().found(&found, Some(1), None);
-    let nothing = json!({"activity": "off", "faces": [], "locked": null});
+    let picture = json!({"width": 1920, "height": 1080});
+    let taken = frame_tap::monotonic_ns() / 1_000_000 - 100;
+    service.faces().found(taken, &found, Some(1), None);
+    let nothing = json!({"activity": "off", "faces": [], "locked": null, "picture": picture});
     assert_eq!(
         call(&service, "GET", "/api/faces", None, "").await.body,
         nothing
+    );
+    assert!(!service.faces_watched(), "vcapture asks all the time");
+
+    // Somebody needs them also while it is off (shading, #17).
+    let mut always = call(&service, "GET", "/api/faces?always=true", None, "")
+        .await
+        .body;
+    assert!(service.faces_watched() && !service.watched());
+    let age = always["ageMs"].take().as_u64().unwrap();
+    assert!((100..600).contains(&age), "{age}");
+    let squares = json!([
+        {"x": 812, "y": 240, "width": 180, "height": 220},
+        {"x": 1810, "y": 0, "width": 110, "height": 210},
+    ]);
+    assert_eq!(
+        always,
+        json!({"activity": "off", "faces": squares, "locked": 1, "picture": picture, "ageMs": null})
     );
 
     service.switch(PowerState::On, "test").unwrap();
@@ -337,20 +371,16 @@ async fn the_faces_are_shown_only_while_it_is_on() {
         activity: Activity::NoFace,
         ..Report::default()
     });
+    let mut on = call(&service, "GET", "/api/faces", None, "").await.body;
+    assert!(on["ageMs"].take().is_u64());
     assert_eq!(
-        call(&service, "GET", "/api/faces", None, "").await.body,
-        json!({
-            "activity": "noface",
-            "faces": [
-                {"x": 812, "y": 240, "width": 180, "height": 220},
-                {"x": 1810, "y": 0, "width": 110, "height": 210},
-            ],
-            "locked": 1,
-        })
+        on,
+        json!({"activity": "noface", "faces": squares, "locked": 1, "picture": picture, "ageMs": null})
     );
     tokio::time::sleep(std::time::Duration::from_millis(650)).await;
     let old = call(&service, "GET", "/api/faces", None, "").await.body;
     assert_eq!((&old["faces"], &old["locked"]), (&json!([]), &json!(null)));
+    assert_eq!(old.get("ageMs"), None, "nobody has looked");
 }
 
 #[tokio::test]
