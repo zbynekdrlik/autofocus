@@ -4,6 +4,7 @@ use af_api::config::Config;
 use af_api::{Activity, Report};
 use af_core::target::Face;
 use af_service::api::{Service, Wanted, router};
+use af_service::button::Buttons;
 use af_service::engine::Lens;
 use af_service::relay::{Assist, Relay};
 use af_service::store::Store;
@@ -313,6 +314,7 @@ async fn the_relay_client_speaks_the_agreed_route() {
             (pocket_6k.peaking, pocket_6k.focal_length),
             (None, Some(24.0))
         );
+        assert!(pocket_6k.no_displays);
         assert_eq!(
             (pocket_6k.off_speed, pocket_6k.problem()),
             (Some(false), None)
@@ -371,6 +373,9 @@ async fn the_faces_are_shown_only_while_it_is_on() {
         activity: Activity::NoFace,
         ..Report::default()
     });
+    // Saving the switch may take longer than faces are shown.
+    let taken = frame_tap::monotonic_ns() / 1_000_000 - 100;
+    service.faces().found(taken, &found, Some(1), None);
     let mut on = call(&service, "GET", "/api/faces", None, "").await.body;
     assert!(on["ageMs"].take().is_u64());
     assert_eq!(
@@ -439,4 +444,112 @@ async fn the_panels_are_sent_again_only_when_they_look_different() {
     // The engine has said nothing for a while: the pictures have stopped.
     tokio::time::sleep(std::time::Duration::from_millis(850)).await;
     assert_eq!(ask(Some(&soft)).await.0, StatusCode::OK);
+}
+
+/// A camera with these buttons: peaking (`None`: it hides its displays) and HFR.
+fn camera(peaking: Option<bool>, hfr: bool) -> Option<Assist> {
+    Some(Assist {
+        peaking,
+        no_displays: peaking.is_none(),
+        focal_length: Some(24.0),
+        off_speed: Some(hfr),
+    })
+}
+
+#[test]
+fn without_displays_hfr_switches_and_off_and_on_again_is_the_next_person() {
+    // Owner, 23.12.2026, for the Pocket 6K of cam3 (#11).
+    let dir = Dir::new("hfr");
+    let service = service(&dir);
+    let mut buttons = Buttons::default();
+    let start = std::time::Instant::now();
+    let mut read = |hfr, ms| {
+        let now = start + std::time::Duration::from_millis(ms);
+        buttons.read(&service, camera(None, hfr).as_ref(), now);
+        (service.is_on(), service.faces().pressed())
+    };
+    assert_eq!(read(false, 0), (false, 0), "only a change counts");
+    assert_eq!(read(false, 200), (false, 0));
+    assert_eq!(read(true, 5000), (true, 0));
+    assert_eq!(read(true, 5200), (true, 0));
+    // Off for a while, then on: the same as at first.
+    assert_eq!(read(false, 9000), (false, 0));
+    assert!(service.faces_watched(), "it must still know who it was");
+    assert_eq!(read(true, 11_500), (true, 0));
+    // Twice at once.
+    assert_eq!(read(false, 20_000), (false, 0));
+    assert_eq!(read(true, 20_600), (true, 1));
+    assert_eq!(read(true, 20_800), (true, 0));
+    // Switched on the page meanwhile: a press still does something every time.
+    service.switch(PowerState::Off, "test").unwrap();
+    assert_eq!(read(false, 25_000), (true, 0));
+    assert_eq!(read(true, 27_900), (false, 0));
+    assert_eq!(read(false, 28_400), (true, 1));
+    service.switch(PowerState::Off, "test").unwrap();
+    assert_eq!(read(true, 50_000), (true, 0));
+    // From off, twice at once is off again.
+    assert_eq!(read(false, 53_000), (false, 0));
+    assert_eq!(read(true, 56_000), (true, 0));
+    assert_eq!(read(false, 56_500), (false, 0));
+    assert_eq!(read(true, 58_600), (true, 0));
+    // A reading that failed between them changes nothing.
+    assert_eq!(read(false, 62_000), (false, 0));
+    buttons.read(&service, None, start);
+    let now = start + std::time::Duration::from_millis(62_800);
+    buttons.read(&service, camera(None, true).as_ref(), now);
+    assert_eq!((service.is_on(), service.faces().pressed()), (true, 1));
+}
+
+#[tokio::test]
+async fn a_camera_that_begins_to_hide_its_displays_switches_nothing() {
+    let dir = Dir::new("hides");
+    let service = service(&dir);
+    let found = [400.0, 1200.0].map(|x| Face {
+        x,
+        y: 300.0,
+        width: 180.0,
+        height: 220.0,
+    });
+    let mut buttons = Buttons::default();
+    let now = std::time::Instant::now();
+    buttons.read(&service, camera(Some(true), true).as_ref(), now);
+    buttons.read(&service, camera(None, true).as_ref(), now);
+    assert!(!service.is_on(), "nobody pressed anything");
+
+    // The panel tells how to go on to the next person.
+    service.switch(PowerState::On, "test").unwrap();
+    let mut looks = Vec::new();
+    for peaking in [None, Some(false), None] {
+        buttons.read(&service, camera(peaking, true).as_ref(), now);
+        service.faces().found(0, &found, Some(0), None);
+        service.publish(Report {
+            activity: Activity::Holding,
+            ..Report::default()
+        });
+        let request = Request::builder().uri("/api/panels");
+        let request = request.body(Body::empty()).unwrap();
+        let answer = router(service.clone()).oneshot(request).await.unwrap();
+        looks.push(answer.headers().get("etag").unwrap().clone());
+    }
+    assert_ne!(looks[0], looks[1]);
+    assert_eq!(looks[0], looks[2]);
+}
+
+#[test]
+fn with_displays_the_peaking_switches_and_hfr_is_the_next_person() {
+    let dir = Dir::new("peaking");
+    let service = service(&dir);
+    let mut buttons = Buttons::default();
+    let start = std::time::Instant::now();
+    let mut read = |peaking, hfr, ms| {
+        let now = start + std::time::Duration::from_millis(ms);
+        buttons.read(&service, camera(Some(peaking), hfr).as_ref(), now);
+        (service.is_on(), service.faces().pressed())
+    };
+    assert_eq!(read(true, false, 0), (false, 0));
+    assert_eq!(read(true, true, 500), (false, 0), "off, nobody is picked");
+    assert_eq!(read(false, true, 1000), (true, 0));
+    assert_eq!(read(false, false, 1500), (true, 1));
+    assert_eq!(read(true, false, 2000), (false, 0));
+    assert_eq!(read(false, false, 2500), (true, 0));
 }

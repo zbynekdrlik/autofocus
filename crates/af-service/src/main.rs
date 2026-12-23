@@ -1,15 +1,14 @@
 //! The autofocus service on a camera box.
 
 use af_service::api::{Service, Wanted, router};
-use af_service::button::{self, Presses};
+use af_service::button;
 use af_service::relay::Relay;
 use af_service::runner::run;
 use af_service::store::Store;
-use af_service::tap::{FocalLength, Tap};
+use af_service::tap::Tap;
 use clap::Parser;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing_subscriber::EnvFilter;
 
@@ -65,36 +64,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let switched = service.clone();
     std::thread::Builder::new()
         .name("button".into())
-        .spawn(move || button::watch(&switched, reader(switched.clone(), relay, focal_length)))?;
+        .spawn(move || button::watch(&switched, &relay, &focal_length))?;
 
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     let app = router(service).into_make_service_with_connect_info::<SocketAddr>();
     Ok(axum::serve(listener, app).await?)
-}
-
-/// Reads the camera for the button, and the focal length with it.
-fn reader(
-    service: Arc<Service>,
-    relay: Relay,
-    focal_length: FocalLength,
-) -> impl FnMut() -> Option<bool> {
-    let mut presses = Presses::default();
-    move || {
-        let (problem, peaking) = match relay.assist() {
-            Ok(assist) => {
-                focal_length.set(assist.focal_length);
-                // Off, the cameraman focuses by hand and picks nobody.
-                if presses.read(assist.off_speed) && service.is_on() {
-                    service.faces().press();
-                }
-                (assist.problem().map(str::to_owned), assist.peaking)
-            }
-            Err(e) => {
-                presses.read(None);
-                (Some(e), None)
-            }
-        };
-        service.note("camera", problem);
-        peaking
-    }
 }

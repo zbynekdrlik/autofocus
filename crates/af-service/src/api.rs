@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -51,6 +52,8 @@ pub struct Service {
     /// When somebody asked last for the panels, and for the faces also while autofocus is off.
     asked: Mutex<Option<Instant>>,
     asked_faces: Mutex<Option<Instant>>,
+    /// The HFR button of this camera switches autofocus.
+    hfr_switches: AtomicBool,
     /// One change at a time.
     changing: Mutex<()>,
 }
@@ -71,6 +74,7 @@ impl Service {
             published: Mutex::new(Instant::now()),
             asked: Mutex::default(),
             asked_faces: Mutex::default(),
+            hfr_switches: AtomicBool::default(),
             changing: Mutex::new(()),
         })
     }
@@ -104,7 +108,15 @@ impl Service {
                 activity = Activity::Waiting;
             }
         }
-        View::new(activity, self.faces.counted(), &report, zoom, &mut travel)
+        View {
+            hfr_switches: self.hfr_switches.load(Ordering::Relaxed),
+            ..View::new(activity, self.faces.counted(), &report, zoom, &mut travel)
+        }
+    }
+
+    /// Whether HFR switches autofocus on this camera, for what the panels say about it.
+    pub fn hfr_switches(&self, switches: bool) {
+        self.hfr_switches.store(switches, Ordering::Relaxed);
     }
 
     pub fn is_on(&self) -> bool {

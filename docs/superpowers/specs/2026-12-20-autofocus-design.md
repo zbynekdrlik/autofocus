@@ -83,7 +83,7 @@ Not yet tried on a camera.
 
 ## Picking the face (#5)
 
-The cameraman sees the found faces on the monitor (vcapture draws them from `GET /api/faces`) and goes on to the next one, from left to right, with the camera's HFR button. The relay tells the button's state, autofocus counts its changes. A picked face that is lost for 3 s gives way to autofocus' own choice. The next person's head may have another size, so at a long zoom it takes up to about 4 s until they are sharp.
+The cameraman sees the found faces on the monitor (vcapture draws them from `GET /api/faces`) and goes on to the next one, from left to right, with the camera's HFR button. A Pocket 6K does not tell its peaking: there every press of HFR switches autofocus, and off and on within 2 s goes on to the next person (#11). The relay tells the button's state, autofocus counts its changes. A picked face that is lost for 3 s gives way to autofocus' own choice. The next person's head may have another size, so at a long zoom it takes up to about 4 s until they are sharp.
 
 ## Turned away, and where the lens may look (v0.8.0)
 

@@ -1,12 +1,17 @@
 //! The camera's focus peaking button as the autofocus switch (owner, 20.12.2026): the cameraman
-//! switches peaking off when done focusing by hand, and autofocus takes over.
+//! switches peaking off when done focusing by hand, and autofocus takes over. HFR picks the next
+//! person. A Pocket 6K does not tell its peaking, so there HFR does both (owner, 23.12.2026).
 
 use crate::api::Service;
+use crate::relay::{Assist, Relay};
+use crate::tap::FocalLength;
 use rig_service::PowerState;
 use std::convert::Infallible;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const READ_EVERY: Duration = Duration::from_millis(500);
+/// Pressed twice between two readings is not noticed.
+const READ_HFR_EVERY: Duration = Duration::from_millis(200);
 
 /// Turns readings of the peaking state into switches. Only a change counts, so the switch on the
 /// web page keeps working.
@@ -55,17 +60,95 @@ impl Presses {
     }
 }
 
-/// Follow the button for good, on a thread of its own. `peaking` reads whether any display of the
-/// camera shows peaking.
-pub fn watch(service: &Service, mut peaking: impl FnMut() -> Option<bool>) -> Infallible {
-    let mut button = Button::default();
-    loop {
-        if let Some(state) = button.read(peaking())
-            && let Err(e) = service.switch(state, "camera peaking button")
-        {
-            tracing::error!(e, "the camera button did not switch autofocus");
+/// Pressed again within this time means the next person.
+const TWICE: Duration = Duration::from_secs(2);
+
+/// What the buttons of the camera do. Its peaking switches autofocus, and HFR goes on to the next
+/// person. A camera that hides its displays (Pocket 6K) has only HFR for both.
+#[derive(Debug, Default)]
+pub struct Buttons {
+    only_hfr: bool,
+    switch: Button,
+    presses: Presses,
+    /// When HFR was pressed while autofocus was on.
+    pressed: Option<Instant>,
+}
+
+impl Buttons {
+    /// Take one reading of the camera, `None` when it failed.
+    pub fn read(&mut self, service: &Service, camera: Option<&Assist>, now: Instant) {
+        let Some(camera) = camera else {
+            self.presses.read(None);
+            return;
+        };
+        if camera.no_displays != self.only_hfr {
+            // The switch is another button now, and its state is no press.
+            *self = Self {
+                only_hfr: camera.no_displays,
+                ..Self::default()
+            };
         }
-        std::thread::sleep(READ_EVERY);
+        service.hfr_switches(self.only_hfr);
+        if self.only_hfr {
+            self.read_hfr(service, camera.off_speed, now);
+            return;
+        }
+        // Off, the cameraman focuses by hand and picks nobody.
+        if self.presses.read(camera.off_speed) && service.is_on() {
+            service.faces().press();
+        }
+        if let Some(state) = self.switch.read(camera.peaking) {
+            switch(service, state, "camera peaking button");
+        }
+    }
+
+    /// Every press switches, whatever the page has switched since the last one. So HFR on means
+    /// autofocus on only until somebody uses the page. Twice at once is the next person.
+    fn read_hfr(&mut self, service: &Service, off_speed: Option<bool>, now: Instant) {
+        if self.switch.read(off_speed).is_none() {
+            return;
+        }
+        // Switched off and on, it has to know who was followed.
+        service.watch_faces();
+        let pressed = self.pressed.take();
+        let twice = pressed.is_some_and(|at| now.saturating_duration_since(at) <= TWICE);
+        if twice {
+            if switch(service, PowerState::On, "camera HFR button, twice") {
+                service.faces().press();
+            }
+            return;
+        }
+        let on = service.is_on();
+        self.pressed = on.then_some(now);
+        let state = if on { PowerState::Off } else { PowerState::On };
+        switch(service, state, "camera HFR button");
+    }
+}
+
+fn switch(service: &Service, state: PowerState, button: &str) -> bool {
+    let switched = service.switch(state, button);
+    if let Err(e) = &switched {
+        tracing::error!(e, "the camera button did not switch autofocus");
+    }
+    switched.is_ok()
+}
+
+/// Follow the buttons for good, on a thread of its own, and read the focal length with them.
+pub fn watch(service: &Service, relay: &Relay, focal_length: &FocalLength) -> Infallible {
+    let mut buttons = Buttons::default();
+    loop {
+        let read = relay.assist();
+        let problem = match &read {
+            Ok(camera) => {
+                focal_length.set(camera.focal_length);
+                camera.problem().map(str::to_owned)
+            }
+            Err(e) => Some(e.clone()),
+        };
+        service.note("camera", problem);
+        buttons.read(service, read.as_ref().ok(), Instant::now());
+        let only_hfr = read.is_ok_and(|camera| camera.no_displays);
+        std::thread::sleep(if only_hfr { READ_HFR_EVERY } else { READ_EVERY });
     }
 }
 

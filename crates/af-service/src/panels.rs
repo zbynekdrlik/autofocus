@@ -43,6 +43,8 @@ pub struct View {
     /// Lens position in thousandths, and the ends of its scale.
     pub focus: Option<(u16, u16, u16)>,
     pub millimetres: Option<u16>,
+    /// The HFR button switches autofocus, and only twice at once it goes on to the next person.
+    pub hfr_switches: bool,
 }
 
 impl View {
@@ -69,6 +71,7 @@ impl View {
                 .map(|q| (q.clamp(0.0, 1.0) * STEPS).round() as u8 * (100.0 / STEPS) as u8),
             focus: travel.show(position),
             millimetres: millimetres.map(|mm| mm.round() as u16),
+            hfr_switches: false,
         }
     }
 }
@@ -163,7 +166,12 @@ impl Panel {
         };
         self.text(575, 72.0, &text, colour);
         if on && faces > 1 {
-            self.text(650, 24.0, "HFR = ďalšia", GREY);
+            let button = if view.hfr_switches {
+                "2x HFR = ďalšia"
+            } else {
+                "HFR = ďalšia"
+            };
+            self.text(650, 24.0, button, GREY);
         }
     }
 
@@ -287,7 +295,17 @@ mod tests {
         sharpness: Some(92),
         focus: Some((893, 863, 923)),
         millimetres: Some(171),
+        hfr_switches: false,
     };
+
+    #[test]
+    fn it_says_how_hfr_goes_on_to_the_next_person() {
+        let twice = View {
+            hfr_switches: true,
+            ..VIEW
+        };
+        assert_ne!(draw(&VIEW), draw(&twice));
+    }
 
     fn pixel(pixels: &[u8], panel: usize, x: usize, y: usize) -> [u8; 4] {
         let at = ((panel * HEIGHT + y) * WIDTH + x) * 4;
