@@ -2,11 +2,15 @@
 //! switches peaking off when done focusing by hand, and autofocus takes over.
 
 use crate::api::Service;
+use crate::relay::{Assist, Relay};
+use crate::tap::FocalLength;
 use rig_service::PowerState;
 use std::convert::Infallible;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const READ_EVERY: Duration = Duration::from_millis(500);
+/// Off and on again must not fall between two readings.
+const READ_HFR_EVERY: Duration = Duration::from_millis(200);
 
 /// Turns readings of the peaking state into switches. Only a change counts, so the switch on the
 /// web page keeps working.
@@ -55,17 +59,81 @@ impl Presses {
     }
 }
 
-/// Follow the button for good, on a thread of its own. `peaking` reads whether any display of the
-/// camera shows peaking.
-pub fn watch(service: &Service, mut peaking: impl FnMut() -> Option<bool>) -> Infallible {
-    let mut button = Button::default();
-    loop {
-        if let Some(state) = button.read(peaking())
-            && let Err(e) = service.switch(state, "camera peaking button")
-        {
-            tracing::error!(e, "the camera button did not switch autofocus");
+/// Off and on again within this time means the next person.
+const TWICE: Duration = Duration::from_secs(2);
+
+/// What the buttons of the camera do. Its peaking switches autofocus, and HFR goes on to the next
+/// person. A camera that hides its displays (Pocket 6K) has only HFR for both.
+#[derive(Debug, Default)]
+pub struct Buttons {
+    switch: Button,
+    presses: Presses,
+    /// When HFR switched autofocus off.
+    off: Option<Instant>,
+}
+
+impl Buttons {
+    /// Take one reading of the camera, `None` when it failed.
+    pub fn read(&mut self, service: &Service, camera: Option<&Assist>, now: Instant) {
+        let Some(camera) = camera else {
+            self.presses.read(None);
+            return;
+        };
+        service.hfr_switches(camera.no_displays);
+        if !camera.no_displays {
+            // Off, the cameraman focuses by hand and picks nobody.
+            if self.presses.read(camera.off_speed) && service.is_on() {
+                service.faces().press();
+            }
+            if let Some(state) = self.switch.read(camera.peaking) {
+                switch(service, state, "camera peaking button");
+            }
+            return;
         }
-        std::thread::sleep(READ_EVERY);
+        // HFR on is autofocus on, as peaking off is.
+        match self.switch.read(camera.off_speed.map(|on| !on)) {
+            Some(PowerState::Off) => {
+                // Switched on again at once, it has to know who was followed.
+                service.watch_faces();
+                switch(service, PowerState::Off, "camera HFR button");
+                self.off = Some(now);
+            }
+            Some(PowerState::On) => {
+                let off = self.off.take();
+                let twice = off.is_some_and(|off| now.saturating_duration_since(off) <= TWICE);
+                if switch(service, PowerState::On, "camera HFR button") && twice {
+                    service.faces().press();
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+fn switch(service: &Service, state: PowerState, button: &str) -> bool {
+    let switched = service.switch(state, button);
+    if let Err(e) = &switched {
+        tracing::error!(e, "the camera button did not switch autofocus");
+    }
+    switched.is_ok()
+}
+
+/// Follow the buttons for good, on a thread of its own, and read the focal length with them.
+pub fn watch(service: &Service, relay: &Relay, focal_length: &FocalLength) -> Infallible {
+    let mut buttons = Buttons::default();
+    loop {
+        let read = relay.assist();
+        let problem = match &read {
+            Ok(camera) => {
+                focal_length.set(camera.focal_length);
+                camera.problem().map(str::to_owned)
+            }
+            Err(e) => Some(e.clone()),
+        };
+        service.note("camera", problem);
+        buttons.read(service, read.as_ref().ok(), Instant::now());
+        let only_hfr = read.is_ok_and(|camera| camera.no_displays);
+        std::thread::sleep(if only_hfr { READ_HFR_EVERY } else { READ_EVERY });
     }
 }
 

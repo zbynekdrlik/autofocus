@@ -14,6 +14,7 @@ fn main() -> std::io::Result<()> {
         sharpness,
         focus: (activity != Activity::Off).then_some((893, 860, 920)),
         millimetres: Some(171),
+        hfr_switches: false,
     };
     for (name, view) in [
         ("sharp", view(Activity::Holding, 3, Some(2), Some(90))),
@@ -24,6 +25,13 @@ fn main() -> std::io::Result<()> {
             View {
                 turned: true,
                 ..view(Activity::Holding, 0, None, Some(85))
+            },
+        ),
+        (
+            "hfr-switches",
+            View {
+                hfr_switches: true,
+                ..view(Activity::Holding, 3, Some(2), Some(90))
             },
         ),
         ("noface", view(Activity::NoFace, 0, None, None)),
