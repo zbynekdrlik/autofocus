@@ -102,12 +102,12 @@ impl Buttons {
         }
     }
 
-    /// HFR on is autofocus on, as peaking off is. Twice at once is the next person, also when the
-    /// page has switched autofocus and HFR says something else since then.
+    /// Every press switches, whatever the page has switched since the last one. So HFR on means
+    /// autofocus on only until somebody uses the page. Twice at once is the next person.
     fn read_hfr(&mut self, service: &Service, off_speed: Option<bool>, now: Instant) {
-        let Some(state) = self.switch.read(off_speed.map(|on| !on)) else {
+        if self.switch.read(off_speed).is_none() {
             return;
-        };
+        }
         // Switched off and on, it has to know who was followed.
         service.watch_faces();
         let pressed = self.pressed.take();
@@ -118,7 +118,9 @@ impl Buttons {
             }
             return;
         }
-        self.pressed = service.is_on().then_some(now);
+        let on = service.is_on();
+        self.pressed = on.then_some(now);
+        let state = if on { PowerState::Off } else { PowerState::On };
         switch(service, state, "camera HFR button");
     }
 }

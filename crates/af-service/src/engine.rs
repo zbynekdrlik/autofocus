@@ -188,7 +188,7 @@ impl<L: Lens> Engine<L> {
             tracing::info!(on, "autofocus switched");
             self.on = on;
             self.fresh = on;
-            // The choice may come a moment before this, but only for switching on.
+            // The choice may come before the switch, then it counts for this start.
             self.another &= on;
             self.hands_off = false;
             self.hands_off_until = 0;

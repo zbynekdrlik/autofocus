@@ -468,7 +468,7 @@ fn without_displays_hfr_switches_and_off_and_on_again_is_the_next_person() {
         buttons.read(&service, camera(None, hfr).as_ref(), now);
         (service.is_on(), service.faces().pressed())
     };
-    assert_eq!(read(true, 0), (false, 0), "only a change counts");
+    assert_eq!(read(false, 0), (false, 0), "only a change counts");
     assert_eq!(read(false, 200), (false, 0));
     assert_eq!(read(true, 5000), (true, 0));
     assert_eq!(read(true, 5200), (true, 0));
@@ -480,17 +480,14 @@ fn without_displays_hfr_switches_and_off_and_on_again_is_the_next_person() {
     assert_eq!(read(false, 20_000), (false, 0));
     assert_eq!(read(true, 20_600), (true, 1));
     assert_eq!(read(true, 20_800), (true, 0));
-    // Switched off on the page: one press to switch on is no wish for somebody else.
+    // Switched on the page meanwhile: a press still does something every time.
     service.switch(PowerState::Off, "test").unwrap();
-    assert_eq!(read(false, 25_000), (false, 0));
-    assert_eq!(read(true, 25_800), (true, 0));
-    // Switched on on the page while HFR is off: twice at once is still the next person.
-    assert_eq!(read(false, 27_900), (false, 0));
-    service.switch(PowerState::On, "test").unwrap();
-    assert_eq!(read(true, 40_000), (true, 0));
-    assert_eq!(read(false, 40_500), (true, 1));
+    assert_eq!(read(false, 25_000), (true, 0));
+    assert_eq!(read(true, 27_900), (false, 0));
+    assert_eq!(read(false, 28_400), (true, 1));
+    service.switch(PowerState::Off, "test").unwrap();
     assert_eq!(read(true, 50_000), (true, 0));
-    // On and off again at once is off.
+    // From off, twice at once is off again.
     assert_eq!(read(false, 53_000), (false, 0));
     assert_eq!(read(true, 56_000), (true, 0));
     assert_eq!(read(false, 56_500), (false, 0));
