@@ -1,5 +1,6 @@
 //! The camera's focus peaking button as the autofocus switch (owner, 20.12.2026): the cameraman
-//! switches peaking off when done focusing by hand, and autofocus takes over.
+//! switches peaking off when done focusing by hand, and autofocus takes over. HFR picks the next
+//! person. A Pocket 6K does not tell its peaking, so there HFR does both (owner, 23.12.2026).
 
 use crate::api::Service;
 use crate::relay::{Assist, Relay};
@@ -9,7 +10,7 @@ use std::convert::Infallible;
 use std::time::{Duration, Instant};
 
 const READ_EVERY: Duration = Duration::from_millis(500);
-/// Off and on again must not fall between two readings.
+/// Pressed twice between two readings is not noticed.
 const READ_HFR_EVERY: Duration = Duration::from_millis(200);
 
 /// Turns readings of the peaking state into switches. Only a change counts, so the switch on the
@@ -59,17 +60,18 @@ impl Presses {
     }
 }
 
-/// Off and on again within this time means the next person.
+/// Pressed again within this time means the next person.
 const TWICE: Duration = Duration::from_secs(2);
 
 /// What the buttons of the camera do. Its peaking switches autofocus, and HFR goes on to the next
 /// person. A camera that hides its displays (Pocket 6K) has only HFR for both.
 #[derive(Debug, Default)]
 pub struct Buttons {
+    only_hfr: bool,
     switch: Button,
     presses: Presses,
-    /// When HFR switched autofocus off.
-    off: Option<Instant>,
+    /// When HFR was pressed while autofocus was on.
+    pressed: Option<Instant>,
 }
 
 impl Buttons {
@@ -79,34 +81,45 @@ impl Buttons {
             self.presses.read(None);
             return;
         };
-        service.hfr_switches(camera.no_displays);
-        if !camera.no_displays {
-            // Off, the cameraman focuses by hand and picks nobody.
-            if self.presses.read(camera.off_speed) && service.is_on() {
+        if camera.no_displays != self.only_hfr {
+            // The switch is another button now, and its state is no press.
+            *self = Self {
+                only_hfr: camera.no_displays,
+                ..Self::default()
+            };
+        }
+        service.hfr_switches(self.only_hfr);
+        if self.only_hfr {
+            self.read_hfr(service, camera.off_speed, now);
+            return;
+        }
+        // Off, the cameraman focuses by hand and picks nobody.
+        if self.presses.read(camera.off_speed) && service.is_on() {
+            service.faces().press();
+        }
+        if let Some(state) = self.switch.read(camera.peaking) {
+            switch(service, state, "camera peaking button");
+        }
+    }
+
+    /// HFR on is autofocus on, as peaking off is. Twice at once is the next person, also when the
+    /// page has switched autofocus and HFR says something else since then.
+    fn read_hfr(&mut self, service: &Service, off_speed: Option<bool>, now: Instant) {
+        let Some(state) = self.switch.read(off_speed.map(|on| !on)) else {
+            return;
+        };
+        // Switched off and on, it has to know who was followed.
+        service.watch_faces();
+        let pressed = self.pressed.take();
+        let twice = pressed.is_some_and(|at| now.saturating_duration_since(at) <= TWICE);
+        if twice {
+            if switch(service, PowerState::On, "camera HFR button, twice") {
                 service.faces().press();
-            }
-            if let Some(state) = self.switch.read(camera.peaking) {
-                switch(service, state, "camera peaking button");
             }
             return;
         }
-        // HFR on is autofocus on, as peaking off is.
-        match self.switch.read(camera.off_speed.map(|on| !on)) {
-            Some(PowerState::Off) => {
-                // Switched on again at once, it has to know who was followed.
-                service.watch_faces();
-                switch(service, PowerState::Off, "camera HFR button");
-                self.off = Some(now);
-            }
-            Some(PowerState::On) => {
-                let off = self.off.take();
-                let twice = off.is_some_and(|off| now.saturating_duration_since(off) <= TWICE);
-                if switch(service, PowerState::On, "camera HFR button") && twice {
-                    service.faces().press();
-                }
-            }
-            None => {}
-        }
+        self.pressed = service.is_on().then_some(now);
+        switch(service, state, "camera HFR button");
     }
 }
 

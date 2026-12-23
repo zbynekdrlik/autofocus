@@ -19,7 +19,7 @@ const BUSY: Duration = Duration::from_millis(500);
 /// Late pictures are logged this often.
 const NOTE_EVERY: Duration = Duration::from_secs(60);
 
-/// After a change the zoom counts as moving for this long: it is read twice a second.
+/// After a change the zoom counts as moving for this long: it is read at least twice a second.
 const ZOOMING: Duration = Duration::from_millis(1200);
 /// A smaller change is no zooming.
 const MOVED_MM: f64 = 2.0;

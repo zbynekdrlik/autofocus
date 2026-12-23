@@ -116,6 +116,8 @@ pub struct Engine<L> {
     zoomed_at: Option<u64>,
     /// Switched on, but the focus was not checked yet.
     fresh: bool,
+    /// Another person was chosen since it was switched off, and the pilot has not been told.
+    another: bool,
     sharpness: Option<f64>,
     /// For the people who watch.
     meter: Meter,
@@ -165,6 +167,7 @@ impl<L: Lens> Engine<L> {
             zoom: None,
             zoomed_at: None,
             fresh: false,
+            another: false,
             sharpness: None,
             meter: Meter::default(),
             seen: VecDeque::new(),
@@ -185,6 +188,8 @@ impl<L: Lens> Engine<L> {
             tracing::info!(on, "autofocus switched");
             self.on = on;
             self.fresh = on;
+            // The choice may come a moment before this, but only for switching on.
+            self.another &= on;
             self.hands_off = false;
             self.hands_off_until = 0;
             self.forget_zoom();
@@ -264,7 +269,12 @@ impl<L: Lens> Engine<L> {
     /// The button chose another person: what was sharp for the one before says nothing about them.
     pub fn another_person(&mut self) {
         self.meter = Meter::default();
-        self.pilot.another_person();
+        if !self.on || self.fresh {
+            // The pilot is about to start, and that would forget it.
+            self.another = true;
+        } else {
+            self.pilot.another_person();
+        }
     }
 
     /// Pictures come, but the box was too busy to read any for a while. That says nothing about the
@@ -617,6 +627,9 @@ impl<L: Lens> Engine<L> {
                 tracing::info!(real, "starting from the lens position");
                 if std::mem::take(&mut self.fresh) {
                     self.pilot.switched_on(real);
+                    if std::mem::take(&mut self.another) {
+                        self.pilot.another_person();
+                    }
                 } else {
                     self.pilot.again(real);
                 }
