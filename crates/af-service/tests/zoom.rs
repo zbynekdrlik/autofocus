@@ -197,14 +197,14 @@ impl Rig {
 
     fn best(&self) -> f64 {
         if self.on_camera == lens::Lens::Canon24To105Reduced {
-            // Measured down to 45 mm, at 32 mm estimated from how it rose up to the end. The lens
-            // ends at 1.0.
+            // Measured down to 45 mm, at 32 mm estimated from how it rose up to the end. This is
+            // beyond the end of the lens.
             let far = match self.mm {
                 mm if mm > 45.0 => 1.0 - 0.014 * (mm - 45.0) / 22.0,
                 mm => 1.0 + 0.0023 * (45.0 - mm),
             };
             let near = self.reach() * self.nearer / (1.0 + 0.73 * self.nearer.max(0.0));
-            return (far + self.offset - near).min(1.0);
+            return far + self.offset - near;
         }
         // The error grows with the way from 150 mm.
         START + self.offset + self.real.focus() + self.curve_error()
@@ -212,9 +212,9 @@ impl Rig {
             + self.error * (self.mm - 150.0) / 100.0
     }
 
-    /// Out of focus, in widths of the sharp range.
+    /// Out of focus, in widths of the sharp range, against the sharpest place the lens can reach.
     fn away(&self) -> f64 {
-        ((self.lens.get() - self.best()) / self.width()).abs()
+        ((self.lens.get() - self.best().min(1.0)) / self.width()).abs()
     }
 
     /// The same in the picture that is measured now.
@@ -379,13 +379,44 @@ fn once_the_place_is_known_a_long_zoom_is_searched_no_farther_than_usual() {
 }
 
 #[test]
+fn from_the_end_of_the_lens_the_reduced_canon_zooms_in_sharp() {
+    // In a wide picture the sharp place is beyond the end. Nothing can be learnt there.
+    let config = Config {
+        lens: lens::Lens::Canon24To105Reduced,
+        ..Config::default()
+    };
+    let mut wrong = Vec::new();
+    for from in [15.0, 22.0, 32.0, 45.0] {
+        for phase in 0..8 {
+            let mut rig = Rig::on(lens::Lens::Canon24To105Reduced, from, 0.0, config, 0);
+            rig.run(10_000 + phase * 66);
+            let mut lowest = 1.0_f64;
+            for _ in 0..600 {
+                rig.run(66);
+                lowest = lowest.min(rig.lens.get());
+            }
+            rig.zoom_to(67.0, 1500);
+            rig.run(20_000);
+            if lowest < 0.99 || rig.away() > 0.5 {
+                wrong.push(format!(
+                    "{from}: down to {lowest:.3}, then {:.1}",
+                    rig.away()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+#[test]
 fn turned_away_while_the_canon_zooms_in_the_face_is_sharp_when_it_returns() {
     let mut blurred = Vec::new();
-    for to in [105.0, 70.0] {
+    for (to, detail) in [(105.0, 1.0), (70.0, 1.0), (105.0, 0.7), (70.0, 0.7)] {
         for by_hand in [true, false] {
             for turned in [5, 15, 40] {
                 for off in [-0.08, -0.06, -0.05, -0.03, 0.0, 0.03, 0.05, 0.06, 0.08] {
                     let mut rig = Rig::canon(24.0, 0.0, true);
+                    rig.detail = detail;
                     rig.engine.set_on(by_hand);
                     rig.lens.set(rig.best() + off);
                     rig.run(300);
@@ -398,7 +429,9 @@ fn turned_away_while_the_canon_zooms_in_the_face_is_sharp_when_it_returns() {
                     rig.run(20_000);
                     if rig.away() > 1.0 {
                         let away = rig.away();
-                        blurred.push(format!("{to} {off} {by_hand} {turned} s: {away:.1}"));
+                        blurred.push(format!(
+                            "{to} {detail} {off} {by_hand} {turned} s: {away:.1}"
+                        ));
                     }
                 }
             }
