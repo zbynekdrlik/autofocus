@@ -1165,7 +1165,12 @@ impl Guide {
             self.wide += 0.5 * (wide - self.wide);
         }
         let found = !scan.first && peak.sharpness > self.best + SHARP.ln();
-        if found || (peak.half.is_some() && peak.sharpness >= poorest) {
+        let whole = peak.half.is_some() && peak.sharpness >= poorest;
+        if whole {
+            // It was seen to be the sharpest place, so it is not the operator's choice any more.
+            self.chosen = false;
+        }
+        if found || whole {
             if self.known > HOME && !self.back {
                 // The place from the wide picture was a guess, and this one was seen.
                 self.home = Some(self.offset);
