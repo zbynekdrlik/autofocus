@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Where frames come from. Dropped while autofocus is off and nobody watches the panels.
+/// Where frames come from. Dropped while autofocus is off and nobody watches the panels or the faces.
 pub trait Frames {
     /// Wait for the next frame and measure it as `config` says. Returns its capture time in
     /// milliseconds, monotonic, and what was seen. An error (also no frame for a while) closes the source.
@@ -52,10 +52,10 @@ pub fn run<F: Frames>(
             shown = Some((Instant::now(), report));
         }
 
-        // While it is off the picture is measured only for somebody who watches the panels.
+        // While it is off the picture is measured only for somebody who watches the panels or the faces.
         if now.state == PowerState::Off && !service.watched() {
             if frames.take().is_some() {
-                tracing::info!("nobody watches the panels, the frames are let go");
+                tracing::info!("nobody watches the panels or the faces, the frames are let go");
                 engine.unwatch();
                 service.publish(engine.report());
             }

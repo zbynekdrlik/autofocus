@@ -370,7 +370,7 @@ impl Eye {
                 height,
             }))
         });
-        self.faces.found(faces, followed, held);
+        self.faces.found(now, faces, followed, held);
     }
 }
 

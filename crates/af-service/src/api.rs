@@ -7,7 +7,7 @@ use crate::tap::FocalLength;
 use af_api::config::Config;
 use af_api::{Activity, Report};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
@@ -47,7 +47,7 @@ pub struct Service {
     travel: Mutex<Travel>,
     /// When the engine said last what it is doing.
     published: Mutex<Instant>,
-    /// When somebody asked for the panels last.
+    /// When somebody asked last for what is measured also while autofocus is off.
     asked: Mutex<Option<Instant>>,
     /// One change at a time.
     changing: Mutex<()>,
@@ -82,19 +82,18 @@ impl Service {
         &self.focal_length
     }
 
-    fn shown(&self) -> Shown {
+    fn activity(&self) -> Activity {
         // The report may still be from before it was switched off.
-        let activity = match self.wanted.borrow().state {
+        match self.wanted.borrow().state {
             PowerState::On => self.report.borrow().activity,
             PowerState::Off => Activity::Off,
-        };
-        self.faces.shown(activity)
+        }
     }
 
     fn view(&self) -> View {
         let mut travel = self.travel.lock().unwrap_or_else(PoisonError::into_inner);
         let zoom = self.focal_length.get().map(|(mm, _)| mm);
-        let (mut activity, mut report) = (self.shown().activity, self.report());
+        let (mut activity, mut report) = (self.activity(), self.report());
         if self.published().elapsed() > SILENT {
             // No pictures come, so nobody knows how it looks now.
             report.quality = None;
@@ -109,12 +108,12 @@ impl Service {
         self.wanted.borrow().state == PowerState::On
     }
 
-    /// Somebody reads the panels.
+    /// Somebody reads the panels, or the faces also while autofocus is off.
     pub fn watch(&self) {
         *self.asked() = Some(Instant::now());
     }
 
-    /// Somebody has the panels on a screen.
+    /// Pictures are measured also while autofocus is off.
     pub fn watched(&self) -> bool {
         self.asked().is_some_and(|at| at.elapsed() < WATCHED)
     }
@@ -273,8 +272,19 @@ async fn status(State(service): Shared) -> Json<Value> {
     Json(service.status())
 }
 
-async fn faces(State(service): Shared) -> Json<Shown> {
-    Json(service.shown())
+#[derive(serde::Deserialize)]
+struct Asked {
+    /// Also while autofocus is off. vcapture asks without it all the time, and that must not keep
+    /// the detector running.
+    #[serde(default)]
+    always: bool,
+}
+
+async fn faces(State(service): Shared, Query(asked): Query<Asked>) -> Json<Shown> {
+    if asked.always {
+        service.watch();
+    }
+    Json(service.faces.shown(service.activity(), asked.always))
 }
 
 /// The cameraman's panels as pixels. Nothing is sent while they look the same.

@@ -38,6 +38,13 @@ impl From<&Face> for Outline {
     }
 }
 
+/// The space of the squares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Size {
+    pub width: usize,
+    pub height: usize,
+}
+
 /// The answer of `GET /api/faces`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Shown {
@@ -49,6 +56,13 @@ pub struct Shown {
     /// That one is no face but head and shoulders of somebody who is turned away.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub back: bool,
+    /// No face was found there: it is the place of the face a moment ago.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    pub picture: Size,
+    /// How old the picture is in which the faces were found. `None`: nobody has looked lately.
+    #[serde(rename = "ageMs", skip_serializing_if = "Option::is_none")]
+    pub age_ms: Option<u64>,
 }
 
 /// Where the followed person is while no face of theirs is found.
@@ -60,9 +74,18 @@ pub enum Held {
     Back(Face),
 }
 
+#[derive(Debug)]
+struct Found {
+    at: Instant,
+    /// When the picture was taken, in milliseconds of the frame tap's clock.
+    taken: u64,
+    faces: Vec<Outline>,
+    followed: Option<usize>,
+}
+
 #[derive(Debug, Default)]
 struct Shared {
-    found: Option<(Instant, Vec<Outline>, Option<usize>)>,
+    found: Option<Found>,
     held: Option<Held>,
     pressed: u32,
 }
@@ -75,21 +98,28 @@ impl Faces {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// From the engine's thread: the faces from left to right, and the followed one.
-    /// `held` is the followed person when none of the faces is theirs.
-    pub fn found(&self, faces: &[Face], followed: Option<usize>, held: Option<Held>) {
+    /// From the engine's thread: the faces from left to right, and the followed one, in the
+    /// picture captured at `taken`. `held` is the followed person when none of the faces is theirs.
+    pub fn found(&self, taken: u64, faces: &[Face], followed: Option<usize>, held: Option<Held>) {
         let faces = faces.iter().map(Outline::from).collect();
         let mut shared = self.shared();
-        shared.found = Some((Instant::now(), faces, followed));
+        shared.found = Some(Found {
+            at: Instant::now(),
+            taken,
+            faces,
+            followed,
+        });
         shared.held = held.filter(|_| followed.is_none());
     }
 
-    pub fn shown(&self, activity: Activity) -> Shown {
+    /// `always`: also while autofocus is off.
+    pub fn shown(&self, activity: Activity, always: bool) -> Shown {
         let shared = self.shared();
         let found = shared.found.as_ref();
-        let fresh = found.filter(|(at, ..)| activity != Activity::Off && at.elapsed() <= OLD);
+        let wanted = always || activity != Activity::Off;
+        let fresh = found.filter(|f| wanted && f.at.elapsed() <= OLD);
         let (mut faces, mut locked) = fresh
-            .map(|(_, faces, followed)| (faces.clone(), *followed))
+            .map(|f| (f.faces.clone(), f.followed))
             .unwrap_or_default();
         let held = shared.held.filter(|_| fresh.is_some());
         if let Some(Held::Face(place) | Held::Back(place)) = held {
@@ -103,14 +133,20 @@ impl Faces {
             faces,
             locked,
             back: matches!(held, Some(Held::Back(_))),
+            held: matches!(held, Some(Held::Face(_))),
+            picture: Size {
+                width: WIDTH,
+                height: HEIGHT,
+            },
+            age_ms: fresh.map(|f| (frame_tap::monotonic_ns() / 1_000_000).saturating_sub(f.taken)),
         }
     }
 
     /// How many faces there are and which one is measured, also while autofocus is off.
     pub fn counted(&self) -> (usize, Option<usize>) {
         let shared = self.shared();
-        let found = shared.found.as_ref().filter(|(at, ..)| at.elapsed() <= OLD);
-        found.map_or((0, None), |(_, faces, followed)| (faces.len(), *followed))
+        let found = shared.found.as_ref().filter(|f| f.at.elapsed() <= OLD);
+        found.map_or((0, None), |f| (f.faces.len(), f.followed))
     }
 
     /// The cameraman wants the next face.
