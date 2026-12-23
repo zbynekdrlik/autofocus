@@ -134,7 +134,11 @@ impl Rig {
         let mut real = Zoom::new(on_camera);
         real.read(mm);
         let lens = Rc::new(Focus::default());
-        lens.set(START);
+        lens.set(match on_camera {
+            lens::Lens::Canon24To105Reduced if mm > 45.0 => 0.986,
+            lens::Lens::Canon24To105Reduced => 1.0,
+            _ => START,
+        });
         lens.deaf.set(600);
         lens.drift.set(0.00024);
         let mut engine = Engine::new(Handle(lens.clone()), config);
@@ -171,6 +175,7 @@ impl Rig {
             * match self.on_camera {
                 lens::Lens::Lumix100To300 => 0.015 * (150.0 / self.mm).powf(1.8),
                 lens::Lens::Canon24To105 => 0.0083 * (105.0 / self.mm).powf(1.8),
+                lens::Lens::Canon24To105Reduced => 0.0113 * (67.0 / self.mm).powf(1.8),
             }
     }
 
@@ -178,7 +183,7 @@ impl Rig {
     /// better than that.
     fn curve_error(&self) -> f64 {
         match self.on_camera {
-            lens::Lens::Lumix100To300 => 0.0,
+            lens::Lens::Lumix100To300 | lens::Lens::Canon24To105Reduced => 0.0,
             lens::Lens::Canon24To105 => 0.005 * ((self.mm - 70.0) / 35.0).max(0.0),
         }
     }
@@ -187,20 +192,30 @@ impl Rig {
     fn reach(&self) -> f64 {
         match self.on_camera {
             lens::Lens::Lumix100To300 => 0.095,
-            lens::Lens::Canon24To105 => 0.057,
+            lens::Lens::Canon24To105 | lens::Lens::Canon24To105Reduced => 0.057,
         }
     }
 
     fn best(&self) -> f64 {
+        if self.on_camera == lens::Lens::Canon24To105Reduced {
+            // Measured down to 45 mm, at 32 mm estimated from how it rose up to the end. This is
+            // beyond the end of the lens.
+            let far = match self.mm {
+                mm if mm > 45.0 => 1.0 - 0.014 * (mm - 45.0) / 22.0,
+                mm => 1.0 + 0.0023 * (45.0 - mm),
+            };
+            let near = self.reach() * self.nearer / (1.0 + 0.73 * self.nearer.max(0.0));
+            return far + self.offset - near;
+        }
         // The error grows with the way from 150 mm.
         START + self.offset + self.real.focus() + self.curve_error()
             - self.reach() * self.nearer / (1.0 + 0.73 * self.nearer.max(0.0))
             + self.error * (self.mm - 150.0) / 100.0
     }
 
-    /// Out of focus, in widths of the sharp range.
+    /// Out of focus, in widths of the sharp range, against the sharpest place the lens can reach.
     fn away(&self) -> f64 {
-        ((self.lens.get() - self.best()) / self.width()).abs()
+        ((self.lens.get() - self.best().min(1.0)) / self.width()).abs()
     }
 
     /// The same in the picture that is measured now.
@@ -224,7 +239,7 @@ impl Rig {
             self.read = (mm, self.now, changed);
         }
         let usual = match self.on_camera {
-            lens::Lens::Lumix100To300 => 1.3,
+            lens::Lens::Lumix100To300 | lens::Lens::Canon24To105Reduced => 1.3,
             // The sensor is wider.
             lens::Lens::Canon24To105 => 1.3 / 1.22,
         };
@@ -266,7 +281,7 @@ impl Rig {
             let before = self.mm;
             self.mm = from + (mm - from) * i as f64 / frames as f64;
             self.lens
-                .set(self.lens.get() + self.lens.drift.get() * (self.mm - before));
+                .set((self.lens.get() + self.lens.drift.get() * (self.mm - before)).min(1.0));
             self.lens.deaf_until.set(self.now + self.lens.deaf.get());
             self.frame();
         }
@@ -362,6 +377,111 @@ fn once_the_place_is_known_a_long_zoom_is_searched_no_farther_than_usual() {
         farthest = farthest.max((rig.lens.get() - from).abs());
     }
     assert!((0.02..0.05).contains(&farthest), "{farthest:.3}");
+}
+
+#[test]
+fn from_the_end_of_the_lens_the_reduced_canon_zooms_in_sharp() {
+    // In a wide picture the sharp place is beyond the end. Nothing can be learnt there.
+    let config = Config {
+        lens: lens::Lens::Canon24To105Reduced,
+        ..Config::default()
+    };
+    let mut wrong = Vec::new();
+    for from in [15.0, 22.0, 32.0, 45.0] {
+        for phase in 0..8 {
+            let mut rig = Rig::on(lens::Lens::Canon24To105Reduced, from, 0.0, config, 0);
+            rig.run(10_000 + phase * 66);
+            let mut lowest = 1.0_f64;
+            for _ in 0..600 {
+                rig.run(66);
+                lowest = lowest.min(rig.lens.get());
+            }
+            rig.zoom_to(67.0, 1500);
+            rig.run(20_000);
+            if lowest < 0.99 || rig.away() > 0.5 {
+                wrong.push(format!(
+                    "{from}: down to {lowest:.3}, then {:.1}",
+                    rig.away()
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+#[test]
+fn turned_away_while_the_canon_zooms_in_the_face_is_sharp_when_it_returns() {
+    let mut blurred = Vec::new();
+    for (to, detail) in [(105.0, 1.0), (70.0, 1.0), (105.0, 0.7), (70.0, 0.7)] {
+        for by_hand in [true, false] {
+            for turned in [5, 15, 40] {
+                for off in [-0.08, -0.06, -0.05, -0.03, 0.0, 0.03, 0.05, 0.06, 0.08] {
+                    let mut rig = Rig::canon(24.0, 0.0, true);
+                    rig.detail = detail;
+                    rig.engine.set_on(by_hand);
+                    rig.lens.set(rig.best() + off);
+                    rig.run(300);
+                    rig.engine.set_on(true);
+                    rig.run(20_000);
+                    rig.back = Some(0.0);
+                    rig.zoom_to(to, 1500);
+                    rig.run(turned * 1000);
+                    rig.back = None;
+                    rig.run(20_000);
+                    if rig.away() > 1.0 {
+                        let away = rig.away();
+                        blurred.push(format!(
+                            "{to} {detail} {off} {by_hand} {turned} s: {away:.1}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(blurred.is_empty(), "{} {blurred:#?}", blurred.len());
+}
+
+#[test]
+fn a_person_stays_sharp_with_the_reduced_canon_of_cam2() {
+    let config = Config {
+        lens: lens::Lens::Canon24To105Reduced,
+        ..Config::default()
+    };
+    let (mut sharp, mut all, mut high) = (0, 0, 0.0_f64);
+    let mut blurred = Vec::new();
+    for (from, to) in [
+        (67.0, 45.0),
+        (45.0, 67.0),
+        (32.0, 67.0),
+        (67.0, 15.0),
+        (15.0, 67.0),
+    ] {
+        for phase in 0..8 {
+            let nearer = 0.1 * f64::from(phase % 4);
+            let mut rig = Rig::on(lens::Lens::Canon24To105Reduced, from, 0.0, config, 0);
+            rig.run(phase as u64 * 66);
+            for go in 0..240 {
+                rig.nearer = nearer + 0.2 * (f64::from(go) / 20.0).sin();
+                if go == 120 {
+                    rig.zoom_to(to, 1500);
+                }
+                rig.run(66);
+                high = high.max(rig.lens.get());
+                all += 1;
+                sharp += i32::from(rig.away() < 0.5);
+            }
+            rig.nearer = nearer;
+            rig.run(8000);
+            if rig.away() > 0.5 {
+                blurred.push(format!("{from}-{to} {nearer}: {:.1}", rig.away()));
+            }
+        }
+    }
+    let share = f64::from(sharp) / f64::from(all);
+    println!("reduced Canon {share:.3}, lens up to {high:.3}");
+    assert!(blurred.is_empty(), "{blurred:#?}");
+    assert!(share > 0.85, "{share:.3}");
+    assert!((0.99..=1.0).contains(&high), "{high}");
 }
 
 #[test]
@@ -895,6 +1015,20 @@ fn the_shown_sharpness_tells_a_blurred_picture_from_a_sharp_one() {
     rig.face = false;
     rig.run(100);
     assert_eq!(rig.engine.report().quality, None);
+}
+
+#[test]
+fn after_a_search_the_shown_sharpness_does_not_stay_with_the_choice_of_the_operator() {
+    // cam5 on 23.12.2026: turned by hand, later found sharp by itself, and it said 40 % ever since.
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.lens.set(rig.lens.get() + 0.004);
+    rig.run(5000);
+    // The person is sharp elsewhere now, and the face shows less detail.
+    (rig.offset, rig.detail) = (rig.offset + 0.03, 0.5);
+    rig.run(20_000);
+    let quality = rig.engine.report().quality.unwrap();
+    assert!(rig.away() < 0.5, "{:.2}", rig.away());
+    assert!(quality > 0.85, "{quality:.2}");
 }
 
 /// What the panel says and how sharp the picture really is, both `0..1`.

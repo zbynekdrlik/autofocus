@@ -737,9 +737,12 @@ impl Guide {
 
     /// The nearest offset where a face can be sharp.
     fn possible(&self, offset: f64) -> f64 {
-        self.home().map_or(offset, |(home, reach, _)| {
+        let offset = self.home().map_or(offset, |(home, reach, _)| {
             offset.clamp(home - reach, home + reach)
-        })
+        });
+        // Beyond an end of the lens every place looks the same, so nothing can be learnt there.
+        let ((near, far), rest) = (self.cfg.lens.ends(), self.shift + self.zoom.focus());
+        offset.clamp(near - rest, far - rest)
     }
 
     /// The zoom may have moved unseen. Start over after this.
@@ -778,6 +781,16 @@ impl Guide {
             // Two ways to measure do not fit into one estimate.
             if back {
                 self.face_offset = self.offset;
+            } else if self.known > HOME {
+                // Zoomed in meanwhile from a wide picture: the place from before was a guess, and
+                // the long blur says nothing about how sharp this face gets.
+                self.best = self.best.max(self.cfg.usual.ln());
+                self.in_vain = 0;
+                if self.scan.is_some() {
+                    // Nothing was found yet. A search from the middle reaches both sides.
+                    self.offset = self.face_offset;
+                }
+                self.sharp_offset = self.offset;
             } else {
                 self.offset = self.face_offset;
             }
@@ -786,7 +799,9 @@ impl Guide {
             let unsure = self.unsure;
             self.forget();
             self.unsure = unsure;
-            self.now_seen = self.best;
+            // In doubt it is not taken for sharp before it was seen.
+            let doubt = !back && self.known > HOME;
+            self.now_seen = self.best + if doubt { LOST.ln() } else { 0.0 };
         }
     }
 
@@ -919,6 +934,11 @@ impl Guide {
                 let share = (dt / HOME_MS).min(1.0);
                 let home = self.home.get_or_insert(self.offset);
                 *home += share * (self.offset - *home);
+                if self.known > HOME {
+                    // The place from the wide picture was a guess, and this one was seen.
+                    self.home = Some(self.offset);
+                    self.face_offset = self.offset;
+                }
                 let known = PASSES * self.cfg.half_width * self.zoom.width();
                 self.known = self.known.min(known);
             }
@@ -1165,10 +1185,16 @@ impl Guide {
             self.wide += 0.5 * (wide - self.wide);
         }
         let found = !scan.first && peak.sharpness > self.best + SHARP.ln();
-        if found || (peak.half.is_some() && peak.sharpness >= poorest) {
-            if self.known > HOME && !self.back {
+        let whole = peak.half.is_some() && peak.sharpness >= poorest;
+        if whole {
+            // It was seen to be the sharpest place, so it is not the operator's choice any more.
+            self.chosen = false;
+        }
+        if whole || (found && peak.sharpness >= poorest) {
+            if self.known > HOME {
                 // The place from the wide picture was a guess, and this one was seen.
                 self.home = Some(self.offset);
+                self.face_offset = self.offset;
             }
             self.known = 0.0;
         }
@@ -1278,7 +1304,7 @@ impl Guide {
         } else {
             let rest = self.shift + self.zoom.focus();
             let travel = self.cfg.max_travel;
-            next.clamp(self.anchor - travel - rest, self.anchor + travel - rest)
+            self.possible(next.clamp(self.anchor - travel - rest, self.anchor + travel - rest))
         };
     }
 }

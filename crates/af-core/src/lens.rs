@@ -9,6 +9,8 @@ pub enum Lens {
     Lumix100To300,
     /// Canon EF 24-105 mm f/4L IS II on a Pocket 6K (cam3).
     Canon24To105,
+    /// The same behind a 0.64 reducer (Metabones) on a Pocket 4K (cam2): 15 to 67 mm.
+    Canon24To105Reduced,
 }
 
 /// The lens of cam5 (100-300 mm), measured on 20.12.2026 on a still target at the distance of the
@@ -32,6 +34,12 @@ const CANON_CURVE: [(f64, f64, f64); 5] = [
     (70.0, 0.863, 0.863),
     (105.0, 0.874, 0.874),
 ];
+/// The same lens behind the reducer of cam2, measured on 23.12.2026 with the place of the pastor at
+/// 15 m. From 45 mm down the picture still got sharper at the very end of the focus, so the true
+/// place is beyond it: there it can go no farther than 1.0.
+const REDUCED_CURVE: [(f64, f64, f64); 2] = [(45.0, 1.0, 1.0), (67.0, 0.986, 0.986)];
+/// There half of the sharpness is lost at about 0.0113 with 67 mm.
+const REDUCED_WIDTH: f64 = 0.176;
 /// Half of its sharpness is lost at 0.0083 with 105 mm, and at 0.017, 0.033, 0.07 and 0.11 with 70,
 /// 50, 35 and 24 mm: the same power, and at the usual focal length this part of the other lens.
 const CANON_WIDTH: f64 = 0.29;
@@ -97,6 +105,7 @@ impl Lens {
         match self {
             Self::Lumix100To300 => &CURVE,
             Self::Canon24To105 => &CANON_CURVE,
+            Self::Canon24To105Reduced => &REDUCED_CURVE,
         }
     }
 
@@ -105,6 +114,8 @@ impl Lens {
         match self {
             Self::Lumix100To300 => (0.0, 1.0),
             Self::Canon24To105 => (CANON_ENDS, 1.0 - CANON_ENDS),
+            // It is needed up to the far end, and that one always gives the same scale.
+            Self::Canon24To105Reduced => (CANON_ENDS, 1.0),
         }
     }
 
@@ -112,14 +123,14 @@ impl Lens {
     pub fn gain(self, gain: f64) -> f64 {
         match self {
             Self::Lumix100To300 => gain,
-            Self::Canon24To105 => CANON_GAIN * gain,
+            Self::Canon24To105 | Self::Canon24To105Reduced => CANON_GAIN * gain,
         }
     }
 
     /// [`by_size`] for this lens and its camera.
     pub fn by_size(self, size: f64, gain: f64) -> f64 {
         let size = match self {
-            Self::Lumix100To300 => size,
+            Self::Lumix100To300 | Self::Canon24To105Reduced => size,
             Self::Canon24To105 => CANON_SENSOR * size,
         };
         by_size(size, self.gain(gain))
@@ -131,6 +142,7 @@ impl Lens {
         match self {
             Self::Lumix100To300 => width.clamp(0.2, 2.5),
             Self::Canon24To105 => (CANON_WIDTH * width).clamp(0.4, 8.0),
+            Self::Canon24To105Reduced => (REDUCED_WIDTH * width).clamp(0.4, 8.0),
         }
     }
 }
