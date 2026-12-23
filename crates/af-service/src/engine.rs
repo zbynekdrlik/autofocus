@@ -284,6 +284,8 @@ impl<L: Lens> Engine<L> {
     pub fn no_frames(&mut self, why: &str) {
         self.meter.lose();
         if self.on {
+            // Not told since the box started: the camera is still to come.
+            self.told.get_or_insert(0);
             self.start_over();
             self.fail(why.to_owned());
         }
@@ -311,6 +313,8 @@ impl<L: Lens> Engine<L> {
         if now.saturating_sub(*self.unread_since.get_or_insert(last.unwrap_or(now))) > BUSY_MS {
             self.fail("this box is too busy to read the frames in time".into());
         }
+        // The camera was there all the time.
+        self.told = self.told.map(|_| now);
         // After a real break the next picture starts over.
         if last.is_some_and(|last| now - last <= BREAK_MS) {
             self.last_frame = Some(now);
@@ -701,6 +705,7 @@ impl<L: Lens> Engine<L> {
     }
 
     fn lose_lens(&mut self, now: u64, why: String) {
+        self.told.get_or_insert(now);
         self.start_over();
         self.last_frame = Some(now);
         self.next_read = now + RETRY_MS;
