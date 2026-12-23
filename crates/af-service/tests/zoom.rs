@@ -379,6 +379,35 @@ fn once_the_place_is_known_a_long_zoom_is_searched_no_farther_than_usual() {
 }
 
 #[test]
+fn turned_away_while_the_canon_zooms_in_the_face_is_sharp_when_it_returns() {
+    let mut blurred = Vec::new();
+    for to in [105.0, 70.0] {
+        for by_hand in [true, false] {
+            for turned in [5, 15, 40] {
+                for off in [-0.08, -0.06, -0.05, -0.03, 0.0, 0.03, 0.05, 0.06, 0.08] {
+                    let mut rig = Rig::canon(24.0, 0.0, true);
+                    rig.engine.set_on(by_hand);
+                    rig.lens.set(rig.best() + off);
+                    rig.run(300);
+                    rig.engine.set_on(true);
+                    rig.run(20_000);
+                    rig.back = Some(0.0);
+                    rig.zoom_to(to, 1500);
+                    rig.run(turned * 1000);
+                    rig.back = None;
+                    rig.run(20_000);
+                    if rig.away() > 1.0 {
+                        let away = rig.away();
+                        blurred.push(format!("{to} {off} {by_hand} {turned} s: {away:.1}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(blurred.is_empty(), "{} {blurred:#?}", blurred.len());
+}
+
+#[test]
 fn a_person_stays_sharp_with_the_reduced_canon_of_cam2() {
     let config = Config {
         lens: lens::Lens::Canon24To105Reduced,
