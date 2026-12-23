@@ -778,6 +778,16 @@ impl Guide {
             // Two ways to measure do not fit into one estimate.
             if back {
                 self.face_offset = self.offset;
+            } else if self.known > HOME {
+                // Zoomed in meanwhile from a wide picture: the place from before was a guess, and
+                // the long blur says nothing about how sharp this face gets.
+                self.best = self.best.max(self.cfg.usual.ln());
+                self.in_vain = 0;
+                if self.scan.is_some() {
+                    // Nothing was found yet. A search from the middle reaches both sides.
+                    self.offset = self.face_offset;
+                }
+                self.sharp_offset = self.offset;
             } else {
                 self.offset = self.face_offset;
             }
@@ -786,7 +796,9 @@ impl Guide {
             let unsure = self.unsure;
             self.forget();
             self.unsure = unsure;
-            self.now_seen = self.best;
+            // In doubt it is not taken for sharp before it was seen.
+            let doubt = !back && self.known > HOME;
+            self.now_seen = self.best + if doubt { LOST.ln() } else { 0.0 };
         }
     }
 
@@ -1170,10 +1182,11 @@ impl Guide {
             // It was seen to be the sharpest place, so it is not the operator's choice any more.
             self.chosen = false;
         }
-        if found || whole {
-            if self.known > HOME && !self.back {
+        if whole || (found && peak.sharpness >= poorest) {
+            if self.known > HOME {
                 // The place from the wide picture was a guess, and this one was seen.
                 self.home = Some(self.offset);
+                self.face_offset = self.offset;
             }
             self.known = 0.0;
         }
