@@ -57,6 +57,11 @@ const NOTE_EVERY_MS: u64 = 5000;
 /// hand takes about half a second.
 const LOOK_EVERY_MS: u64 = 66;
 const MAX_PAUSE_MS: u64 = 10_000;
+/// A camera that did not tell its lens for this long was perhaps switched off and on. A picture
+/// that breaks off on cam5 is back within 3 s.
+const AWAY_MS: u64 = 5000;
+/// Its lens may go to its start by itself so long after that.
+const WAKES_MS: u64 = 20_000;
 /// The relay answers within 34 ms (measured on cam5 under load).
 const SLOW_MS: u64 = 50;
 /// Positions farther apart in time say nothing about the way between them.
@@ -99,6 +104,10 @@ pub struct Engine<L> {
     hands_off: bool,
     /// When the lens was moved first and last since autofocus keeps its hands off.
     moved_first: u64,
+    /// When the lens position was last told.
+    told: Option<u64>,
+    /// When the camera came back after it had been away for long.
+    came_back: Option<u64>,
     moved_last: u64,
     /// The zoom began to move at about the same time.
     moved_with_zoom: bool,
@@ -164,6 +173,8 @@ impl<L: Lens> Engine<L> {
             hands_off_until: 0,
             hands_off: false,
             moved_first: 0,
+            told: None,
+            came_back: None,
             moved_last: 0,
             moved_with_zoom: false,
             moved_from: (0.0, None),
@@ -201,6 +212,8 @@ impl<L: Lens> Engine<L> {
             self.another &= on;
             self.hands_off = false;
             self.hands_off_until = 0;
+            self.told = None;
+            self.came_back = None;
             self.forget_zoom();
             self.start_over();
             if on {
@@ -395,8 +408,7 @@ impl<L: Lens> Engine<L> {
                 );
                 self.pilot.again(focus);
             } else {
-                tracing::info!(focus, "the operator chose this focus");
-                self.pilot.operator(focus);
+                self.chosen(focus);
             }
         }
         if let Some(target) = self.waiting
@@ -598,6 +610,14 @@ impl<L: Lens> Engine<L> {
             }
         };
         self.problem = None;
+        if self
+            .told
+            .replace(now)
+            .is_some_and(|told| now.abs_diff(told) > AWAY_MS)
+        {
+            tracing::info!("the camera is back, its lens may go to its start");
+            self.came_back = Some(now);
+        }
         let elsewhere = self.focus.is_some_and(|f| (real - f).abs() > MOVED);
         // It stands where it stood before one of the commands since the last reading. A hand would
         // have moved it.
@@ -619,9 +639,8 @@ impl<L: Lens> Engine<L> {
                 // Any sooner it may have been a zoom that is not noticed yet.
                 let stood = now >= self.moved_last + ZOOM_LAG_MS && !self.just_zoomed(now);
                 if now < self.hands_off_until && stood && !self.settled {
-                    tracing::info!(expected, "the operator chose this focus");
                     self.settled = true;
-                    self.pilot.operator(expected);
+                    self.chosen(expected);
                 }
             }
             Some(_) if by_itself => {
@@ -662,6 +681,23 @@ impl<L: Lens> Engine<L> {
             self.next_read = now + WATCH_EVERY_MS;
         }
         true
+    }
+
+    /// The lens was moved and rests now.
+    fn chosen(&mut self, focus: f64) {
+        let woke = self
+            .came_back
+            .is_some_and(|at| self.moved_first >= at && self.moved_first < at + WAKES_MS);
+        if woke {
+            tracing::info!(
+                focus,
+                "the camera was just switched on, nobody chose this focus"
+            );
+            self.pilot.again(focus);
+        } else {
+            tracing::info!(focus, "the operator chose this focus");
+            self.pilot.operator(focus);
+        }
     }
 
     fn lose_lens(&mut self, now: u64, why: String) {
