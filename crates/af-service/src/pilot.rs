@@ -27,7 +27,8 @@ impl Pilot {
         Self {
             guide: Guide::new(guide),
             controller: Controller::new(config),
-            guided: false,
+            // Until a picture says otherwise: without a face only the guide looks for one.
+            guided: true,
             anchor: 0.0,
             max_travel: config.max_travel,
         }

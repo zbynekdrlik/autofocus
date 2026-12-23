@@ -2186,3 +2186,128 @@ fn looking_around_it_waits_at_each_place_until_the_picture_shows_it() {
         assert!(least >= shown, "{late}: {least} ms, wanted {shown}");
     }
 }
+
+#[test]
+fn switched_on_at_the_end_where_the_camera_starts_the_canon_finds_the_person() {
+    // After the camera of cam3 was switched on, its lens stood at 0.0.
+    use lens::Lens::{Canon24To105, Canon24To105Reduced, Lumix100To300};
+    let mut lost = Vec::new();
+    for (kind, mm) in [
+        (Canon24To105, 24.0),
+        (Canon24To105, 50.0),
+        (Canon24To105, 105.0),
+        (Canon24To105Reduced, 32.0),
+        (Canon24To105Reduced, 67.0),
+        (Lumix100To300, 150.0),
+    ] {
+        for start in [0.0, 0.3, 0.7] {
+            for (elsewhere, restarted) in [
+                (-0.05, false),
+                (0.0, false),
+                (0.02, false),
+                (-0.05, true),
+                (0.0, true),
+                (0.02, true),
+            ] {
+                let config = Config {
+                    lens: kind,
+                    ..Config::default()
+                };
+                let mut rig = Rig::on(kind, mm, 0.0, config, 0);
+                rig.engine.set_on(false);
+                rig.offset = elsewhere;
+                rig.lens.set(start);
+                // So blurred that nobody finds the face.
+                rig.vanishes = 6.0;
+                rig.run(3000);
+                if restarted {
+                    // The service has not seen a face yet.
+                    rig.engine = Engine::new(Handle(rig.lens.clone()), config);
+                }
+                rig.engine.set_on(true);
+                rig.run(20_000);
+                if rig.away() > 0.7 {
+                    let away = rig.away();
+                    lost.push(format!(
+                        "{kind:?} {mm} from {start}, {elsewhere}, {restarted}: {away:.1}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} {lost:#?}", lost.len());
+}
+
+#[test]
+fn switched_on_without_anybody_the_lens_stays_where_somebody_could_be_sharp() {
+    for (mm, start) in [(24.0, 0.8), (50.0, 0.84), (105.0, 0.86)] {
+        let mut rig = Rig::canon(mm, 0.0, true);
+        rig.engine.set_on(false);
+        rig.face = false;
+        rig.lens.set(start);
+        rig.run(3000);
+        rig.engine.set_on(true);
+        rig.run(20_000);
+        assert_eq!(rig.lens.get(), start, "{mm} mm");
+    }
+}
+
+#[test]
+fn a_near_thing_that_the_operator_made_sharp_stays_sharp_without_a_face() {
+    use lens::Lens::{Canon24To105, Canon24To105Reduced, Lumix100To300};
+    for (kind, mm) in [
+        (Canon24To105, 24.0),
+        (Canon24To105, 105.0),
+        (Canon24To105Reduced, 67.0),
+        (Lumix100To300, 150.0),
+    ] {
+        for choice in [0.3, 0.5, 0.7] {
+            let config = Config {
+                lens: kind,
+                ..Config::default()
+            };
+            let mut rig = Rig::on(kind, mm, 0.0, config, 0);
+            rig.face = false;
+            rig.run(1500);
+            rig.lens.set(choice);
+            // The place where the face was is blurred now.
+            rig.run(20_000);
+            // Pictures break off for a moment, as on cam5 on 23.12.2026.
+            rig.now += 3000;
+            rig.run(40_000);
+            assert_eq!(rig.lens.get(), choice, "{kind:?} {mm}");
+        }
+    }
+}
+
+#[test]
+fn a_person_seen_far_from_the_usual_place_of_the_canon_gets_sharp() {
+    use lens::Lens::{Canon24To105, Canon24To105Reduced};
+    let mut blurred = Vec::new();
+    for (kind, mm, places) in [
+        (Canon24To105, 105.0, [-0.115, -0.1, 0.05]),
+        (Canon24To105, 50.0, [-0.115, -0.1, 0.05]),
+        (Canon24To105Reduced, 67.0, [-0.115, -0.1, 0.0]),
+    ] {
+        for elsewhere in places {
+            for beside in [-0.02, 0.0, 0.02] {
+                let config = Config {
+                    lens: kind,
+                    ..Config::default()
+                };
+                let mut rig = Rig::on(kind, mm, 0.0, config, 0);
+                rig.engine.set_on(false);
+                rig.offset = 0.874 - 0.8725 + elsewhere;
+                rig.lens.set((rig.best() - beside).min(1.0));
+                rig.run(300);
+                rig.engine.set_on(true);
+                rig.run(30_000);
+                if rig.away() > 1.0 {
+                    let away = rig.away();
+                    blurred.push(format!("{kind:?} {mm} {elsewhere} {beside}: {away:.1}"));
+                }
+            }
+        }
+    }
+    assert!(blurred.is_empty(), "{} {blurred:#?}", blurred.len());
+}

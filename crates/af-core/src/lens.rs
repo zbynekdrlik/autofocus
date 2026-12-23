@@ -119,6 +119,20 @@ impl Lens {
         }
     }
 
+    /// Whether the scale of the focus shifts when an end is touched.
+    pub fn shifts(self) -> bool {
+        self != Self::Lumix100To300
+    }
+
+    /// How far from [`Zoom::usual_place`] a face of the usual size may be sharp.
+    pub fn unseen(self) -> f64 {
+        match self {
+            Self::Lumix100To300 => 0.06,
+            // The scale shifts by up to 0.04, and the scene of cam3 was sharp from 0.79 to 0.90.
+            Self::Canon24To105 | Self::Canon24To105Reduced => 0.09,
+        }
+    }
+
     /// `gain`, which belongs to the LUMIX, for this lens.
     pub fn gain(self, gain: f64) -> f64 {
         match self {
@@ -212,17 +226,20 @@ impl Zoom {
     }
 
     /// The lens position where a face of the usual size should be sharp. `None` for another lens
-    /// than the one that was measured, and for one whose scale shifts.
+    /// than the one that was measured.
     pub fn usual_place(&self) -> Option<f64> {
-        if self.lens != Lens::Lumix100To300 {
-            return None;
-        }
-        let mm = self.focal_length.filter(|mm| (98.0..=305.0).contains(mm))?;
+        let (told, face) = match self.lens {
+            Lens::Lumix100To300 => (98.0..=305.0, FACE),
+            // Measured on the scene, not on a face.
+            Lens::Canon24To105 => (23.0..=107.0, 0.0),
+            Lens::Canon24To105Reduced => (14.0..=69.0, 0.0),
+        };
+        let mm = self.focal_length.filter(|mm| told.contains(mm))?;
         let place = match self.direction {
             Some(direction) => self.curve(mm, direction),
             None => (self.curve(mm, Direction::In) + self.curve(mm, Direction::Out)) / 2.0,
         };
-        Some(place + FACE)
+        Some(place + face)
     }
 
     /// How much coarser the detail of a face gets by zooming in, compared with the usual focal
