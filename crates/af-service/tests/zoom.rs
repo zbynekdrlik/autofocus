@@ -2281,6 +2281,47 @@ fn a_near_thing_that_the_operator_made_sharp_stays_sharp_without_a_face() {
 }
 
 #[test]
+fn a_lens_that_drops_after_the_camera_was_switched_on_is_not_the_operator() {
+    // cam5 has to be switched off and on (23.12.2026). The pictures may be back before the lens
+    // goes to its start, and nobody turned it.
+    use lens::Lens::{Canon24To105, Canon24To105Reduced, Lumix100To300};
+    let mut lost = Vec::new();
+    for (kind, mm) in [
+        (Canon24To105, 24.0),
+        (Canon24To105, 105.0),
+        (Canon24To105Reduced, 67.0),
+        (Lumix100To300, 150.0),
+        (Lumix100To300, 290.0),
+    ] {
+        for drops_after in [0, 500, 2000, 8000] {
+            for person_after in [1000, 10_000] {
+                let config = Config {
+                    lens: kind,
+                    ..Config::default()
+                };
+                let mut rig = Rig::on(kind, mm, 0.0, config, 0);
+                rig.run(8000);
+                rig.now += 15_000;
+                rig.face = false;
+                rig.run(drops_after);
+                rig.lens.set(0.0);
+                rig.run(person_after);
+                rig.face = true;
+                rig.vanishes = 6.0;
+                rig.run(20_000);
+                if rig.away() > 0.7 {
+                    let away = rig.away();
+                    lost.push(format!(
+                        "{kind:?} {mm}, drops {drops_after}, person {person_after}: {away:.1}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} {lost:#?}", lost.len());
+}
+
+#[test]
 fn a_person_seen_far_from_the_usual_place_of_the_canon_gets_sharp() {
     use lens::Lens::{Canon24To105, Canon24To105Reduced};
     let mut blurred = Vec::new();
