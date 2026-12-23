@@ -119,6 +119,11 @@ impl Lens {
         }
     }
 
+    /// Whether the scale of the focus shifts when an end is touched.
+    pub fn shifts(self) -> bool {
+        self != Self::Lumix100To300
+    }
+
     /// How far from [`Zoom::usual_place`] a face of the usual size may be sharp.
     pub fn unseen(self) -> f64 {
         match self {

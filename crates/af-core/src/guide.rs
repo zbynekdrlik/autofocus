@@ -438,6 +438,8 @@ pub struct Guide {
     known: f64,
     /// The way of a search on which the face was gone.
     lost_on: Option<i32>,
+    /// The lens stood where nobody can be sharp, so only the usual place tells where to look.
+    started_astray: bool,
     /// Time, shift and offset of the last moments. A zoom is noticed late, and what was learnt
     /// meanwhile is wrong.
     shifts: VecDeque<(u64, f64, f64)>,
@@ -501,6 +503,7 @@ impl Guide {
             zoom: Zoom::new(cfg.lens),
             known: 0.0,
             lost_on: None,
+            started_astray: false,
             shifts: VecDeque::new(),
         }
     }
@@ -566,6 +569,7 @@ impl Guide {
         self.in_vain = 0;
         self.has_looked = false;
         self.chosen = false;
+        self.started_astray = false;
         self.stranger = false;
         self.shift = 0.0;
         self.offset = focus - self.zoom.focus();
@@ -612,7 +616,8 @@ impl Guide {
         let turned_away = self.content.is_some_and(|c| c.had_face) && self.places.sharp.is_some();
         self.miss(now);
         // Switched on where nobody can be sharp, as the camera leaves its lens when it starts.
-        let astray = !self.met && !self.anybody_sharp_at(self.offset);
+        // Where the operator set it, it stays: that may be something without a face.
+        let astray = !self.met && !self.chosen && !self.anybody_sharp_at(self.offset);
         if !self.on || !(turned_away || astray) && (!self.met || self.content.is_some()) {
             return None;
         }
@@ -647,6 +652,7 @@ impl Guide {
             } else if astray {
                 (self.content, self.chosen, self.met) = (None, false, true);
                 self.places.last = usual;
+                self.started_astray = true;
             }
             let half_width = self.cfg.half_width * self.zoom.width();
             blind.order = self.places.in_order(BLIND_APART * half_width);
@@ -746,6 +752,10 @@ impl Guide {
         if let Some(home) = self.home {
             return Some((home, HOME.max(self.known), HOME_SPREAD));
         }
+        // A visible face says more than the usual place of a lens whose scale shifts.
+        if self.cfg.lens.shifts() && !self.started_astray {
+            return None;
+        }
         let place = self.zoom.usual_place()? - self.zoom.focus();
         let reach = self.cfg.lens.unseen();
         Some((place, reach, HOME_UNSEEN_SPREAD))
@@ -781,10 +791,15 @@ impl Guide {
     /// guide does not steer: a focus position means something only together with the zoom.
     pub fn read_zoom(&mut self, focal_length: f64) {
         let width = self.zoom.width();
+        let first = self.zoom.usual_place().is_none();
         if self.zoom.read(focal_length) && self.zoom.width() != width {
             self.known = self.known.max(PASSES * self.cfg.half_width * width);
             // What was learnt in widths of the old zoom does not fit any more.
             self.forget();
+        }
+        if first && self.sized && !self.chosen {
+            // The face was seen before the zoom was known.
+            self.started_astray |= !self.anybody_sharp_at(self.offset + self.shift);
         }
     }
 
@@ -850,6 +865,7 @@ impl Guide {
         if fresh && size.is_some() {
             // The lens stands where it stands: the offset takes what the size explains.
             self.sized = true;
+            self.started_astray |= !self.chosen && !self.anybody_sharp_at(self.offset);
             self.offset -= wanted;
             self.sharp_offset = self.offset;
             if self.chosen {
@@ -956,6 +972,7 @@ impl Guide {
         if self.now_seen > self.best + SHARP.ln() {
             self.sharp_offset = self.offset;
             self.in_vain = 0;
+            self.lost_on = None;
             if self.sized && !self.back && spread < UNSURE * self.half_width() {
                 let share = (dt / HOME_MS).min(1.0);
                 let home = self.home.get_or_insert(self.offset);
