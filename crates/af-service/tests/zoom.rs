@@ -135,7 +135,8 @@ impl Rig {
         real.read(mm);
         let lens = Rc::new(Focus::default());
         lens.set(match on_camera {
-            lens::Lens::Canon24To105Reduced => 0.95,
+            lens::Lens::Canon24To105Reduced if mm > 45.0 => 0.986,
+            lens::Lens::Canon24To105Reduced => 1.0,
             _ => START,
         });
         lens.deaf.set(600);
@@ -280,7 +281,7 @@ impl Rig {
             let before = self.mm;
             self.mm = from + (mm - from) * i as f64 / frames as f64;
             self.lens
-                .set(self.lens.get() + self.lens.drift.get() * (self.mm - before));
+                .set((self.lens.get() + self.lens.drift.get() * (self.mm - before)).min(1.0));
             self.lens.deaf_until.set(self.now + self.lens.deaf.get());
             self.frame();
         }
