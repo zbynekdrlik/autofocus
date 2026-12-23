@@ -48,6 +48,9 @@ const ZOOMED_MM: f64 = 2.0;
 /// Zoomed farther than this right after the operator's hand, the lens has drifted away from the
 /// focus they chose.
 const FAR_MM: f64 = 12.0;
+/// A zoom drags the lens this far at most before it is told (cam5 on 23.12.2026: 0.005 at once).
+/// With 0.010 and more a focus turned by hand between two zooms was lost in the simulation.
+const DRAGGED: f64 = 0.008;
 /// A sharp face is logged this often.
 const NOTE_EVERY_MS: u64 = 5000;
 /// While it is off and the panels are watched, the position is read this often. A quick turn by
@@ -370,18 +373,18 @@ impl<L: Lens> Engine<L> {
             && !self.settled
             && let Some(focus) = self.focus
         {
-            // A long zoom drags the lens along in several goes, and each may have looked like the
-            // beginning: what counts is the whole zoom.
-            let dragged = self
-                .zoomed_at
-                .is_some_and(|at| self.moved_first < at + DRIFTS_MS);
-            let from = if dragged {
-                self.zoomed_from
-            } else {
-                self.moved_from.1
+            let far = |from: Option<f64>| {
+                self.zoom
+                    .zip(from)
+                    .is_some_and(|(to, from)| (to - from).abs() > FAR_MM)
             };
-            let zoomed = self.zoom.zip(from);
-            if zoomed.is_some_and(|(to, from)| (to - from).abs() > FAR_MM) {
+            // A long zoom drags the lens along in several goes, and each may have looked like the
+            // beginning. A longer way than that was a hand.
+            let dragged = (focus - self.moved_from.0).abs() <= DRAGGED
+                && self
+                    .zoomed_at
+                    .is_some_and(|at| self.moved_first < at + DRIFTS_MS);
+            if far(self.moved_from.1) || (dragged && far(self.zoomed_from)) {
                 tracing::info!(
                     focus,
                     "the lens was turned and zoomed, nobody chose this focus"
