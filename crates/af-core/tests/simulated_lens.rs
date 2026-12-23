@@ -1,6 +1,7 @@
 //! The controller against a simulated lens with the delay, curve and noise measured on cam5.
 
 use af_core::controller::{Activity, Config, Controller, Frame};
+use af_core::lens::Lens;
 use std::collections::VecDeque;
 
 /// Half width of the sharpness curve of the microphone stand.
@@ -385,4 +386,20 @@ fn a_wide_walk_stays_sharp_with_the_face_size() {
     let (with, without) = (share(true), share(false));
     println!("wide walk: with face size {with:.3}, without {without:.3}");
     assert!(with > 0.8, "{with}");
+}
+
+#[test]
+fn without_a_face_size_the_canon_is_never_sent_to_an_end() {
+    let mut rig = Rig::new();
+    rig.controller = Controller::new(Config {
+        lens: Lens::Canon24To105,
+        ..Config::default()
+    });
+    rig.controller.enable(0.95);
+    rig.focus = 0.95;
+    // Sharper and sharper up to the end of the lens.
+    let _ = rig.run(40, |t| 0.95 + 0.004 * t, 1.0);
+    let highest = rig.commands.iter().copied().fold(0.0, f64::max);
+    assert!(highest > 0.97, "it never went there: {highest}");
+    assert!(highest <= 0.98, "{highest}");
 }

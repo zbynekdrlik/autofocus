@@ -174,6 +174,15 @@ impl Rig {
             }
     }
 
+    /// The Canon needs 0.005 more at its long end than the service knows: the curve was measured no
+    /// better than that.
+    fn curve_error(&self) -> f64 {
+        match self.on_camera {
+            lens::Lens::Lumix100To300 => 0.0,
+            lens::Lens::Canon24To105 => 0.005 * ((self.mm - 70.0) / 35.0).max(0.0),
+        }
+    }
+
     /// How far the focus goes for a person who comes nearer.
     fn reach(&self) -> f64 {
         match self.on_camera {
@@ -184,7 +193,7 @@ impl Rig {
 
     fn best(&self) -> f64 {
         // The error grows with the way from 150 mm.
-        START + self.offset + self.real.focus()
+        START + self.offset + self.real.focus() + self.curve_error()
             - self.reach() * self.nearer / (1.0 + 0.73 * self.nearer.max(0.0))
             + self.error * (self.mm - 150.0) / 100.0
     }
@@ -291,9 +300,45 @@ fn walks_before_the_canon(told: bool) -> (f64, f64, f64) {
 fn a_person_stays_sharp_with_the_canon_of_cam3() {
     let (share, low, high) = walks_before_the_canon(true);
     let (wrong, ..) = walks_before_the_canon(false);
+    // The rig takes the curve from the same table, so look at it here: the middle of the picture on
+    // 23.12.2026.
+    let mut zoom = Zoom::new(lens::Lens::Canon24To105);
+    for (mm, way) in [(50.0, 0.0), (70.0, 0.002), (105.0, 0.013), (24.0, 0.002)] {
+        zoom.read(mm);
+        let off = zoom.focus() - way;
+        assert!(off.abs() < 0.004, "{mm} mm: {off:.4}");
+    }
     println!("Canon {share:.3}, told the wrong lens {wrong:.3}, lens {low:.3} to {high:.3}");
     assert!(share > 0.9, "{share:.3}");
     assert!(share > wrong + 0.05, "{share:.3} against {wrong:.3}");
+}
+
+#[test]
+fn zoomed_in_from_a_wide_picture_the_canon_gets_sharp() {
+    // At 24 mm a focus that is off by 0.08 is still quite sharp, at 105 mm it is 10 half widths.
+    let mut blurred = Vec::new();
+    for (from, to) in [(24.0, 105.0), (35.0, 105.0), (24.0, 70.0)] {
+        for off in [-0.08, -0.06, -0.04, 0.0, 0.04, 0.06, 0.08] {
+            for by_hand in [true, false] {
+                let mut rig = Rig::canon(from, 0.0, true);
+                if by_hand {
+                    rig.lens.set(rig.best() + off);
+                    rig.run(5000);
+                } else {
+                    // The person is sharp somewhere else than the lens stands.
+                    rig.offset += off;
+                    rig.run(8000);
+                }
+                rig.zoom_to(to, 1500);
+                rig.run(12_000);
+                if rig.away() > 1.0 {
+                    let away = rig.away().round();
+                    blurred.push(format!("{from}-{to} {off} by hand {by_hand}: {away}"));
+                }
+            }
+        }
+    }
+    assert!(blurred.is_empty(), "{} {blurred:#?}", blurred.len());
 }
 
 #[test]
