@@ -737,9 +737,12 @@ impl Guide {
 
     /// The nearest offset where a face can be sharp.
     fn possible(&self, offset: f64) -> f64 {
-        self.home().map_or(offset, |(home, reach, _)| {
+        let offset = self.home().map_or(offset, |(home, reach, _)| {
             offset.clamp(home - reach, home + reach)
-        })
+        });
+        // Beyond an end of the lens every place looks the same, so nothing can be learnt there.
+        let ((near, far), rest) = (self.cfg.lens.ends(), self.shift + self.zoom.focus());
+        offset.clamp(near - rest, far - rest)
     }
 
     /// The zoom may have moved unseen. Start over after this.
@@ -931,6 +934,11 @@ impl Guide {
                 let share = (dt / HOME_MS).min(1.0);
                 let home = self.home.get_or_insert(self.offset);
                 *home += share * (self.offset - *home);
+                if self.known > HOME {
+                    // The place from the wide picture was a guess, and this one was seen.
+                    self.home = Some(self.offset);
+                    self.face_offset = self.offset;
+                }
                 let known = PASSES * self.cfg.half_width * self.zoom.width();
                 self.known = self.known.min(known);
             }
@@ -1296,7 +1304,7 @@ impl Guide {
         } else {
             let rest = self.shift + self.zoom.focus();
             let travel = self.cfg.max_travel;
-            next.clamp(self.anchor - travel - rest, self.anchor + travel - rest)
+            self.possible(next.clamp(self.anchor - travel - rest, self.anchor + travel - rest))
         };
     }
 }
