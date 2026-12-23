@@ -20,7 +20,7 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "af-api"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "af-core",
  "serde",
@@ -29,11 +29,11 @@ dependencies = [
 
 [[package]]
 name = "af-core"
-version = "0.9.8"
+version = "0.9.9"
 
 [[package]]
 name = "af-face"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "af-core",
  "tract-onnx",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "af-service"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "ab_glyph",
  "af-api",
