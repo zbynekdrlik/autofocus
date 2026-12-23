@@ -91,6 +91,9 @@ const SCAN_STEP: f64 = 0.9;
 /// So many places on each side while everything is blurred. Where it gets sharper it goes on.
 const SCAN_SIDE: i32 = 5;
 const SCAN_FAR: i32 = 14;
+/// A picture that far out of focus, in half widths, still passes for sharp. In a wide picture that is
+/// a long way, and after zooming in the sharp place may be anywhere on it.
+const PASSES: f64 = 0.7;
 /// Turned away only the nearest ones: far away the lens would lose the person.
 const SCAN_SIDE_BACK: i32 = 3;
 /// Turned away, the size is compared with that of about this long ago. This part of a half width
@@ -432,6 +435,8 @@ pub struct Guide {
     content: Option<Content>,
     zoomed: bool,
     zoom: Zoom,
+    /// The place where the person is sharp is known this well, in focus units.
+    known: f64,
     /// Time, shift and offset of the last moments. A zoom is noticed late, and what was learnt
     /// meanwhile is wrong.
     shifts: VecDeque<(u64, f64, f64)>,
@@ -493,6 +498,7 @@ impl Guide {
             content: None,
             zoomed: false,
             zoom: Zoom::new(cfg.lens),
+            known: 0.0,
             shifts: VecDeque::new(),
         }
     }
@@ -723,7 +729,7 @@ impl Guide {
             return None;
         }
         if let Some(home) = self.home {
-            return Some((home, HOME, HOME_SPREAD));
+            return Some((home, HOME.max(self.known), HOME_SPREAD));
         }
         let place = self.zoom.usual_place()? - self.zoom.focus();
         Some((place, HOME_UNSEEN, HOME_UNSEEN_SPREAD))
@@ -747,6 +753,7 @@ impl Guide {
     pub fn read_zoom(&mut self, focal_length: f64) {
         let width = self.zoom.width();
         if self.zoom.read(focal_length) && self.zoom.width() != width {
+            self.known = self.known.max(PASSES * self.cfg.half_width * width);
             // What was learnt in widths of the old zoom does not fit any more.
             self.forget();
         }
@@ -1124,7 +1131,13 @@ impl Guide {
         });
         let step = self.scan_step();
         let poorest = (POOREST * self.cfg.usual).ln();
-        let side = if self.back { SCAN_SIDE_BACK } else { SCAN_SIDE };
+        let side = if self.back {
+            SCAN_SIDE_BACK
+        } else {
+            // A place beside the sharp one is enough to find it.
+            let known = (self.known / step - 1.0).ceil() as i32;
+            known.clamp(SCAN_SIDE, SCAN_FAR)
+        };
         let next = if !scan.first && sharp > self.best + ENOUGH.ln() {
             None
         } else {
@@ -1145,6 +1158,9 @@ impl Guide {
         let peak = scan.peak();
         self.has_looked = scan.look;
         self.offset = self.possible(scan.middle + peak.place * step);
+        if peak.half.is_some() && peak.sharpness >= poorest {
+            self.known = 0.0;
+        }
         if let Some(half) = peak.half {
             let wide = (half * SCAN_STEP).clamp(NARROWEST, WIDEST);
             self.wide += 0.5 * (wide - self.wide);

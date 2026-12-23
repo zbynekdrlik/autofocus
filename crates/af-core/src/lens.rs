@@ -23,13 +23,14 @@ const CURVE: [(f64, f64, f64); 6] = [
     (290.0, 0.8954, 0.8954),
 ];
 /// The lens of cam3 (24-105 mm), measured on 23.12.2026 on a still scene after touching the far end:
-/// the mean of the middle of the picture, good to about 0.01. It has no play.
+/// the mean of the two regions in the middle, good to about 0.01. At 105 mm only one of them had
+/// detail, so that point is the way it went from 70 mm. It has no play.
 const CANON_CURVE: [(f64, f64, f64); 5] = [
     (24.0, 0.864, 0.864),
     (35.0, 0.862, 0.862),
     (50.0, 0.862, 0.862),
     (70.0, 0.863, 0.863),
-    (105.0, 0.868, 0.868),
+    (105.0, 0.874, 0.874),
 ];
 /// Half of its sharpness is lost at 0.0083 with 105 mm, and at 0.017, 0.033, 0.07 and 0.11 with 70,
 /// 50, 35 and 24 mm: the same power, and at the usual focal length this part of the other lens.
