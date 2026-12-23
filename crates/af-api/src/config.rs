@@ -1,6 +1,7 @@
 //! The settings an operator can change.
 
 use af_core::controller;
+use af_core::lens;
 use af_core::sharpness::Region;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,9 +33,30 @@ impl From<Area> for Region {
     }
 }
 
+/// The lens on the camera, see [`lens::Lens`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lens {
+    #[default]
+    #[serde(rename = "lumix_100_300")]
+    Lumix100To300,
+    #[serde(rename = "canon_24_105")]
+    Canon24To105,
+}
+
+impl From<Lens> for lens::Lens {
+    fn from(lens: Lens) -> Self {
+        match lens {
+            Lens::Lumix100To300 => Self::Lumix100To300,
+            Lens::Canon24To105 => Self::Canon24To105,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
+    /// How the focus goes with the zoom and the distance depends on it.
+    pub lens: Lens,
     /// Measure the face nearest to the middle of `area` and follow it. Otherwise measure `area`.
     pub follow_face: bool,
     pub area: Area,
@@ -51,6 +73,7 @@ impl Default for Config {
     fn default() -> Self {
         let core = controller::Config::default();
         Self {
+            lens: Lens::default(),
             follow_face: true,
             area: Area {
                 x: 720,
@@ -102,6 +125,7 @@ impl Config {
     pub fn controller(&self) -> controller::Config {
         let core = controller::Config::default();
         controller::Config {
+            lens: self.lens.into(),
             probe: self.probe,
             // Keeps the proportion of the values measured on cam5.
             max_step: core.max_step * self.probe / core.probe,
@@ -118,6 +142,7 @@ impl Config {
             "type": "object",
             "title": "Autofocus",
             "properties": {
+                "lens": {"type": "string", "title": "Lens", "enum": [Lens::Lumix100To300, Lens::Canon24To105]},
                 "follow_face": {"type": "boolean", "title": "Follow the face"},
                 "area": {
                     "type": "object",
@@ -175,6 +200,17 @@ mod tests {
         }
         let schema = Config::schema();
         assert_eq!(schema["properties"]["picture_delay_ms"]["maximum"], 500);
+    }
+
+    #[test]
+    fn the_lens_can_be_chosen_and_is_the_lumix_when_an_old_file_has_none() {
+        let told = |text: &str| serde_json::from_str::<Config>(text).map(|c| c.controller().lens);
+        assert_eq!(told("{}").unwrap(), lens::Lens::Lumix100To300);
+        let canon = told(r#"{"lens": "canon_24_105"}"#).unwrap();
+        assert_eq!(canon, lens::Lens::Canon24To105);
+        assert!(told(r#"{"lens": "another"}"#).is_err());
+        let names = &Config::schema()["properties"]["lens"]["enum"];
+        assert_eq!(names, &json!(["lumix_100_300", "canon_24_105"]));
     }
 
     #[test]

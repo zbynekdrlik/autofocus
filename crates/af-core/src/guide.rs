@@ -7,12 +7,13 @@
 //! makes small test moves.
 
 use crate::controller::{Activity, Frame};
-use crate::lens::{Zoom, by_size};
+use crate::lens::{Lens, Zoom};
 use std::collections::VecDeque;
 
 /// Tuning. Focus positions and distances are the camera's normalised `0..1`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Config {
+    pub lens: Lens,
     /// Change of the sharp focus position when the face gets twice as big.
     pub size_gain: f64,
     /// Distance from the best position at which half of the sharpness is lost.
@@ -32,6 +33,7 @@ impl Default for Config {
     /// value asks for more certainty.
     fn default() -> Self {
         Self {
+            lens: Lens::default(),
             size_gain: -0.095,
             half_width: 0.015,
             max_travel: 0.12,
@@ -89,6 +91,9 @@ const SCAN_STEP: f64 = 0.9;
 /// So many places on each side while everything is blurred. Where it gets sharper it goes on.
 const SCAN_SIDE: i32 = 5;
 const SCAN_FAR: i32 = 14;
+/// A picture that far out of focus, in half widths, still passes for sharp. In a wide picture that is
+/// a long way, and after zooming in the sharp place may be anywhere on it.
+const PASSES: f64 = 0.7;
 /// Turned away only the nearest ones: far away the lens would lose the person.
 const SCAN_SIDE_BACK: i32 = 3;
 /// Turned away, the size is compared with that of about this long ago. This part of a half width
@@ -430,6 +435,8 @@ pub struct Guide {
     content: Option<Content>,
     zoomed: bool,
     zoom: Zoom,
+    /// The place where the person is sharp is known this well, in focus units.
+    known: f64,
     /// Time, shift and offset of the last moments. A zoom is noticed late, and what was learnt
     /// meanwhile is wrong.
     shifts: VecDeque<(u64, f64, f64)>,
@@ -490,7 +497,8 @@ impl Guide {
             unsure: true,
             content: None,
             zoomed: false,
-            zoom: Zoom::default(),
+            zoom: Zoom::new(cfg.lens),
+            known: 0.0,
             shifts: VecDeque::new(),
         }
     }
@@ -646,7 +654,7 @@ impl Guide {
         }
         // Nobody knows how far away the person is now, but somewhere between far and very near.
         let next = self.home().map_or(next, |(home, reach, _)| {
-            let nearest = home + by_size(NEAREST, self.cfg.size_gain);
+            let nearest = home + self.cfg.lens.by_size(NEAREST, self.cfg.size_gain);
             next.clamp(nearest - reach, home + reach)
         });
         // A place is free of the zoom, so that it still holds after one.
@@ -721,7 +729,7 @@ impl Guide {
             return None;
         }
         if let Some(home) = self.home {
-            return Some((home, HOME, HOME_SPREAD));
+            return Some((home, HOME.max(self.known), HOME_SPREAD));
         }
         let place = self.zoom.usual_place()? - self.zoom.focus();
         Some((place, HOME_UNSEEN, HOME_UNSEEN_SPREAD))
@@ -736,7 +744,7 @@ impl Guide {
 
     /// The zoom may have moved unseen. Start over after this.
     pub fn forget_zoom(&mut self) {
-        self.zoom = Zoom::default();
+        self.zoom = Zoom::new(self.cfg.lens);
         self.home = None;
     }
 
@@ -745,6 +753,7 @@ impl Guide {
     pub fn read_zoom(&mut self, focal_length: f64) {
         let width = self.zoom.width();
         if self.zoom.read(focal_length) && self.zoom.width() != width {
+            self.known = self.known.max(PASSES * self.cfg.half_width * width);
             // What was learnt in widths of the old zoom does not fit any more.
             self.forget();
         }
@@ -796,7 +805,7 @@ impl Guide {
             }
         }
         let fresh = !self.sized;
-        let wanted = size.map_or(self.shift, |s| by_size(s, self.cfg.size_gain));
+        let wanted = size.map_or(self.shift, |s| self.cfg.lens.by_size(s, self.cfg.size_gain));
         if fresh && size.is_some() {
             // The lens stands where it stands: the offset takes what the size explains.
             self.sized = true;
@@ -910,6 +919,8 @@ impl Guide {
                 let share = (dt / HOME_MS).min(1.0);
                 let home = self.home.get_or_insert(self.offset);
                 *home += share * (self.offset - *home);
+                let known = PASSES * self.cfg.half_width * self.zoom.width();
+                self.known = self.known.min(known);
             }
             let apart = BLIND_APART * self.half_width();
             self.places.sharp_at(shown - zoomed, dt.min(200.0), apart);
@@ -1074,7 +1085,8 @@ impl Guide {
     }
 
     fn send(&mut self, now: u64, target: f64) -> Option<f64> {
-        let target = target.clamp(0.0, 1.0);
+        let (near, far) = self.cfg.lens.ends();
+        let target = target.clamp(near, far);
         let last = self.lens.back()?.1;
         let by = target - last;
         // Going on the same way is cheap, turning round is what the eye sees as pulsing.
@@ -1121,7 +1133,13 @@ impl Guide {
         });
         let step = self.scan_step();
         let poorest = (POOREST * self.cfg.usual).ln();
-        let side = if self.back { SCAN_SIDE_BACK } else { SCAN_SIDE };
+        let side = if self.back {
+            SCAN_SIDE_BACK
+        } else {
+            // A place beside the sharp one is enough to find it.
+            let known = (self.known / step - 1.0).ceil() as i32;
+            known.clamp(SCAN_SIDE, SCAN_FAR)
+        };
         let next = if !scan.first && sharp > self.best + ENOUGH.ln() {
             None
         } else {
@@ -1147,6 +1165,13 @@ impl Guide {
             self.wide += 0.5 * (wide - self.wide);
         }
         let found = !scan.first && peak.sharpness > self.best + SHARP.ln();
+        if found || (peak.half.is_some() && peak.sharpness >= poorest) {
+            if self.known > HOME && !self.back {
+                // The place from the wide picture was a guess, and this one was seen.
+                self.home = Some(self.offset);
+            }
+            self.known = 0.0;
+        }
         if !found && peak.sharpness < poorest {
             // Blurred everywhere, so none of it says anything: go where faces are sharp.
             // If that was the operator's choice, it is no use any more.

@@ -18,6 +18,7 @@ pub struct Pilot {
 impl Pilot {
     pub fn new(config: Config) -> Self {
         let guide = guide::Config {
+            lens: config.lens,
             probe: config.probe,
             max_travel: config.max_travel,
             delay_ms: config.delay_ms,

@@ -2,7 +2,7 @@
 //! measured on cam5, read as slowly as the relay does.
 
 use af_core::controller::{Config, Frame};
-use af_core::lens::Zoom;
+use af_core::lens::{self, Zoom};
 use af_service::engine::{Engine, Lens};
 use af_service::eye::Sight;
 use std::cell::Cell;
@@ -99,6 +99,8 @@ struct Rig {
     /// The picture shows the lens as it was so many pictures ago (cam5: 65 to 104 ms).
     late: usize,
     past: Vec<f64>,
+    /// The lens that really is on the camera, whatever the service was told.
+    on_camera: lens::Lens,
 }
 
 impl Rig {
@@ -116,7 +118,20 @@ impl Rig {
     }
 
     fn with(mm: f64, error: f64, config: Config, late: usize) -> Self {
-        let mut real = Zoom::default();
+        Self::on(lens::Lens::Lumix100To300, mm, error, config, late)
+    }
+
+    /// cam3: the Canon 24-105, and a service that is told so or not.
+    fn canon(mm: f64, error: f64, told: bool) -> Self {
+        let mut config = Config::default();
+        if told {
+            config.lens = lens::Lens::Canon24To105;
+        }
+        Self::on(lens::Lens::Canon24To105, mm, error, config, 0)
+    }
+
+    fn on(on_camera: lens::Lens, mm: f64, error: f64, config: Config, late: usize) -> Self {
+        let mut real = Zoom::new(on_camera);
         real.read(mm);
         let lens = Rc::new(Focus::default());
         lens.set(START);
@@ -144,6 +159,7 @@ impl Rig {
             back: None,
             late,
             past: Vec::new(),
+            on_camera,
         };
         rig.run(4000);
         rig
@@ -151,13 +167,34 @@ impl Rig {
 
     /// Half of the sharpness is lost this far from the best position.
     fn width(&self) -> f64 {
-        0.015 * self.narrow * (150.0 / self.mm).powf(1.8)
+        self.narrow
+            * match self.on_camera {
+                lens::Lens::Lumix100To300 => 0.015 * (150.0 / self.mm).powf(1.8),
+                lens::Lens::Canon24To105 => 0.0083 * (105.0 / self.mm).powf(1.8),
+            }
+    }
+
+    /// The Canon needs 0.005 more at its long end than the service knows: the curve was measured no
+    /// better than that.
+    fn curve_error(&self) -> f64 {
+        match self.on_camera {
+            lens::Lens::Lumix100To300 => 0.0,
+            lens::Lens::Canon24To105 => 0.005 * ((self.mm - 70.0) / 35.0).max(0.0),
+        }
+    }
+
+    /// How far the focus goes for a person who comes nearer.
+    fn reach(&self) -> f64 {
+        match self.on_camera {
+            lens::Lens::Lumix100To300 => 0.095,
+            lens::Lens::Canon24To105 => 0.057,
+        }
     }
 
     fn best(&self) -> f64 {
         // The error grows with the way from 150 mm.
-        START + self.offset + self.real.focus()
-            - 0.095 * self.nearer / (1.0 + 0.73 * self.nearer.max(0.0))
+        START + self.offset + self.real.focus() + self.curve_error()
+            - self.reach() * self.nearer / (1.0 + 0.73 * self.nearer.max(0.0))
             + self.error * (self.mm - 150.0) / 100.0
     }
 
@@ -186,7 +223,12 @@ impl Rig {
             };
             self.read = (mm, self.now, changed);
         }
-        let size = 1.3 * self.head * (1.0 + self.nearer) * self.mm / self.read.0;
+        let usual = match self.on_camera {
+            lens::Lens::Lumix100To300 => 1.3,
+            // The sensor is wider.
+            lens::Lens::Canon24To105 => 1.3 / 1.22,
+        };
+        let size = usual * self.head * (1.0 + self.nearer) * self.mm / self.read.0;
         let frame = Frame {
             sharpness: 20.0 * self.detail * (self.mm / 150.0).powf(-self.coarser)
                 / (1.0 + self.away_in_picture().powi(2)),
@@ -228,6 +270,117 @@ impl Rig {
             self.lens.deaf_until.set(self.now + self.lens.deaf.get());
             self.frame();
         }
+    }
+}
+
+/// The share of pictures with at least 80 % of the sharpness, of a person who walks to and fro
+/// while the Canon is zoomed, and the lowest and highest position of the lens.
+fn walks_before_the_canon(told: bool) -> (f64, f64, f64) {
+    let (mut sharp, mut all, mut low, mut high) = (0, 0, 1.0_f64, 0.0_f64);
+    for (from, to) in [(105.0, 70.0), (70.0, 105.0), (50.0, 105.0), (105.0, 24.0)] {
+        for phase in 0..8 {
+            let mut rig = Rig::canon(from, 0.004 * f64::from(phase % 3 - 1), told);
+            rig.run(phase as u64 * 66);
+            for go in 0..240 {
+                rig.nearer = 0.25 * (f64::from(go) / 20.0).sin();
+                if go == 120 {
+                    rig.zoom_to(to, 1500);
+                }
+                rig.run(66);
+                (low, high) = (low.min(rig.lens.get()), high.max(rig.lens.get()));
+                all += 1;
+                sharp += i32::from(rig.away() < 0.5);
+            }
+        }
+    }
+    (f64::from(sharp) / f64::from(all), low, high)
+}
+
+#[test]
+fn a_person_stays_sharp_with_the_canon_of_cam3() {
+    let (share, low, high) = walks_before_the_canon(true);
+    let (wrong, ..) = walks_before_the_canon(false);
+    // The rig takes the curve from the same table, so look at it here: the middle of the picture on
+    // 23.12.2026.
+    let mut zoom = Zoom::new(lens::Lens::Canon24To105);
+    for (mm, way) in [(50.0, 0.0), (70.0, 0.002), (105.0, 0.013), (24.0, 0.002)] {
+        zoom.read(mm);
+        let off = zoom.focus() - way;
+        assert!(off.abs() < 0.004, "{mm} mm: {off:.4}");
+    }
+    println!("Canon {share:.3}, told the wrong lens {wrong:.3}, lens {low:.3} to {high:.3}");
+    // 0.92 with a curve that is right.
+    assert!(share > 0.85, "{share:.3}");
+    assert!(share > wrong + 0.05, "{share:.3} against {wrong:.3}");
+}
+
+#[test]
+fn zoomed_in_from_a_wide_picture_the_canon_gets_sharp() {
+    // At 24 mm a focus that is off by 0.08 is still quite sharp, at 105 mm it is 10 half widths.
+    let mut blurred = Vec::new();
+    for (from, to, most) in [(24.0, 105.0, 0.08), (35.0, 105.0, 0.04), (24.0, 70.0, 0.08)] {
+        for part in [-1.0, -0.75, -0.5, 0.0, 0.5, 0.75, 1.0] {
+            for (by_hand, stay) in [(true, 5000), (true, 60_000), (false, 5000), (false, 60_000)] {
+                let mut rig = Rig::canon(from, 0.0, true);
+                // By hand, or switched on where the lens stands: both look sharp enough.
+                rig.engine.set_on(by_hand);
+                rig.lens.set(rig.best() + part * most);
+                rig.run(300);
+                rig.engine.set_on(true);
+                rig.run(stay);
+                rig.zoom_to(to, 1500);
+                rig.run(12_000);
+                // And it stays there.
+                let mut worst = 0.0_f64;
+                for _ in 0..240 {
+                    rig.run(200);
+                    worst = worst.max(rig.away());
+                }
+                if worst > 1.0 {
+                    let off = part * most;
+                    blurred.push(format!(
+                        "{from}-{to} {off} by hand {by_hand}, {stay} ms: {worst:.1}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(blurred.is_empty(), "{} {blurred:#?}", blurred.len());
+}
+
+#[test]
+fn once_the_place_is_known_a_long_zoom_is_searched_no_farther_than_usual() {
+    let mut rig = Rig::canon(24.0, 0.0, true);
+    rig.zoom_to(105.0, 1500);
+    rig.run(120_000);
+    let from = rig.lens.get();
+    // The face shows no detail anywhere.
+    rig.detail = 0.05;
+    let mut farthest = 0.0_f64;
+    for _ in 0..200 {
+        rig.run(100);
+        farthest = farthest.max((rig.lens.get() - from).abs());
+    }
+    assert!((0.02..0.05).contains(&farthest), "{farthest:.3}");
+}
+
+#[test]
+fn the_canon_is_never_sent_to_an_end() {
+    // At an end the scale of the lens shifts. Here the person walks until they would be sharp there.
+    for (start, nearer) in [(0.96, -0.8), (0.05, 4.0)] {
+        let mut rig = Rig::canon(105.0, 0.0, true);
+        rig.offset = start - START;
+        rig.lens.set(start);
+        rig.run(3000);
+        let (mut low, mut high) = (1.0_f64, 0.0_f64);
+        for i in 0..=300 {
+            rig.nearer = nearer * f64::from(i) / 300.0;
+            rig.run(66);
+            (low, high) = (low.min(rig.lens.get()), high.max(rig.lens.get()));
+        }
+        assert!(low >= 0.0199 && high <= 0.9801, "{low:.4} to {high:.4}");
+        // It did go there, as far as it may.
+        assert!(low < 0.021 || high > 0.979, "{low:.4} to {high:.4}");
     }
 }
 
