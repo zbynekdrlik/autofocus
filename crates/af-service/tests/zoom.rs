@@ -1626,6 +1626,41 @@ fn another_person_with_less_detail_is_a_hundred_percent_sharp_too() {
 }
 
 #[test]
+fn another_person_chosen_by_switching_off_and_on_is_looked_at_like_any_other() {
+    // The Pocket 6K has one button for both (#11). The press may be told before or after the
+    // engine hears that it is on again.
+    let mut bad = Vec::new();
+    for told_first in [false, true] {
+        for detail in [0.5, 0.7, 1.0, 1.8] {
+            for (head, nearer) in [(1.0, 0.1), (0.92, -0.1), (1.08, 0.0), (1.0, 0.04)] {
+                let mut rig = Rig::new(150.0, 0.0);
+                rig.detail = 1.4;
+                rig.run(8000);
+                rig.engine.set_on(false);
+                rig.run(600);
+                (rig.detail, rig.head, rig.nearer) = (detail, head, nearer);
+                if told_first {
+                    rig.engine.another_person();
+                    rig.engine.set_on(true);
+                } else {
+                    rig.engine.set_on(true);
+                    rig.engine.another_person();
+                }
+                rig.run(3500);
+                let quality = rig.engine.report().quality;
+                if rig.away() >= 0.5 || quality.is_none_or(|q| q <= 0.93) {
+                    bad.push(format!(
+                        "{told_first} {detail} {head} {nearer}: {:.2} {quality:?}",
+                        rig.away()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
 fn another_person_who_turns_away_at_once_is_measured_when_they_turn_back() {
     // Review of 0.9.2: the look was broken off, and the lens searched again for half a minute.
     for mm in [150.0, 250.0, 300.0] {
