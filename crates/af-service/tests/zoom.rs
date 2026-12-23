@@ -2342,10 +2342,11 @@ fn a_box_that_starts_before_its_camera_does_not_take_the_lens_for_the_operator()
             rig.engine.set_on(true);
             if unread {
                 // The pictures are there, only the lens is not told yet.
-                for _ in 0..8 {
+                for _ in 0..240 {
                     rig.lens.lost.set(true);
-                    rig.run(1100);
+                    rig.frame();
                 }
+                rig.lens.lost.set(false);
             } else {
                 rig.engine.no_frames("no picture");
             }
