@@ -897,6 +897,20 @@ fn the_shown_sharpness_tells_a_blurred_picture_from_a_sharp_one() {
     assert_eq!(rig.engine.report().quality, None);
 }
 
+#[test]
+fn after_a_search_the_shown_sharpness_does_not_stay_with_the_choice_of_the_operator() {
+    // cam5 on 23.12.2026: turned by hand, later found sharp by itself, and it said 40 % ever since.
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.lens.set(rig.lens.get() + 0.004);
+    rig.run(5000);
+    // The person is sharp elsewhere now, and the face shows less detail.
+    (rig.offset, rig.detail) = (rig.offset + 0.03, 0.5);
+    rig.run(20_000);
+    let quality = rig.engine.report().quality.unwrap();
+    assert!(rig.away() < 0.5, "{:.2}", rig.away());
+    assert!(quality > 0.85, "{quality:.2}");
+}
+
 /// What the panel says and how sharp the picture really is, both `0..1`.
 fn shown_and_real(rig: &Rig) -> (Option<f64>, f64) {
     (
