@@ -2322,6 +2322,70 @@ fn a_lens_that_drops_after_the_camera_was_switched_on_is_not_the_operator() {
 }
 
 #[test]
+fn a_box_that_starts_before_its_camera_does_not_take_the_lens_for_the_operator() {
+    use lens::Lens::{Canon24To105, Canon24To105Reduced, Lumix100To300};
+    let mut lost = Vec::new();
+    for (kind, mm) in [
+        (Canon24To105, 105.0),
+        (Canon24To105Reduced, 67.0),
+        (Lumix100To300, 150.0),
+    ] {
+        for unread in [false, true] {
+            let config = Config {
+                lens: kind,
+                ..Config::default()
+            };
+            let mut rig = Rig::on(kind, mm, 0.0, config, 0);
+            rig.now += 60_000;
+            rig.face = false;
+            rig.engine = Engine::new(Handle(rig.lens.clone()), config);
+            rig.engine.set_on(true);
+            if unread {
+                // The pictures are there, only the lens is not told yet.
+                for _ in 0..8 {
+                    rig.lens.lost.set(true);
+                    rig.run(1100);
+                }
+            } else {
+                rig.engine.no_frames("no picture");
+            }
+            rig.run(2000);
+            rig.lens.set(0.0);
+            rig.run(3000);
+            rig.face = true;
+            rig.vanishes = 6.0;
+            rig.run(20_000);
+            if rig.away() > 0.7 {
+                lost.push(format!("{kind:?} {mm}, {unread}: {:.1}", rig.away()));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
+fn after_a_busy_box_the_operator_still_chooses_the_focus() {
+    use lens::Lens::{Canon24To105, Lumix100To300};
+    for (kind, mm) in [(Canon24To105, 105.0), (Lumix100To300, 150.0)] {
+        let config = Config {
+            lens: kind,
+            ..Config::default()
+        };
+        let mut rig = Rig::on(kind, mm, 0.0, config, 0);
+        rig.face = false;
+        rig.run(5000);
+        for _ in 0..180 {
+            rig.now += 33;
+            rig.engine.unread(rig.now);
+        }
+        rig.run(1000);
+        rig.lens.set(0.5);
+        rig.run(40_000);
+        assert_eq!(rig.lens.get(), 0.5, "{kind:?} {mm}");
+    }
+}
+
+#[test]
 fn a_person_seen_far_from_the_usual_place_of_the_canon_gets_sharp() {
     use lens::Lens::{Canon24To105, Canon24To105Reduced};
     let mut blurred = Vec::new();
