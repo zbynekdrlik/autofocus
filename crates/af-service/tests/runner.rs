@@ -19,6 +19,8 @@ const SHARP: f64 = 0.888;
 #[derive(Default)]
 struct World {
     open: AtomicUsize,
+    /// How often the lens was read.
+    read: AtomicUsize,
     time: AtomicU64,
     no_picture: AtomicBool,
     /// The zoom is known, so the face has a size and a percentage.
@@ -80,6 +82,7 @@ struct Focus(Arc<World>);
 
 impl Lens for Focus {
     fn position(&self) -> Result<f64, String> {
+        self.0.read.fetch_add(1, Ordering::SeqCst);
         Ok(SHARP + *self.0.away.lock().unwrap())
     }
 
@@ -167,6 +170,21 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
         assert_eq!(activity(), Activity::Off);
         until("not watched", || world.open.load(Ordering::SeqCst) == 0);
         assert!(!service.watched());
+
+        // Shading needs only the faces (#17): the lens has nothing to do with them.
+        world.sized.store(true, Ordering::SeqCst);
+        let before = world.read.load(Ordering::SeqCst);
+        service.watch_faces();
+        until("finding faces", || world.open.load(Ordering::SeqCst) == 1);
+        let time = world.time.load(Ordering::SeqCst);
+        until("a second of pictures", || {
+            world.time.load(Ordering::SeqCst) > time + 1000
+        });
+        assert_eq!(world.read.load(Ordering::SeqCst), before);
+        service.watch();
+        until("the lens is read for the panels", || {
+            world.read.load(Ordering::SeqCst) > before
+        });
     })
     .await
     .unwrap();

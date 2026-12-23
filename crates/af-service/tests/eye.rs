@@ -61,7 +61,8 @@ fn measured(sight: Sight) -> Frame {
 
 #[test]
 fn it_measures_the_face_and_follows_it() {
-    let (mut eye, mut photo) = (Eye::new(Faces::default()).unwrap(), photo());
+    let faces = Faces::default();
+    let (mut eye, mut photo) = (Eye::new(faces.clone()).unwrap(), photo());
     let config = Config::default();
     let middle = |photo: &Photo| {
         let r = photo.copied.last().unwrap();
@@ -82,6 +83,12 @@ fn it_measures_the_face_and_follows_it() {
         "{:?}",
         middle(&photo)
     );
+
+    // Its age counts from when the picture was taken.
+    let taken = frame_tap::monotonic_ns() / 1_000_000 - 5000;
+    eye.look(taken, &mut photo, &config).unwrap();
+    let age = faces.shown(Activity::Holding, false).age_ms.unwrap();
+    assert!((5000..9000).contains(&age), "{age}");
 }
 
 #[test]

@@ -23,7 +23,8 @@ use tokio::sync::watch;
 
 /// The engine reports five times a second while pictures come.
 const SILENT: Duration = Duration::from_millis(800);
-/// vcapture asks for the panels 2 to 4 times a second while they are on the screen.
+/// vcapture asks for the panels 2 to 4 times a second while they are on the screen, shading for the
+/// faces about once a second.
 const WATCHED: Duration = Duration::from_secs(3);
 
 /// What the operator wants. The engine follows every change of it.
@@ -47,8 +48,9 @@ pub struct Service {
     travel: Mutex<Travel>,
     /// When the engine said last what it is doing.
     published: Mutex<Instant>,
-    /// When somebody asked last for what is measured also while autofocus is off.
+    /// When somebody asked last for the panels, and for the faces also while autofocus is off.
     asked: Mutex<Option<Instant>>,
+    asked_faces: Mutex<Option<Instant>>,
     /// One change at a time.
     changing: Mutex<()>,
 }
@@ -68,6 +70,7 @@ impl Service {
             travel: Mutex::default(),
             published: Mutex::new(Instant::now()),
             asked: Mutex::default(),
+            asked_faces: Mutex::default(),
             changing: Mutex::new(()),
         })
     }
@@ -108,18 +111,24 @@ impl Service {
         self.wanted.borrow().state == PowerState::On
     }
 
-    /// Somebody reads the panels, or the faces also while autofocus is off.
+    /// Somebody reads the panels.
     pub fn watch(&self) {
-        *self.asked() = Some(Instant::now());
+        note_time(&self.asked);
     }
 
-    /// Pictures are measured also while autofocus is off.
+    /// Somebody has the panels on a screen.
     pub fn watched(&self) -> bool {
-        self.asked().is_some_and(|at| at.elapsed() < WATCHED)
+        lately(&self.asked)
     }
 
-    fn asked(&self) -> MutexGuard<'_, Option<Instant>> {
-        self.asked.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Somebody reads the faces also while autofocus is off.
+    pub fn watch_faces(&self) {
+        note_time(&self.asked_faces);
+    }
+
+    /// Somebody needs the faces also while autofocus is off.
+    pub fn faces_watched(&self) -> bool {
+        lately(&self.asked_faces)
     }
 
     fn published(&self) -> MutexGuard<'_, Instant> {
@@ -225,6 +234,15 @@ impl Service {
     }
 }
 
+fn note_time(asked: &Mutex<Option<Instant>>) {
+    *asked.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+}
+
+fn lately(asked: &Mutex<Option<Instant>>) -> bool {
+    let asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+    asked.is_some_and(|at| at.elapsed() < WATCHED)
+}
+
 type Shared = State<Arc<Service>>;
 
 pub fn router(service: Arc<Service>) -> Router {
@@ -282,7 +300,7 @@ struct Asked {
 
 async fn faces(State(service): Shared, Query(asked): Query<Asked>) -> Json<Shown> {
     if asked.always {
-        service.watch();
+        service.watch_faces();
     }
     Json(service.faces.shown(service.activity(), asked.always))
 }

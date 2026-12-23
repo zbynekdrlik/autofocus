@@ -348,13 +348,13 @@ async fn the_faces_are_shown_only_while_it_is_on() {
         call(&service, "GET", "/api/faces", None, "").await.body,
         nothing
     );
-    assert!(!service.watched(), "vcapture asks all the time");
+    assert!(!service.faces_watched(), "vcapture asks all the time");
 
     // Somebody needs them also while it is off (shading, #17).
     let mut always = call(&service, "GET", "/api/faces?always=true", None, "")
         .await
         .body;
-    assert!(service.watched());
+    assert!(service.faces_watched() && !service.watched());
     let age = always["ageMs"].take().as_u64().unwrap();
     assert!((100..600).contains(&age), "{age}");
     let squares = json!([

@@ -60,7 +60,9 @@ pub struct Shown {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
     pub picture: Size,
-    /// How old the picture is in which the faces were found. `None`: nobody has looked lately.
+    /// How old the picture is in which the faces were found. `None`: nobody has looked lately, or
+    /// autofocus is off and the request was not for that. While the followed face is seen, the
+    /// others may be up to a second older, and a `held` or `back` square may be from before too.
     #[serde(rename = "ageMs", skip_serializing_if = "Option::is_none")]
     pub age_ms: Option<u64>,
 }
