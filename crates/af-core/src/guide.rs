@@ -69,6 +69,8 @@ const RICHEST: f64 = 2.2;
 const HOME: f64 = 0.045;
 const HOME_SPREAD: f64 = 0.02;
 const HOME_UNSEEN_SPREAD: f64 = 0.03;
+/// The lens still stands where it was when it is this near to it.
+const SAME_PLACE: f64 = 0.002;
 /// Nobody comes nearer to the camera than with a face of this size.
 const NEAREST: f64 = 5.0;
 /// The place follows the sharp pictures in this time.
@@ -438,6 +440,8 @@ pub struct Guide {
     known: f64,
     /// The way of a search on which the face was gone.
     lost_on: Option<i32>,
+    /// Where the operator set the lens last. It holds over a break in the pictures.
+    by_hand: Option<f64>,
     /// The lens stood where nobody can be sharp, so only the usual place tells where to look.
     started_astray: bool,
     /// Time, shift and offset of the last moments. A zoom is noticed late, and what was learnt
@@ -503,6 +507,7 @@ impl Guide {
             zoom: Zoom::new(cfg.lens),
             known: 0.0,
             lost_on: None,
+            by_hand: None,
             started_astray: false,
             shifts: VecDeque::new(),
         }
@@ -513,6 +518,7 @@ impl Guide {
         self.take_over(focus);
         self.unsure = false;
         self.chosen = true;
+        self.by_hand = Some(focus);
         self.content = Some(Content {
             since: None,
             lost_since: None,
@@ -617,7 +623,12 @@ impl Guide {
         self.miss(now);
         // Switched on where nobody can be sharp, as the camera leaves its lens when it starts.
         // Where the operator set it, it stays: that may be something without a face.
-        let astray = !self.met && !self.chosen && !self.anybody_sharp_at(self.offset);
+        let by_hand = self.chosen
+            || self
+                .by_hand
+                .zip(self.lens.back())
+                .is_some_and(|(hand, lens)| (hand - lens.1).abs() < SAME_PLACE);
+        let astray = !self.met && !by_hand && !self.anybody_sharp_at(self.offset);
         if !self.on || !(turned_away || astray) && (!self.met || self.content.is_some()) {
             return None;
         }
@@ -785,6 +796,7 @@ impl Guide {
     pub fn forget_zoom(&mut self) {
         self.zoom = Zoom::new(self.cfg.lens);
         self.home = None;
+        self.by_hand = None;
     }
 
     /// Take a reading of the zoom. Call it for every picture, also without a face and while the
