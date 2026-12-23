@@ -114,6 +114,8 @@ pub struct Engine<L> {
     zoom: Option<f64>,
     /// When the last movement of the zoom was noticed.
     zoomed_at: Option<u64>,
+    /// The focal length before that zoom began.
+    zoomed_from: Option<f64>,
     /// Switched on, but the focus was not checked yet.
     fresh: bool,
     /// Another person was chosen since it was switched off, and the pilot has not been told.
@@ -166,6 +168,7 @@ impl<L: Lens> Engine<L> {
             ignored: false,
             zoom: None,
             zoomed_at: None,
+            zoomed_from: None,
             fresh: false,
             another: false,
             sharpness: None,
@@ -367,7 +370,17 @@ impl<L: Lens> Engine<L> {
             && !self.settled
             && let Some(focus) = self.focus
         {
-            let zoomed = self.zoom.zip(self.moved_from.1);
+            // A long zoom drags the lens along in several goes, and each may have looked like the
+            // beginning: what counts is the whole zoom.
+            let dragged = self
+                .zoomed_at
+                .is_some_and(|at| self.moved_first < at + DRIFTS_MS);
+            let from = if dragged {
+                self.zoomed_from
+            } else {
+                self.moved_from.1
+            };
+            let zoomed = self.zoom.zip(from);
             if zoomed.is_some_and(|(to, from)| (to - from).abs() > FAR_MM) {
                 tracing::info!(
                     focus,
@@ -428,6 +441,7 @@ impl<L: Lens> Engine<L> {
         if self.zoom.is_none() {
             // Switched on, maybe right after a zoom.
             self.zoomed_at = Some(now);
+            self.zoomed_from = Some(focal_length);
         }
         let from = *self.zoom.get_or_insert(focal_length);
         if (focal_length - from).abs() < ZOOMED_MM {
@@ -436,6 +450,7 @@ impl<L: Lens> Engine<L> {
         }
         if !self.just_zoomed(now) {
             self.untaken = None;
+            self.zoomed_from = Some(from);
         }
         self.zoom = Some(focal_length);
         self.zoomed_at = Some(now);
@@ -652,6 +667,7 @@ impl<L: Lens> Engine<L> {
     fn forget_zoom(&mut self) {
         self.zoom = None;
         self.zoomed_at = None;
+        self.zoomed_from = None;
     }
 
     fn start_over(&mut self) {
