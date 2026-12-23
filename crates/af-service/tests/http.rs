@@ -372,6 +372,9 @@ async fn the_faces_are_shown_only_while_it_is_on() {
         activity: Activity::NoFace,
         ..Report::default()
     });
+    // Saving the switch may take longer than faces are shown.
+    let taken = frame_tap::monotonic_ns() / 1_000_000 - 100;
+    service.faces().found(taken, &found, Some(1), None);
     let mut on = call(&service, "GET", "/api/faces", None, "").await.body;
     assert!(on["ageMs"].take().is_u64());
     assert_eq!(
