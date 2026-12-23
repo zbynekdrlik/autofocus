@@ -19,3 +19,5 @@ paths:
 - Without the noise estimate total blur passes for sharp: never compare raw gradients.
 - The recording and the logs of that test are in `~/.claude/work-products/autofocus-2026-12-22/` on dev1 (a person: never into the repository).
 - The width of the sharp range depends on the aperture: half width at 150 mm 0.013 to 0.023 on 20.12.2026, 0.009 on 22.12.2026. A search must not assume it: the guide learns it from the three places around a peak (`Scan::peak`, 1/sharpness is a parabola).
+- Lenses: the numbers of each are in `lens.rs`, chosen by the setting `lens`. The Canon EF 24-105 f/4L IS II (cam3) shifts its focus scale by up to 0.04 when it is sent to an end (0.0 or 1.0): a position in numbers is good only until then. Before measuring it touch 1.0, and never send it to 0.0. How its focus goes with the size of a face is only estimated (#11).
+- The Pocket 6K (software 8.6) answers a focus command after 5 ms with the commanded position, not with where the glass is, and tells no lens name.

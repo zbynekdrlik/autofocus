@@ -4,11 +4,13 @@
 //! the lens should move. Time is the capture time of the frame in milliseconds, on the same clock
 //! for every call.
 
+use crate::lens::Lens;
 use crate::peak::{Peak, find_peak};
 
 /// Tuning. Focus positions and distances are the camera's normalised `0..1`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Config {
+    pub lens: Lens,
     /// Distance of the two outer measurements from the middle one.
     pub probe: f64,
     /// Largest single move of the middle.
@@ -41,6 +43,7 @@ impl Default for Config {
     /// from a command to the picture was 65-104 ms.
     fn default() -> Self {
         Self {
+            lens: Lens::default(),
             probe: 0.004,
             max_step: 0.012,
             max_travel: 0.12,
@@ -233,7 +236,7 @@ impl Controller {
             wide: false,
             size: None,
             sharp: None,
-            size_gain: cfg.size_gain,
+            size_gain: cfg.lens.gain(cfg.size_gain),
             followed: 0,
             began: 0.0,
             check: false,
@@ -405,7 +408,7 @@ impl Controller {
             let grown = size / then - 1.0;
             if grown.abs() > LEARN_FROM {
                 let gain = (self.centre - focus) / grown;
-                let own = self.cfg.size_gain;
+                let own = self.cfg.lens.gain(self.cfg.size_gain);
                 let gain = gain.clamp((3.0 * own).min(own / 3.0), (3.0 * own).max(own / 3.0));
                 self.size_gain += LEARN_WEIGHT * (gain - self.size_gain);
             }
@@ -529,9 +532,10 @@ impl Controller {
 
     fn travel(&self, room: f64) -> (f64, f64) {
         let room = room.max(0.0);
+        let (near, far) = self.cfg.lens.ends();
         (
-            (self.anchor - room).clamp(0.0, 1.0),
-            (self.anchor + room).clamp(0.0, 1.0),
+            (self.anchor - room).clamp(near, far),
+            (self.anchor + room).clamp(near, far),
         )
     }
 

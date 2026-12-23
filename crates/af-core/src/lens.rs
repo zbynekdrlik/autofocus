@@ -1,4 +1,15 @@
-//! How this lens behaves when it is zoomed.
+//! How the lenses behave when they are zoomed. A new lens needs a value of [`Lens`] and its
+//! answers here.
+
+/// The lens on the camera. The camera does not always tell it, so it is a setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Lens {
+    /// LUMIX G VARIO 100-300 mm II on a Pocket 4K (cam5).
+    #[default]
+    Lumix100To300,
+    /// Canon EF 24-105 mm f/4L IS II on a Pocket 6K (cam3).
+    Canon24To105,
+}
 
 /// The lens of cam5 (100-300 mm), measured on 20.12.2026 on a still target at the distance of the
 /// pulpit: focal length, sharpest focus position after zooming in, and after zooming out. The zoom
@@ -11,6 +22,26 @@ const CURVE: [(f64, f64, f64); 6] = [
     (231.0, 0.8986, 0.9100),
     (290.0, 0.8954, 0.8954),
 ];
+/// The lens of cam3 (24-105 mm), measured on 23.12.2026 on a still scene after touching the far end:
+/// the mean of the middle of the picture, good to about 0.01. It has no play.
+const CANON_CURVE: [(f64, f64, f64); 5] = [
+    (24.0, 0.864, 0.864),
+    (35.0, 0.862, 0.862),
+    (50.0, 0.862, 0.862),
+    (70.0, 0.863, 0.863),
+    (105.0, 0.868, 0.868),
+];
+/// Half of its sharpness is lost at 0.0083 with 105 mm, and at 0.017, 0.033, 0.07 and 0.11 with 70,
+/// 50, 35 and 24 mm: the same power, and at the usual focal length this part of the other lens.
+const CANON_WIDTH: f64 = 0.29;
+/// Estimated from the two sharp ranges, not measured: the same way of a person moves its focus by
+/// this part of what it is on the other lens.
+const CANON_GAIN: f64 = 0.6;
+/// The sensor of the 6K is so many times wider, so a face is that much smaller in the picture.
+const CANON_SENSOR: f64 = 1.22;
+/// At either end the scale of the Canon shifts by up to 0.04, and every place that was learnt is
+/// wrong. Autofocus stays this far away from them.
+const CANON_ENDS: f64 = 0.02;
 /// The sharp range gets narrower with this power of the focal length: half of the sharpness was
 /// lost at 0.012 with 103 mm, 0.005 with 150 mm and 0.002 with 290 mm.
 const NARROWER: f64 = 1.8;
@@ -44,6 +75,7 @@ const TURNED_MM: f64 = 2.0;
 /// The zoom as it was read last, and where it came from.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Zoom {
+    lens: Lens,
     focal_length: Option<f64>,
     /// The farthest focal length in the direction of the last movement.
     turn: f64,
@@ -59,25 +91,79 @@ enum Direction {
     Out,
 }
 
-fn curve(mm: f64, direction: Direction) -> f64 {
+impl Lens {
+    fn points(self) -> &'static [(f64, f64, f64)] {
+        match self {
+            Self::Lumix100To300 => &CURVE,
+            Self::Canon24To105 => &CANON_CURVE,
+        }
+    }
+
+    /// Where autofocus may send the lens.
+    pub fn ends(self) -> (f64, f64) {
+        match self {
+            Self::Lumix100To300 => (0.0, 1.0),
+            Self::Canon24To105 => (CANON_ENDS, 1.0 - CANON_ENDS),
+        }
+    }
+
+    /// `gain`, which belongs to the LUMIX, for this lens.
+    pub fn gain(self, gain: f64) -> f64 {
+        match self {
+            Self::Lumix100To300 => gain,
+            Self::Canon24To105 => CANON_GAIN * gain,
+        }
+    }
+
+    /// [`by_size`] for this lens and its camera.
+    pub fn by_size(self, size: f64, gain: f64) -> f64 {
+        let size = match self {
+            Self::Lumix100To300 => size,
+            Self::Canon24To105 => CANON_SENSOR * size,
+        };
+        by_size(size, self.gain(gain))
+    }
+
+    /// How wide the sharp range is, compared with the LUMIX at the usual focal length.
+    fn width(self, mm: f64) -> f64 {
+        let width = (USUAL_MM / mm).powf(NARROWER);
+        match self {
+            Self::Lumix100To300 => width.clamp(0.2, 2.5),
+            Self::Canon24To105 => (CANON_WIDTH * width).clamp(0.4, 8.0),
+        }
+    }
+}
+
+fn curve(points: &[(f64, f64, f64)], mm: f64, direction: Direction) -> f64 {
     let at = |p: &(f64, f64, f64)| match direction {
         Direction::In => p.1,
         Direction::Out => p.2,
     };
-    let after = CURVE.partition_point(|p| p.0 < mm);
-    let (Some(b), Some(a)) = (CURVE.get(after), CURVE.get(after.wrapping_sub(1))) else {
-        let end = if after == 0 { 0 } else { CURVE.len() - 1 };
-        return at(&CURVE[end]);
+    let after = points.partition_point(|p| p.0 < mm);
+    let (Some(b), Some(a)) = (points.get(after), points.get(after.wrapping_sub(1))) else {
+        let end = if after == 0 { 0 } else { points.len() - 1 };
+        return at(&points[end]);
     };
     at(a) + (at(b) - at(a)) * (mm - a.0) / (b.0 - a.0)
 }
 
 impl Zoom {
+    pub fn new(lens: Lens) -> Self {
+        Self {
+            lens,
+            ..Self::default()
+        }
+    }
+
+    fn curve(&self, mm: f64, direction: Direction) -> f64 {
+        curve(self.lens.points(), mm, direction)
+    }
+
     /// Take a reading. Returns whether the focal length changed.
     pub fn read(&mut self, focal_length: f64) -> bool {
         let Some(old) = self.focal_length.replace(focal_length) else {
             self.turn = focal_length;
-            self.bias = -curve(focal_length, Direction::In);
+            self.bias = -self.curve(focal_length, Direction::In);
             return false;
         };
         let moved = focal_length - self.turn;
@@ -94,7 +180,7 @@ impl Zoom {
             };
             if self.direction.is_none() {
                 // The lens was on this curve all the time.
-                self.bias += curve(old, Direction::In) - curve(old, new);
+                self.bias += self.curve(old, Direction::In) - self.curve(old, new);
             }
             self.direction = Some(new);
             self.turn = focal_length;
@@ -108,17 +194,20 @@ impl Zoom {
     /// differences count.
     pub fn focus(&self) -> f64 {
         self.focal_length.map_or(0.0, |mm| {
-            curve(mm, self.direction.unwrap_or(Direction::In)) + self.bias
+            self.curve(mm, self.direction.unwrap_or(Direction::In)) + self.bias
         })
     }
 
     /// The lens position where a face of the usual size should be sharp. `None` for another lens
-    /// than the one that was measured.
+    /// than the one that was measured, and for one whose scale shifts.
     pub fn usual_place(&self) -> Option<f64> {
+        if self.lens != Lens::Lumix100To300 {
+            return None;
+        }
         let mm = self.focal_length.filter(|mm| (98.0..=305.0).contains(mm))?;
         let place = match self.direction {
-            Some(direction) => curve(mm, direction),
-            None => (curve(mm, Direction::In) + curve(mm, Direction::Out)) / 2.0,
+            Some(direction) => self.curve(mm, direction),
+            None => (self.curve(mm, Direction::In) + self.curve(mm, Direction::Out)) / 2.0,
         };
         Some(place + FACE)
     }
@@ -132,8 +221,7 @@ impl Zoom {
 
     /// How wide the sharp range is, compared with the usual focal length.
     pub fn width(&self) -> f64 {
-        self.focal_length
-            .map_or(1.0, |mm| (USUAL_MM / mm).powf(NARROWER).clamp(0.2, 2.5))
+        self.focal_length.map_or(1.0, |mm| self.lens.width(mm))
     }
 }
 

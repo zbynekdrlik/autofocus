@@ -7,12 +7,13 @@
 //! makes small test moves.
 
 use crate::controller::{Activity, Frame};
-use crate::lens::{Zoom, by_size};
+use crate::lens::{Lens, Zoom};
 use std::collections::VecDeque;
 
 /// Tuning. Focus positions and distances are the camera's normalised `0..1`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Config {
+    pub lens: Lens,
     /// Change of the sharp focus position when the face gets twice as big.
     pub size_gain: f64,
     /// Distance from the best position at which half of the sharpness is lost.
@@ -32,6 +33,7 @@ impl Default for Config {
     /// value asks for more certainty.
     fn default() -> Self {
         Self {
+            lens: Lens::default(),
             size_gain: -0.095,
             half_width: 0.015,
             max_travel: 0.12,
@@ -490,7 +492,7 @@ impl Guide {
             unsure: true,
             content: None,
             zoomed: false,
-            zoom: Zoom::default(),
+            zoom: Zoom::new(cfg.lens),
             shifts: VecDeque::new(),
         }
     }
@@ -646,7 +648,7 @@ impl Guide {
         }
         // Nobody knows how far away the person is now, but somewhere between far and very near.
         let next = self.home().map_or(next, |(home, reach, _)| {
-            let nearest = home + by_size(NEAREST, self.cfg.size_gain);
+            let nearest = home + self.cfg.lens.by_size(NEAREST, self.cfg.size_gain);
             next.clamp(nearest - reach, home + reach)
         });
         // A place is free of the zoom, so that it still holds after one.
@@ -736,7 +738,7 @@ impl Guide {
 
     /// The zoom may have moved unseen. Start over after this.
     pub fn forget_zoom(&mut self) {
-        self.zoom = Zoom::default();
+        self.zoom = Zoom::new(self.cfg.lens);
         self.home = None;
     }
 
@@ -796,7 +798,7 @@ impl Guide {
             }
         }
         let fresh = !self.sized;
-        let wanted = size.map_or(self.shift, |s| by_size(s, self.cfg.size_gain));
+        let wanted = size.map_or(self.shift, |s| self.cfg.lens.by_size(s, self.cfg.size_gain));
         if fresh && size.is_some() {
             // The lens stands where it stands: the offset takes what the size explains.
             self.sized = true;
@@ -1074,7 +1076,8 @@ impl Guide {
     }
 
     fn send(&mut self, now: u64, target: f64) -> Option<f64> {
-        let target = target.clamp(0.0, 1.0);
+        let (near, far) = self.cfg.lens.ends();
+        let target = target.clamp(near, far);
         let last = self.lens.back()?.1;
         let by = target - last;
         // Going on the same way is cheap, turning round is what the eye sees as pulsing.

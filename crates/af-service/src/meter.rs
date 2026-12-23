@@ -2,7 +2,7 @@
 //! best sharpness, which takes the operator's focus as sharp; the operator must see when it is not.
 
 use af_core::controller::Frame;
-use af_core::lens::Zoom;
+use af_core::lens::{Lens, Zoom};
 
 /// Weight of one picture in the shown sharpness.
 const WEIGHT: f64 = 0.25;
@@ -118,7 +118,7 @@ impl Meter {
     /// Take a picture while autofocus is off. What is sharp shows when the operator turns the focus
     /// through it: the picture gets much sharper and then much more blurred again. `lens`: its
     /// position when the picture was taken, if it is known.
-    pub fn read_by_hand(&mut self, now: u64, frame: &Frame, lens: Option<f64>) {
+    pub fn read_by_hand(&mut self, now: u64, frame: &Frame, lens: Option<f64>, kind: Lens) {
         let gone = self.gone_since.is_some_and(|since| now > since + GONE_MS);
         if gone || self.last.is_some_and(|last| now > last + UNSEEN_MS) {
             self.sharp = None;
@@ -136,7 +136,7 @@ impl Meter {
         });
         turn.quick += QUICK * (seen - turn.quick);
         let (quick, step) = (turn.quick, PEAK.ln());
-        let mut zoom = Zoom::default();
+        let mut zoom = Zoom::new(kind);
         zoom.read(frame.zoom.unwrap_or(150.0));
         let beyond = (BEYOND * zoom.width()).max(STEP);
         match &mut turn.top {

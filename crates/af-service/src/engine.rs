@@ -138,6 +138,8 @@ pub struct Engine<L> {
     moves: u64,
     /// The picture is so much older than the position that is read with it.
     delay_ms: u64,
+    /// Which lens is on the camera.
+    kind: af_core::lens::Lens,
     /// No picture could be read since then.
     unread_since: Option<u64>,
     problem: Option<String>,
@@ -183,6 +185,7 @@ impl<L: Lens> Engine<L> {
             turned: false,
             moves: 0,
             delay_ms: config.delay_ms,
+            kind: config.lens,
             problem: None,
             unread_since: None,
         }
@@ -212,6 +215,7 @@ impl<L: Lens> Engine<L> {
     pub fn set_config(&mut self, config: controller::Config) {
         self.pilot = Pilot::new(config);
         self.delay_ms = config.delay_ms;
+        self.kind = config.lens;
         self.meter = Meter::default();
         self.start_over();
     }
@@ -311,7 +315,7 @@ impl<L: Lens> Engine<L> {
                         self.look_at_lens(now);
                     }
                     self.meter
-                        .read_by_hand(now, &frame, self.lens_in_picture(now));
+                        .read_by_hand(now, &frame, self.lens_in_picture(now), self.kind);
                 }
                 // The operator sees a back, and only a face shows how sharp it can be.
                 Sight::Back(_) | Sight::NoFace { .. } => self.meter.no_face(now),
