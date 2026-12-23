@@ -68,7 +68,6 @@ const RICHEST: f64 = 2.2;
 /// nearer. Before that place was seen, only the lens tells it.
 const HOME: f64 = 0.045;
 const HOME_SPREAD: f64 = 0.02;
-const HOME_UNSEEN: f64 = 0.06;
 const HOME_UNSEEN_SPREAD: f64 = 0.03;
 /// Nobody comes nearer to the camera than with a face of this size.
 const NEAREST: f64 = 5.0;
@@ -437,6 +436,8 @@ pub struct Guide {
     zoom: Zoom,
     /// The place where the person is sharp is known this well, in focus units.
     known: f64,
+    /// The way of a search on which the face was gone.
+    lost_on: Option<i32>,
     /// Time, shift and offset of the last moments. A zoom is noticed late, and what was learnt
     /// meanwhile is wrong.
     shifts: VecDeque<(u64, f64, f64)>,
@@ -499,6 +500,7 @@ impl Guide {
             zoomed: false,
             zoom: Zoom::new(cfg.lens),
             known: 0.0,
+            lost_on: None,
             shifts: VecDeque::new(),
         }
     }
@@ -609,9 +611,15 @@ impl Guide {
         // Turned by hand until the face was gone: nobody wants that for long.
         let turned_away = self.content.is_some_and(|c| c.had_face) && self.places.sharp.is_some();
         self.miss(now);
-        if !self.on || !turned_away && (!self.met || self.content.is_some()) {
+        // Switched on where nobody can be sharp, as the camera leaves its lens when it starts.
+        let astray = !self.met && !self.anybody_sharp_at(self.offset);
+        if !self.on || !(turned_away || astray) && (!self.met || self.content.is_some()) {
             return None;
         }
+        let usual = self
+            .zoom
+            .usual_place()
+            .map(|place| place - self.zoom.focus());
         let coarser = self.zoom.coarser();
         let Some(blind) = &mut self.blind else {
             self.blind = Some(Blind {
@@ -623,9 +631,10 @@ impl Guide {
             return None;
         };
         if blind.order.is_empty() {
-            let sharp = detail.map_or(!turned_away, |d| {
-                (d.max(LEAST) * coarser).ln() > self.best + LOST.ln()
-            });
+            let sharp = !astray
+                && detail.map_or(!turned_away, |d| {
+                    (d.max(LEAST) * coarser).ln() > self.best + LOST.ln()
+                });
             blind.blurred = if sharp { 0 } else { blind.blurred + 1 };
             let ready =
                 now.saturating_sub(blind.since) >= blind.wait_ms && blind.blurred >= BLIND_PICTURES;
@@ -635,6 +644,9 @@ impl Guide {
             if turned_away {
                 (self.content, self.chosen, self.met) = (None, false, true);
                 self.places.last = self.places.sharp;
+            } else if astray {
+                (self.content, self.chosen, self.met) = (None, false, true);
+                self.places.last = usual;
             }
             let half_width = self.cfg.half_width * self.zoom.width();
             blind.order = self.places.in_order(BLIND_APART * half_width);
@@ -643,7 +655,10 @@ impl Guide {
             blind.order.splice(0..0, self.places.last);
             blind.since = now;
             // `drop_scan`, while `blind` is borrowed.
-            self.stranger |= self.scan.take().is_some_and(|scan| scan.first);
+            if let Some(scan) = self.scan.take() {
+                self.stranger |= scan.first;
+                self.lost_on = Some(scan.way);
+            }
         } else if now.saturating_sub(blind.since) < self.cfg.delay_ms + BLIND_PLACE_MS {
             return None;
         }
@@ -732,7 +747,18 @@ impl Guide {
             return Some((home, HOME.max(self.known), HOME_SPREAD));
         }
         let place = self.zoom.usual_place()? - self.zoom.focus();
-        Some((place, HOME_UNSEEN, HOME_UNSEEN_SPREAD))
+        let reach = self.cfg.lens.unseen();
+        Some((place, reach, HOME_UNSEEN_SPREAD))
+    }
+
+    /// Whether a face of any size could be sharp at this offset. Also if nobody knows.
+    fn anybody_sharp_at(&self, offset: f64) -> bool {
+        let Some(place) = self.zoom.usual_place() else {
+            return true;
+        };
+        let (usual, reach) = (place - self.zoom.focus(), self.cfg.lens.unseen());
+        let nearest = usual + self.cfg.lens.by_size(NEAREST, self.cfg.size_gain);
+        (nearest - reach..=usual + reach).contains(&offset)
     }
 
     /// The nearest offset where a face can be sharp.
@@ -1021,6 +1047,8 @@ impl Guide {
             Some((home, _, _)) if home < middle => -1,
             _ => 1,
         });
+        // That way the face got lost before.
+        let way = self.lost_on.take().map_or(way, |lost| -lost);
         self.unsure = true;
         self.soft_since = None;
         self.scan = Some(Scan::new(now, middle, way, look));
