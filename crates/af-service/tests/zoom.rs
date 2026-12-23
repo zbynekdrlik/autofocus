@@ -134,7 +134,10 @@ impl Rig {
         let mut real = Zoom::new(on_camera);
         real.read(mm);
         let lens = Rc::new(Focus::default());
-        lens.set(START);
+        lens.set(match on_camera {
+            lens::Lens::Canon24To105Reduced => 0.95,
+            _ => START,
+        });
         lens.deaf.set(600);
         lens.drift.set(0.00024);
         let mut engine = Engine::new(Handle(lens.clone()), config);
@@ -171,6 +174,7 @@ impl Rig {
             * match self.on_camera {
                 lens::Lens::Lumix100To300 => 0.015 * (150.0 / self.mm).powf(1.8),
                 lens::Lens::Canon24To105 => 0.0083 * (105.0 / self.mm).powf(1.8),
+                lens::Lens::Canon24To105Reduced => 0.0113 * (67.0 / self.mm).powf(1.8),
             }
     }
 
@@ -178,7 +182,7 @@ impl Rig {
     /// better than that.
     fn curve_error(&self) -> f64 {
         match self.on_camera {
-            lens::Lens::Lumix100To300 => 0.0,
+            lens::Lens::Lumix100To300 | lens::Lens::Canon24To105Reduced => 0.0,
             lens::Lens::Canon24To105 => 0.005 * ((self.mm - 70.0) / 35.0).max(0.0),
         }
     }
@@ -187,11 +191,21 @@ impl Rig {
     fn reach(&self) -> f64 {
         match self.on_camera {
             lens::Lens::Lumix100To300 => 0.095,
-            lens::Lens::Canon24To105 => 0.057,
+            lens::Lens::Canon24To105 | lens::Lens::Canon24To105Reduced => 0.057,
         }
     }
 
     fn best(&self) -> f64 {
+        if self.on_camera == lens::Lens::Canon24To105Reduced {
+            // Measured down to 45 mm, at 32 mm estimated from how it rose up to the end. The lens
+            // ends at 1.0.
+            let far = match self.mm {
+                mm if mm > 45.0 => 1.0 - 0.014 * (mm - 45.0) / 22.0,
+                mm => 1.0 + 0.0023 * (45.0 - mm),
+            };
+            let near = self.reach() * self.nearer / (1.0 + 0.73 * self.nearer.max(0.0));
+            return (far + self.offset - near).min(1.0);
+        }
         // The error grows with the way from 150 mm.
         START + self.offset + self.real.focus() + self.curve_error()
             - self.reach() * self.nearer / (1.0 + 0.73 * self.nearer.max(0.0))
@@ -224,7 +238,7 @@ impl Rig {
             self.read = (mm, self.now, changed);
         }
         let usual = match self.on_camera {
-            lens::Lens::Lumix100To300 => 1.3,
+            lens::Lens::Lumix100To300 | lens::Lens::Canon24To105Reduced => 1.3,
             // The sensor is wider.
             lens::Lens::Canon24To105 => 1.3 / 1.22,
         };
@@ -362,6 +376,49 @@ fn once_the_place_is_known_a_long_zoom_is_searched_no_farther_than_usual() {
         farthest = farthest.max((rig.lens.get() - from).abs());
     }
     assert!((0.02..0.05).contains(&farthest), "{farthest:.3}");
+}
+
+#[test]
+fn a_person_stays_sharp_with_the_reduced_canon_of_cam2() {
+    let config = Config {
+        lens: lens::Lens::Canon24To105Reduced,
+        ..Config::default()
+    };
+    let (mut sharp, mut all, mut high) = (0, 0, 0.0_f64);
+    let mut blurred = Vec::new();
+    for (from, to) in [
+        (67.0, 45.0),
+        (45.0, 67.0),
+        (32.0, 67.0),
+        (67.0, 15.0),
+        (15.0, 67.0),
+    ] {
+        for phase in 0..8 {
+            let nearer = 0.1 * f64::from(phase % 4);
+            let mut rig = Rig::on(lens::Lens::Canon24To105Reduced, from, 0.0, config, 0);
+            rig.run(phase as u64 * 66);
+            for go in 0..240 {
+                rig.nearer = nearer + 0.2 * (f64::from(go) / 20.0).sin();
+                if go == 120 {
+                    rig.zoom_to(to, 1500);
+                }
+                rig.run(66);
+                high = high.max(rig.lens.get());
+                all += 1;
+                sharp += i32::from(rig.away() < 0.5);
+            }
+            rig.nearer = nearer;
+            rig.run(8000);
+            if rig.away() > 0.5 {
+                blurred.push(format!("{from}-{to} {nearer}: {:.1}", rig.away()));
+            }
+        }
+    }
+    let share = f64::from(sharp) / f64::from(all);
+    println!("reduced Canon {share:.3}, lens up to {high:.3}");
+    assert!(blurred.is_empty(), "{blurred:#?}");
+    assert!(share > 0.85, "{share:.3}");
+    assert!((0.99..=1.0).contains(&high), "{high}");
 }
 
 #[test]

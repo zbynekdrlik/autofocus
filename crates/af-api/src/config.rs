@@ -41,6 +41,8 @@ pub enum Lens {
     Lumix100To300,
     #[serde(rename = "canon_24_105")]
     Canon24To105,
+    #[serde(rename = "canon_24_105_speed_booster")]
+    Canon24To105Reduced,
 }
 
 impl From<Lens> for lens::Lens {
@@ -48,6 +50,7 @@ impl From<Lens> for lens::Lens {
         match lens {
             Lens::Lumix100To300 => Self::Lumix100To300,
             Lens::Canon24To105 => Self::Canon24To105,
+            Lens::Canon24To105Reduced => Self::Canon24To105Reduced,
         }
     }
 }
@@ -142,7 +145,7 @@ impl Config {
             "type": "object",
             "title": "Autofocus",
             "properties": {
-                "lens": {"type": "string", "title": "Lens", "enum": [Lens::Lumix100To300, Lens::Canon24To105]},
+                "lens": {"type": "string", "title": "Lens", "enum": [Lens::Lumix100To300, Lens::Canon24To105, Lens::Canon24To105Reduced]},
                 "follow_face": {"type": "boolean", "title": "Follow the face"},
                 "area": {
                     "type": "object",
@@ -208,9 +211,18 @@ mod tests {
         assert_eq!(told("{}").unwrap(), lens::Lens::Lumix100To300);
         let canon = told(r#"{"lens": "canon_24_105"}"#).unwrap();
         assert_eq!(canon, lens::Lens::Canon24To105);
+        let reduced = told(r#"{"lens": "canon_24_105_speed_booster"}"#).unwrap();
+        assert_eq!(reduced, lens::Lens::Canon24To105Reduced);
         assert!(told(r#"{"lens": "another"}"#).is_err());
         let names = &Config::schema()["properties"]["lens"]["enum"];
-        assert_eq!(names, &json!(["lumix_100_300", "canon_24_105"]));
+        assert_eq!(
+            names,
+            &json!([
+                "lumix_100_300",
+                "canon_24_105",
+                "canon_24_105_speed_booster"
+            ])
+        );
     }
 
     #[test]
