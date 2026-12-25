@@ -419,6 +419,8 @@ pub struct Guide {
     gone: Option<f64>,
     /// The offset when they turned away: the size of a body is less exact than that of a face.
     face_offset: f64,
+    /// Turned away they were found at another place, so that offset says nothing any more.
+    moved_on: bool,
     /// Searches in vain, in a row.
     in_vain: u32,
     /// The operator chose the last focus, so what counts as sharp may be blurred.
@@ -501,6 +503,7 @@ impl Guide {
             back: false,
             gone: None,
             face_offset: 0.0,
+            moved_on: false,
             in_vain: 0,
             chosen: false,
             stranger: false,
@@ -586,6 +589,7 @@ impl Guide {
         self.lens = VecDeque::from([(0, focus)]);
         self.sized = false;
         self.back = false;
+        self.moved_on = false;
         self.in_vain = 0;
         self.has_looked = false;
         self.chosen = false;
@@ -614,6 +618,11 @@ impl Guide {
         if self.on && zooming {
             return self.zoom(now);
         }
+        if self.on
+            && let Some(look) = self.cut_look()
+        {
+            return self.end_look(now, &look);
+        }
         self.last = None;
         self.miss(now);
         if self.scan.is_some() {
@@ -631,6 +640,11 @@ impl Guide {
         if self.on && zooming {
             self.blind = None;
             return self.zoom(now);
+        }
+        if self.on
+            && let Some(look) = self.cut_look()
+        {
+            return self.end_look(now, &look);
         }
         // Turned by hand until the face was gone: nobody wants that for long.
         let turned_away = self.content.is_some_and(|c| c.had_face) && self.places.sharp.is_some();
@@ -874,8 +888,11 @@ impl Guide {
     fn turn(&mut self, back: bool) {
         if std::mem::replace(&mut self.back, back) != back {
             // Two ways to measure do not fit into one estimate.
+            let moved_on = std::mem::take(&mut self.moved_on);
             if back {
                 self.face_offset = self.offset;
+            } else if moved_on {
+                self.sharp_offset = self.offset;
             } else if self.known > HOME {
                 // Zoomed in meanwhile from a wide picture: the place from before was a guess, and
                 // the long blur says nothing about how sharp this face gets.
@@ -1007,6 +1024,7 @@ impl Guide {
             self.forget();
             self.offset = self.possible(lens - rest);
             self.sharp_offset = self.offset;
+            self.moved_on = self.back;
             self.lost_on = Some(if from < lens { -1 } else { 1 });
             return self.search(now, self.offset, false);
         }
@@ -1020,11 +1038,10 @@ impl Guide {
             }
             return target;
         }
-        let cut = std::mem::take(&mut self.cut);
+        if let Some(look) = self.cut_look() {
+            return self.end_look(now, &look);
+        }
         if let Some(scan) = self.scan.take() {
-            if cut && scan.look && !scan.first {
-                return self.end_look(now, &scan);
-            }
             return self.scan(now, scan, seen, shift);
         }
         if now < self.settled_at && self.settled_at - now < 1000 && self.content.is_none() {
@@ -1107,6 +1124,12 @@ impl Guide {
     /// Break a search off. The first look at another person is made again later.
     fn drop_scan(&mut self) {
         self.stranger |= self.scan.take().is_some_and(|scan| scan.first);
+    }
+
+    /// The look beside that a cut to this camera ends, if there is one.
+    fn cut_look(&mut self) -> Option<Scan> {
+        let cut = std::mem::take(&mut self.cut);
+        self.scan.take_if(|scan| cut && scan.look && !scan.first)
     }
 
     /// The look beside is over before its end: to the sharpest place it has seen.
