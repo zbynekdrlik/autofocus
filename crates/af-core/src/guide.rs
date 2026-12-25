@@ -6,7 +6,7 @@
 //! that follow the person tell this by themselves. Only when they do not tell enough, the lens
 //! makes small test moves.
 
-use crate::controller::{Activity, Frame};
+use crate::controller::{Activity, Frame, OnAir};
 use crate::lens::{Lens, Zoom};
 use std::collections::VecDeque;
 
@@ -692,6 +692,9 @@ impl Guide {
         // A place is free of the zoom, so that it still holds after one.
         self.send(now, next + self.zoom.focus())
     }
+
+    /// Who sees the picture from now on.
+    pub fn on_air(&mut self, _on_air: OnAir) {}
 
     pub fn disable(&mut self) {
         self.on = false;

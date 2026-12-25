@@ -147,6 +147,19 @@ enum State {
     },
 }
 
+/// Who sees the picture of this camera now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OnAir {
+    /// Nobody tells it.
+    #[default]
+    Unknown,
+    /// Everybody.
+    Program,
+    /// It is the next one.
+    Preview,
+    No,
+}
+
 /// What autofocus is doing, for the status display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Activity {

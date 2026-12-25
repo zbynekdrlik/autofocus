@@ -48,6 +48,7 @@ pub fn run<F: Frames>(
             at.elapsed() >= REPORT_EVERY
                 || (old.activity, &old.problem) != (report.activity, &report.problem)
         });
+        engine.set_on_air(service.on_air());
         if due {
             service.publish(report.clone());
             shown = Some((Instant::now(), report));

@@ -3,9 +3,11 @@
 use crate::faces::{Faces, Shown};
 use crate::panels::{self, Travel, View};
 use crate::store::Store;
+use crate::tally::Tally;
 use crate::tap::FocalLength;
 use af_api::config::Config;
 use af_api::{Activity, Report};
+use af_core::controller::OnAir;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -44,6 +46,7 @@ pub struct Service {
     report: watch::Sender<Report>,
     /// What does not work beside the engine, by its source.
     notes: watch::Sender<BTreeMap<&'static str, String>>,
+    tally: watch::Sender<Tally>,
     faces: Faces,
     focal_length: FocalLength,
     travel: Mutex<Travel>,
@@ -68,6 +71,7 @@ impl Service {
             wanted: watch::Sender::new(wanted),
             report: watch::Sender::new(Report::default()),
             notes: watch::Sender::default(),
+            tally: watch::Sender::default(),
             faces: Faces::default(),
             focal_length: FocalLength::default(),
             travel: Mutex::default(),
@@ -77,6 +81,25 @@ impl Service {
             hfr_switches: AtomicBool::default(),
             changing: Mutex::new(()),
         })
+    }
+
+    /// The name of this camera.
+    pub fn camera(&self) -> &str {
+        &self.machine.name
+    }
+
+    /// Who sees the picture of this camera.
+    pub fn on_air(&self) -> OnAir {
+        self.tally.borrow().on_air
+    }
+
+    /// From [`crate::tally`]: what vswitcher says, or why nobody knows.
+    pub fn set_tally(&self, tally: Tally) {
+        self.tally.send_if_modified(|old| {
+            let changed = *old != tally;
+            *old = tally;
+            changed
+        });
     }
 
     /// The faces in the picture, and the button that picks the next one.

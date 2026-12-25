@@ -1,7 +1,7 @@
 //! Chooses who steers: with the face size the [`Guide`], otherwise the [`Controller`], which has
 //! to search.
 
-use af_core::controller::{Activity, Config, Controller, Frame};
+use af_core::controller::{Activity, Config, Controller, Frame, OnAir};
 use af_core::guide::{self, Guide};
 
 pub struct Pilot {
@@ -85,6 +85,11 @@ impl Pilot {
     fn hold_anchor(&mut self) {
         self.guide.set_anchor(self.anchor);
         self.controller.set_anchor(self.anchor);
+    }
+
+    /// Who sees the picture from now on. Only the guide knows how to be careful.
+    pub fn on_air(&mut self, on_air: OnAir) {
+        self.guide.on_air(on_air);
     }
 
     /// Take a reading of the zoom, whoever steers.

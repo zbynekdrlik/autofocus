@@ -1,7 +1,7 @@
 //! The whole engine on a lens that loses the focus when it is zoomed, with the play that was
 //! measured on cam5, read as slowly as the relay does.
 
-use af_core::controller::{Config, Frame};
+use af_core::controller::{Config, Frame, OnAir};
 use af_core::lens::{self, Zoom};
 use af_service::engine::{Engine, Lens};
 use af_service::eye::Sight;
@@ -2416,4 +2416,135 @@ fn a_person_seen_far_from_the_usual_place_of_the_canon_gets_sharp() {
         }
     }
     assert!(blurred.is_empty(), "{} {blurred:#?}", blurred.len());
+}
+
+/// How far the lens went from here, in widths, and when it first went farther than a test move.
+fn wanders(rig: &mut Rig, ms: u64) -> (f64, Option<u64>) {
+    let (from, began) = (rig.lens.get(), rig.now);
+    let (mut most, mut first) = (0.0, None);
+    while rig.now < began + ms {
+        rig.frame();
+        let by = (rig.lens.get() - from).abs() / rig.width();
+        if by > 0.5 {
+            first.get_or_insert(rig.now - began);
+        }
+        most = f64::max(most, by);
+    }
+    (most, first)
+}
+
+/// A sharp person, who then shows less detail at the same place.
+fn soft(on_air: OnAir, detail: f64) -> Rig {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.run(6000);
+    rig.engine.set_on_air(on_air);
+    rig.run(1000);
+    rig.detail = detail;
+    rig
+}
+
+#[test]
+fn on_air_a_little_softness_is_no_reason_to_look_beside() {
+    for on_air in [OnAir::Unknown, OnAir::No] {
+        let (most, _) = wanders(&mut soft(on_air, 0.7), 8000);
+        assert!(most > 0.5, "{on_air:?}: {most:.2}, so this tests nothing");
+    }
+    let (most, _) = wanders(&mut soft(OnAir::Program, 0.7), 20_000);
+    assert!(most <= 0.5, "{most:.2} widths");
+}
+
+#[test]
+fn on_air_a_blur_is_still_repaired() {
+    for off in [-2.5, -2.0, -1.3, 1.3, 2.0, 2.5] {
+        let mut rig = soft(OnAir::Program, 1.0);
+        rig.offset += off * rig.width();
+        rig.run(10_000);
+        assert!(rig.away() < 0.6, "{off}: {:.2} away", rig.away());
+    }
+}
+
+#[test]
+fn a_look_beside_ends_when_the_camera_goes_on_air() {
+    let mut rig = soft(OnAir::Preview, 0.7);
+    let from = rig.lens.get();
+    while (rig.lens.get() - from).abs() < 0.5 * rig.width() {
+        rig.frame();
+        assert!(rig.now < 30_000, "it never looks");
+    }
+    rig.engine.set_on_air(OnAir::Program);
+    rig.run(200);
+    assert!(rig.away() < 0.5, "{:.2} away", rig.away());
+    let (most, _) = wanders(&mut rig, 5000);
+    assert!(most <= 0.5, "{most:.2} widths");
+}
+
+#[test]
+fn in_preview_it_looks_sooner() {
+    let when = |on_air| wanders(&mut soft(on_air, 0.7), 8000).1.unwrap();
+    let (preview, other) = (when(OnAir::Preview), when(OnAir::No));
+    assert!(preview + 700 < other, "{preview} ms, else {other} ms");
+}
+
+/// When the lens first looks around for a person who is too blurred to be found.
+fn looks_around(on_air: OnAir) -> u64 {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.run(6000);
+    rig.engine.set_on_air(on_air);
+    rig.vanishes = 1.5;
+    rig.offset -= 3.0 * rig.width();
+    let first = wanders(&mut rig, 20_000).1.unwrap();
+    rig.run(12_000);
+    assert!(rig.away() < 0.6, "{on_air:?}: {:.2} away", rig.away());
+    first
+}
+
+#[test]
+fn without_a_face_it_looks_around_late_on_air_and_soon_in_preview() {
+    let (unknown, no) = (looks_around(OnAir::Unknown), looks_around(OnAir::No));
+    assert_eq!(unknown, no);
+    assert!((4000..5000).contains(&no), "{no} ms");
+    let program = looks_around(OnAir::Program);
+    assert!((10_000..11_000).contains(&program), "{program} ms");
+    let preview = looks_around(OnAir::Preview);
+    assert!(preview < 2500, "{preview} ms");
+}
+
+#[test]
+fn coming_to_preview_a_long_wait_is_over() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.run(6000);
+    // Nobody is there and everything is blurred, so it waits longer and longer.
+    rig.vanishes = 1.5;
+    rig.offset += 30.0 * rig.width();
+    rig.run(90_000);
+    rig.offset = -3.0 * rig.width();
+    rig.engine.set_on_air(OnAir::Preview);
+    rig.run(8000);
+    assert!(rig.away() < 0.6, "{:.2} away", rig.away());
+}
+
+#[test]
+fn new_settings_do_not_forget_who_sees_the_camera() {
+    let mut rig = soft(OnAir::Program, 1.0);
+    rig.engine.set_config(Config::default());
+    rig.run(6000);
+    rig.detail = 0.7;
+    let (most, _) = wanders(&mut rig, 10_000);
+    assert!(most <= 0.5, "{most:.2} widths");
+}
+
+#[test]
+fn a_person_found_by_looking_around_is_kept() {
+    // The lens went back to the old place at once, lost the face there and began again, every 4 s.
+    for vanishes in [1.0, 1.5, 2.0] {
+        for off in [-3.0, -2.5, 2.5] {
+            let mut rig = Rig::new(150.0, 0.0);
+            rig.run(6000);
+            rig.vanishes = vanishes;
+            rig.offset += off * rig.width();
+            rig.run(9000);
+            let case = format!("{vanishes} {off}");
+            assert!(rig.away() < 0.6, "{case}: {:.2} away", rig.away());
+        }
+    }
 }
