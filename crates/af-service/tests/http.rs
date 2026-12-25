@@ -103,6 +103,9 @@ async fn the_status_follows_the_contract() {
             "state": "off",
             "switchable": true,
             "autofocus": {"activity": "off", "focus": null, "sharpness": null, "quality": null, "turned": false, "moves": 0, "problem": null},
+            "on_air": null,
+            "links": [{"id": "vswitcher", "to": "strih", "kind": "tally", "direction": "up",
+                "state": "off", "health": "ok", "problems": []}],
         })
     );
 }

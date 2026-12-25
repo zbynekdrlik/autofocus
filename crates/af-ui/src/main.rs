@@ -21,6 +21,9 @@ struct Status {
     machine: Machine,
     problems: Vec<String>,
     autofocus: Report,
+    /// `None` while nobody tells it.
+    #[serde(default)]
+    on_air: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -122,6 +125,15 @@ fn describe(status: Option<&Status>) -> (&'static str, &'static str) {
     }
 }
 
+fn seen_by(on_air: Option<&str>) -> &'static str {
+    match on_air {
+        Some("program") => "Kamera je vo vysielaní",
+        Some("preview") => "Kamera je v náhľade",
+        Some(_) => "Kamera nie je vo vysielaní",
+        None => "Nevie, či je kamera vo vysielaní",
+    }
+}
+
 #[component]
 fn App() -> impl IntoView {
     let status = RwSignal::new(None::<Status>);
@@ -172,6 +184,11 @@ fn App() -> impl IntoView {
             <p id="activity" class=move || status.with(|s| describe(s.as_ref()).0) aria-live="polite">
                 {move || status.with(|s| describe(s.as_ref()).1)}
             </p>
+            <Show when=move || status.with(Option::is_some)>
+                <p id="on-air" class="soft">
+                    {move || status.with(|s| seen_by(s.as_ref().and_then(|s| s.on_air.as_deref())))}
+                </p>
+            </Show>
             <Show when=move || problem().is_some()>
                 <p id="problem">{problem}</p>
             </Show>

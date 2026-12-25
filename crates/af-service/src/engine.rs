@@ -4,7 +4,7 @@ use crate::eye::Sight;
 use crate::meter::Meter;
 use crate::pilot::Pilot;
 use af_api::{Activity, Report};
-use af_core::controller;
+use af_core::controller::{self, OnAir};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -82,6 +82,7 @@ const MOVED: f64 = 0.0015;
 pub struct Engine<L> {
     lens: L,
     pilot: Pilot,
+    on_air: OnAir,
     on: bool,
     focus: Option<f64>,
     /// The position as it was read last, and how often in a row the lens has not gone where it was
@@ -159,6 +160,7 @@ impl<L: Lens> Engine<L> {
         Self {
             lens,
             pilot: Pilot::new(config),
+            on_air: OnAir::default(),
             on: false,
             focus: None,
             real: None,
@@ -227,10 +229,20 @@ impl<L: Lens> Engine<L> {
     /// Take new settings. The region may have changed too, so autofocus starts over.
     pub fn set_config(&mut self, config: controller::Config) {
         self.pilot = Pilot::new(config);
+        self.pilot.on_air(self.on_air);
         self.delay_ms = config.delay_ms;
         self.kind = config.lens;
         self.meter = Meter::default();
         self.start_over();
+    }
+
+    /// Who sees the picture from now on.
+    pub fn set_on_air(&mut self, on_air: OnAir) {
+        let before = std::mem::replace(&mut self.on_air, on_air);
+        if before != on_air {
+            tracing::info!(?before, now = ?on_air, "who sees this camera");
+            self.pilot.on_air(on_air);
+        }
     }
 
     /// While it is off: read where the operator has turned the lens.

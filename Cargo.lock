@@ -20,7 +20,7 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "af-api"
-version = "0.9.10"
+version = "1.0.0"
 dependencies = [
  "af-core",
  "serde",
@@ -29,11 +29,11 @@ dependencies = [
 
 [[package]]
 name = "af-core"
-version = "0.9.10"
+version = "1.0.0"
 
 [[package]]
 name = "af-face"
-version = "0.9.10"
+version = "1.0.0"
 dependencies = [
  "af-core",
  "tract-onnx",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "af-service"
-version = "0.9.10"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "af-api",
@@ -50,11 +50,13 @@ dependencies = [
  "axum",
  "clap",
  "frame-tap",
+ "futures-util",
  "rig-service",
  "rust-embed",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "tracing",
  "tracing-subscriber",
@@ -626,8 +628,8 @@ dependencies = [
 
 [[package]]
 name = "frame-tap"
-version = "1.9.18"
-source = "git+https://github.com/zbynekdrlik/vstack?tag=v1.9.18#81b2d214d38fd25294bc2a427e48d28a473397c7"
+version = "2.0.0"
+source = "git+https://github.com/zbynekdrlik/vstack?tag=v2.0.0#282d342952f9e0f7ecb666bea64d8a54bf0be667"
 dependencies = [
  "rustix",
  "tracing",
@@ -1493,8 +1495,8 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rig-service"
-version = "1.9.18"
-source = "git+https://github.com/zbynekdrlik/vstack?tag=v1.9.18#81b2d214d38fd25294bc2a427e48d28a473397c7"
+version = "2.0.0"
+source = "git+https://github.com/zbynekdrlik/vstack?tag=v2.0.0#282d342952f9e0f7ecb666bea64d8a54bf0be667"
 dependencies = [
  "serde",
  "serde_json",

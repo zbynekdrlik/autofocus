@@ -2,12 +2,13 @@
 
 use af_api::Activity;
 use af_api::config::Config;
-use af_core::controller::Frame;
+use af_core::controller::{Frame, OnAir};
 use af_service::api::{Service, Wanted};
 use af_service::engine::Lens;
 use af_service::eye::Sight;
 use af_service::runner::{Frames, run};
 use af_service::store::Store;
+use af_service::tally::Tally;
 use rig_service::{Machine, PowerState};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,8 +27,11 @@ struct World {
     /// The zoom is known, so the face has a size and a percentage.
     sized: AtomicBool,
     pressed: AtomicBool,
-    /// How far the lens is from the sharp place.
+    /// How far the lens is from the sharp place, and how far it was at most.
     away: Mutex<f64>,
+    most: Mutex<f64>,
+    /// The face shows less detail than it did.
+    dull: AtomicBool,
     config: Mutex<Option<Config>>,
 }
 
@@ -61,7 +65,12 @@ impl Frames for Source {
         let away = *self.0.away.lock().unwrap();
         let frame = Frame {
             sharpness: if sized {
-                20.0 / (1.0 + (away / 0.0129).powi(2))
+                let detail = if self.0.dull.load(Ordering::SeqCst) {
+                    15.0
+                } else {
+                    20.0
+                };
+                detail / (1.0 + (away / 0.015).powi(2))
             } else {
                 780.0
             },
@@ -89,6 +98,8 @@ impl Lens for Focus {
     fn move_to(&self, to: f64) -> Result<(), String> {
         if self.0.sized.load(Ordering::SeqCst) {
             *self.0.away.lock().unwrap() = to - SHARP;
+            let mut most = self.0.most.lock().unwrap();
+            *most = most.max((to - SHARP).abs());
         }
         Ok(())
     }
@@ -189,4 +200,49 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
     .await
     .unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_sees_the_camera_reaches_the_lens() {
+    // A little soft: the lens looks beside, but not while everybody sees it.
+    let dir = std::env::temp_dir().join(format!("af-runner-on-air-{}", std::process::id()));
+    let machine = Machine {
+        name: "cam5".into(),
+        addresses: vec![],
+    };
+    let wanted = Wanted {
+        state: PowerState::On,
+        config: Config::default(),
+    };
+    let mut most = Vec::new();
+    for on_air in [OnAir::No, OnAir::Program] {
+        // Nothing is saved.
+        let service = Service::new(Store::new(&dir), machine.clone(), "run".into(), wanted);
+        service.set_tally(Tally {
+            on_air,
+            ..Tally::default()
+        });
+        let world = Arc::new(World::default());
+        world.sized.store(true, Ordering::SeqCst);
+        let loop_world = world.clone();
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::spawn(move || {
+            let _entered = runtime.enter();
+            let lens = Focus(loop_world.clone());
+            run(&service, lens, || Ok(Source::open(&loop_world)))
+        });
+        let watched = tokio::task::spawn_blocking(move || {
+            let pictures = |ms| {
+                let from = world.time.load(Ordering::SeqCst);
+                until("pictures", || world.time.load(Ordering::SeqCst) > from + ms);
+            };
+            pictures(8000);
+            world.dull.store(true, Ordering::SeqCst);
+            *world.most.lock().unwrap() = 0.0;
+            pictures(8000);
+            *world.most.lock().unwrap() / 0.015
+        });
+        most.push(watched.await.unwrap());
+    }
+    assert!(most[0] > 0.5 && most[1] <= 0.5, "{most:?} widths");
 }

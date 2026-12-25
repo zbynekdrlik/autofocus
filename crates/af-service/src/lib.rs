@@ -3,6 +3,7 @@
 //! picture, [`runner`] feeds the engine with frames, [`tap`] is where the frames come from,
 //! [`store`] keeps the settings, [`button`] follows the camera's
 //! buttons, [`faces`] shows the found faces,
+//! [`tally`] knows from vswitcher who sees this camera,
 //! [`panels`] draws the cameraman's panels, [`api`] is the HTTP side.
 
 pub mod api;
@@ -16,4 +17,5 @@ pub mod pilot;
 pub mod relay;
 pub mod runner;
 pub mod store;
+pub mod tally;
 pub mod tap;

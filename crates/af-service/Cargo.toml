@@ -12,14 +12,16 @@ workspace = true
 ab_glyph = "0.2"
 af-api = { path = "../af-api" }
 clap = { version = "4", features = ["derive"] }
-frame-tap = { git = "https://github.com/zbynekdrlik/vstack", tag = "v1.9.18" }
+frame-tap = { git = "https://github.com/zbynekdrlik/vstack", tag = "v2.0.0" }
 af-face = { path = "../af-face" }
 af-core = { path = "../af-core" }
 axum = { version = "0.8", features = ["ws"] }
-rig-service = { git = "https://github.com/zbynekdrlik/vstack", tag = "v1.9.18" }
+rig-service = { git = "https://github.com/zbynekdrlik/vstack", tag = "v2.0.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # The web page (crates/af-ui), built by Trunk into its dist/ first, embedded in the program.
