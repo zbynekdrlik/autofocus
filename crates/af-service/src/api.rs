@@ -243,6 +243,7 @@ impl Service {
     fn status(&self) -> Value {
         let state = self.wanted.borrow().state;
         let report = self.report.borrow().clone();
+        let tally = self.tally.borrow().clone();
         let mut problems: Vec<String> = match state {
             PowerState::On => report.problem.iter().cloned().collect(),
             PowerState::Off => Vec::new(),
@@ -265,6 +266,8 @@ impl Service {
             "state": state,
             "switchable": true,
             "autofocus": report,
+            "on_air": tally.on_air_name(),
+            "links": [tally.link()],
         })
     }
 }
@@ -440,6 +443,7 @@ async fn push_status(mut socket: WebSocket, service: Arc<Service>) {
     let mut wanted = service.wanted.subscribe();
     let mut report = service.report.subscribe();
     let mut notes = service.notes.subscribe();
+    let mut tally = service.tally.subscribe();
     loop {
         let text = service.status().to_string();
         if socket.send(Message::Text(text.into())).await.is_err() {
@@ -450,6 +454,7 @@ async fn push_status(mut socket: WebSocket, service: Arc<Service>) {
                 changed = wanted.changed() => if changed.is_ok() { break } else { return },
                 changed = report.changed() => if changed.is_ok() { break } else { return },
                 changed = notes.changed() => if changed.is_ok() { break } else { return },
+                changed = tally.changed() => if changed.is_ok() { break } else { return },
                 message = socket.recv() => match message {
                     Some(Ok(_)) => {}
                     _ => return,

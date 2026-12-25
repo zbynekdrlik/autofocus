@@ -4,12 +4,13 @@
 //! The subject walks forth and back, once in 20 seconds.
 
 use af_api::config::Config;
-use af_core::controller::Frame;
+use af_core::controller::{Frame, OnAir};
 use af_service::api::{Service, Wanted, router};
 use af_service::engine::Lens;
 use af_service::eye::Sight;
 use af_service::runner::{Frames, run};
 use af_service::store::Store;
+use af_service::tally::Tally;
 use rig_service::Machine;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -67,6 +68,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         addresses: vec![],
     };
     let service = Service::new(store, machine, "simulated".into(), wanted);
+    service.set_tally(Tally {
+        on_air: OnAir::Preview,
+        ..Tally::default()
+    });
     let stage = Stage {
         began: Instant::now(),
         focus: Arc::new(Mutex::new(START)),

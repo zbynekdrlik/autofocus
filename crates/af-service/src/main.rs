@@ -5,6 +5,7 @@ use af_service::button;
 use af_service::relay::Relay;
 use af_service::runner::run;
 use af_service::store::Store;
+use af_service::tally;
 use af_service::tap::Tap;
 use clap::Parser;
 use std::net::SocketAddr;
@@ -24,6 +25,9 @@ struct Args {
     /// The shading relay on this box.
     #[arg(long, default_value = "http://127.0.0.1:8771")]
     relay: String,
+    /// vswitcher, which knows whose picture is on air.
+    #[arg(long, default_value = "http://strih.lan:8780")]
+    vswitcher: String,
     /// vcapture's frame tap.
     #[arg(long, default_value = frame_tap::DEFAULT_SOCKET)]
     tap: PathBuf,
@@ -61,6 +65,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Tap::open(&args.tap, zoom.clone(), faces.clone())
             })
         })?;
+    let told = service.clone();
+    tokio::spawn(async move { tally::follow(&told, &args.vswitcher).await });
     let switched = service.clone();
     std::thread::Builder::new()
         .name("button".into())

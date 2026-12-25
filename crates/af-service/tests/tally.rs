@@ -104,7 +104,7 @@ async fn status(service: &Arc<Service>) -> Value {
 
 fn start(service: &Arc<Service>, base: &str) {
     let (service, base) = (service.clone(), base.to_owned());
-    tokio::spawn(async move { follow(service, &base).await });
+    tokio::spawn(async move { follow(&service, &base).await });
 }
 
 #[tokio::test]

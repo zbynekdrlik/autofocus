@@ -29,6 +29,12 @@ test("shows the version and the machine of the service", async ({ page, request 
   await expect(page.locator("h1")).toHaveText(`Autofocus ${s.machine.name}`);
 });
 
+test("says who sees the camera", async ({ page, request }) => {
+  await open(page);
+  expect((await status(request)).on_air).toBe("preview");
+  await expect(page.locator("#on-air")).toHaveText("Kamera je v náhľade");
+});
+
 test("the switch starts and stops the lens", async ({ page, request }) => {
   await open(page);
   const toggle = page.getByRole("switch");

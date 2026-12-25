@@ -109,6 +109,10 @@ const SOFT: f64 = 0.8;
 /// Once it was looked, a pose with less detail is more likely than a wrong focus.
 const SOFT_LATER: f64 = 0.6;
 const SOFT_MS: u64 = 1500;
+/// Everybody sees the lens look, so on air only a clearly soft picture is worth it, and later. In
+/// preview it has to be done before the cut.
+const SOFT_ON_AIR_MS: u64 = 3000;
+const SOFT_NEXT_MS: u64 = 500;
 /// Not again at the same place, until it is this much softer still.
 const SOFTER: f64 = 0.75;
 /// The sharp range is so many times as wide as usual: it depends on the aperture.
@@ -122,6 +126,9 @@ const SCAN_MEASURE_MS: u64 = 60;
 /// nobody it waits twice as long before the next time.
 const BLIND_AFTER_MS: u64 = 4000;
 const BLIND_MAX_MS: u64 = 30_000;
+/// The same on air at the soonest, and in preview.
+const BLIND_ON_AIR_MS: u64 = 10_000;
+const BLIND_NEXT_MS: u64 = 1500;
 const BLIND_PICTURES: u32 = 10;
 /// Time at one place after the picture shows it: the face has to be found there.
 const BLIND_PLACE_MS: u64 = 335;
@@ -235,6 +242,8 @@ struct Blind {
     order: Vec<f64>,
     /// Blurred pictures in a row.
     blurred: u32,
+    /// Where the lens was when it was sent to the first of them. Nobody was found there.
+    from: Option<f64>,
 }
 
 /// One place of a search.
@@ -383,6 +392,9 @@ pub struct Guide {
     /// The last offset that gave a sharp picture.
     sharp_offset: f64,
     scan: Option<Scan>,
+    on_air: OnAir,
+    /// The camera went on air while the lens looked beside: that ends now.
+    cut: bool,
     /// Since when the picture is soft with a resting lens, and where and how soft it was when the
     /// lens found nothing sharper beside.
     soft_since: Option<u64>,
@@ -473,6 +485,8 @@ impl Guide {
             lost_since: None,
             sharp_offset: 0.0,
             scan: None,
+            on_air: OnAir::default(),
+            cut: false,
             soft_since: None,
             has_looked: false,
             as_good_as_it_gets: None,
@@ -637,12 +651,18 @@ impl Guide {
             .usual_place()
             .map(|place| place - self.zoom.focus());
         let coarser = self.zoom.coarser();
+        let on_air = self.on_air;
         let Some(blind) = &mut self.blind else {
             self.blind = Some(Blind {
                 since: now,
-                wait_ms: BLIND_AFTER_MS,
+                wait_ms: if on_air == OnAir::Preview {
+                    BLIND_NEXT_MS
+                } else {
+                    BLIND_AFTER_MS
+                },
                 order: Vec::new(),
                 blurred: 0,
+                from: None,
             });
             return None;
         };
@@ -652,8 +672,13 @@ impl Guide {
                     (d.max(LEAST) * coarser).ln() > self.best + LOST.ln()
                 });
             blind.blurred = if sharp { 0 } else { blind.blurred + 1 };
+            let wait_ms = if on_air == OnAir::Program {
+                blind.wait_ms.max(BLIND_ON_AIR_MS)
+            } else {
+                blind.wait_ms
+            };
             let ready =
-                now.saturating_sub(blind.since) >= blind.wait_ms && blind.blurred >= BLIND_PICTURES;
+                now.saturating_sub(blind.since) >= wait_ms && blind.blurred >= BLIND_PICTURES;
             if !ready {
                 return None;
             }
@@ -681,6 +706,7 @@ impl Guide {
         }
         let next = blind.order.pop()?;
         (blind.since, blind.blurred) = (now, 0);
+        blind.from = blind.from.or(self.lens.back().map(|l| l.1));
         if blind.order.is_empty() {
             blind.wait_ms = (2 * blind.wait_ms).min(BLIND_MAX_MS);
         }
@@ -693,8 +719,21 @@ impl Guide {
         self.send(now, next + self.zoom.focus())
     }
 
-    /// Who sees the picture from now on.
-    pub fn on_air(&mut self, _on_air: OnAir) {}
+    /// Who sees the picture from now on. On air the lens makes no picture worse to find a better
+    /// one, unless it is clearly blurred. In preview it hurries, the cut may come at any moment.
+    pub fn on_air(&mut self, on_air: OnAir) {
+        if std::mem::replace(&mut self.on_air, on_air) == on_air {
+            return;
+        }
+        self.cut = on_air == OnAir::Program;
+        if on_air == OnAir::Preview {
+            // Searches in vain have made it patient.
+            self.in_vain = 0;
+            if let Some(blind) = &mut self.blind {
+                blind.wait_ms = BLIND_NEXT_MS;
+            }
+        }
+    }
 
     pub fn disable(&mut self) {
         self.on = false;
@@ -950,13 +989,27 @@ impl Guide {
                 .flatten();
         }
 
-        self.blind = None;
+        let nobody_at = self.blind.take().and_then(|blind| blind.from);
         self.met = true;
         (self.had_face, self.face_at) = (true, now);
         while self.lens.len() > 1 && self.lens[1].0 + self.cfg.delay_ms <= now {
             self.lens.pop_front();
         }
         let shown = self.lens[0].1;
+        let rest = self.shift + self.zoom.focus();
+        if let Some((from, &(_, lens))) = nobody_at.zip(self.lens.back())
+            && !self.stranger
+            && (lens - from).abs() > 0.5 * self.scan_step()
+            && (self.offset + rest - from).abs() < 0.5 * self.scan_step()
+        {
+            // It would go back to where nobody was found, and lose them again. So they are looked
+            // for from here on, first the other way.
+            self.forget();
+            self.offset = self.possible(lens - rest);
+            self.sharp_offset = self.offset;
+            self.lost_on = Some(if from < lens { -1 } else { 1 });
+            return self.search(now, self.offset, false);
+        }
         if self.stranger && self.sized && !self.back {
             // Another face has another size at the same distance and other detail. So the peak is
             // looked for at once, and nothing seen on the way is taken for sharp enough.
@@ -967,7 +1020,11 @@ impl Guide {
             }
             return target;
         }
+        let cut = std::mem::take(&mut self.cut);
         if let Some(scan) = self.scan.take() {
+            if cut && scan.look && !scan.first {
+                return self.end_look(now, &scan);
+            }
             return self.scan(now, scan, seen, shift);
         }
         if now < self.settled_at && self.settled_at - now < 1000 && self.content.is_none() {
@@ -1017,7 +1074,12 @@ impl Guide {
         } else {
             self.lost_since = None;
         }
-        if self.is_soft(now) && now.saturating_sub(*self.soft_since.get_or_insert(now)) >= SOFT_MS {
+        let soft_ms = match self.on_air {
+            OnAir::Program => SOFT_ON_AIR_MS,
+            OnAir::Preview => SOFT_NEXT_MS,
+            OnAir::Unknown | OnAir::No => SOFT_MS,
+        };
+        if self.is_soft(now) && now.saturating_sub(*self.soft_since.get_or_insert(now)) >= soft_ms {
             return self.search(now, self.offset, true);
         }
 
@@ -1047,6 +1109,17 @@ impl Guide {
         self.stranger |= self.scan.take().is_some_and(|scan| scan.first);
     }
 
+    /// The look beside is over before its end: to the sharpest place it has seen.
+    fn end_look(&mut self, now: u64, scan: &Scan) -> Option<f64> {
+        let (place, sharpness) = scan.sharpest();
+        self.offset = self.possible(scan.middle + f64::from(place) * self.scan_step());
+        self.forget();
+        if sharpness.is_finite() {
+            self.now_seen = sharpness;
+        }
+        self.command(now, self.offset + self.shift + self.zoom.focus())
+    }
+
     /// Softer than this person was, with a lens that rests, and nobody has looked yet whether it
     /// can be sharper here.
     fn is_soft(&mut self, now: u64) -> bool {
@@ -1054,11 +1127,12 @@ impl Guide {
             (offset - self.offset).abs() < 0.5 * self.half_width()
                 && self.now_seen > seen + SOFTER.ln()
         });
+        let clearly = self.has_looked || self.on_air == OnAir::Program;
         let soft = self.sized
             && !self.back
             && !self.lost
             && !looked
-            && self.now_seen < self.best + if self.has_looked { SOFT_LATER } else { SOFT }.ln();
+            && self.now_seen < self.best + if clearly { SOFT_LATER } else { SOFT }.ln();
         if !soft || now < self.next_command + SAME_WAY_MS {
             self.soft_since = None;
         }
