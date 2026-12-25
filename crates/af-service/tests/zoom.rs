@@ -252,12 +252,13 @@ impl Rig {
             zoom: Some(self.read.0),
             zooming: self.read.2.is_some_and(|at| self.now < at + 1200),
         };
-        let sight = if let Some(wrong) = self.back {
+        let found = self.away_in_picture() < self.vanishes;
+        let sight = if let Some(wrong) = self.back.filter(|_| found) {
             Sight::Back(Frame {
                 size: Some(size * (1.0 + wrong)),
                 ..frame
             })
-        } else if self.face && self.away_in_picture() < self.vanishes {
+        } else if self.face && found {
             Sight::Measured(frame)
         } else {
             Sight::NoFace {
@@ -2535,19 +2536,102 @@ fn new_settings_do_not_forget_who_sees_the_camera() {
     assert!(most <= 0.5, "{most:.2} widths");
 }
 
+/// The longest time in a row that the picture is blurred, in milliseconds.
+fn longest_blur(rig: &mut Rig, ms: u64) -> u64 {
+    let (began, mut sharp, mut longest) = (rig.now, rig.now, 0);
+    while rig.now < began + ms {
+        rig.frame();
+        if rig.away() < 0.8 {
+            sharp = rig.now;
+        }
+        longest = longest.max(rig.now - sharp);
+    }
+    longest
+}
+
 #[test]
 fn a_person_found_by_looking_around_is_kept() {
     // The lens went back to the old place at once, lost the face there and began again, every 4 s.
-    for vanishes in [1.0, 1.5, 2.0] {
+    for vanishes in [1.5, 2.0, 3.0] {
         for off in [-3.0, -2.5, 2.5] {
             let mut rig = Rig::new(150.0, 0.0);
             rig.run(6000);
             rig.vanishes = vanishes;
             rig.offset += off * rig.width();
-            // The first place where a face is found is enough, unless it is lost again beside it.
-            rig.run(if vanishes > 1.0 { 6000 } else { 15_000 });
-            let case = format!("{vanishes} {off}");
-            assert!(rig.away() < 0.6, "{case}: {:.2} away", rig.away());
+            rig.run(9000);
+            let blur = longest_blur(&mut rig, 30_000);
+            assert_eq!(blur, 0, "{vanishes} {off}");
         }
     }
+}
+
+#[test]
+fn a_person_found_by_their_back_stays_sharp_when_they_turn_round() {
+    // Review of 1.0.0: the face brought the place from before the search back.
+    for on_air in [OnAir::Unknown, OnAir::Program] {
+        for vanishes in [1.5, 2.0] {
+            for off in [-3.0, -2.5, 2.5] {
+                let mut rig = Rig::new(150.0, 0.0);
+                rig.run(6000);
+                rig.engine.set_on_air(on_air);
+                rig.back = Some(0.0);
+                rig.run(1000);
+                rig.vanishes = vanishes;
+                rig.offset += off * rig.width();
+                rig.run(20_000);
+                let case = format!("{on_air:?} {vanishes} {off}");
+                assert!(rig.away() < 0.8, "{case}: {:.2} away", rig.away());
+                rig.back = None;
+                assert_eq!(longest_blur(&mut rig, 15_000), 0, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_look_beside_ends_on_air_also_when_the_face_goes_at_that_moment() {
+    for later in [0, 1, 4] {
+        let mut rig = soft(OnAir::Preview, 0.7);
+        let from = rig.lens.get();
+        while (rig.lens.get() - from).abs() < 0.5 * rig.width() {
+            rig.frame();
+        }
+        rig.face = false;
+        for _ in 0..later {
+            rig.frame();
+        }
+        rig.engine.set_on_air(OnAir::Program);
+        rig.run(200);
+        assert!(rig.away() < 0.5, "{later}: {:.2} away", rig.away());
+    }
+}
+
+/// How long a face stays blurred that comes back into reach after many searches in vain.
+fn blurred_after_searches_in_vain(on_air: OnAir) -> u64 {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.run(6000);
+    // Nothing is sharp where the lens can go.
+    rig.offset += 20.0 * rig.width();
+    rig.run(8_000);
+    rig.offset -= 22.5 * rig.width();
+    rig.engine.set_on_air(on_air);
+    let began = rig.now;
+    while rig.away() > 0.6 {
+        rig.frame();
+        assert!(
+            rig.now < began + 40_000,
+            "never: {on_air:?} {:.2}",
+            rig.away()
+        );
+    }
+    rig.now - began
+}
+
+#[test]
+fn coming_to_preview_a_face_that_is_lost_in_the_blur_is_searched_at_once() {
+    let [preview, no] = [OnAir::Preview, OnAir::No].map(blurred_after_searches_in_vain);
+    assert!(
+        preview < 3000 && preview + 1000 < no,
+        "{preview}, else {no}"
+    );
 }
