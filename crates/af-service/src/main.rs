@@ -2,11 +2,13 @@
 
 use af_service::api::{Service, Wanted, router};
 use af_service::button;
+use af_service::eye::Eye;
+use af_service::load;
 use af_service::relay::Relay;
 use af_service::runner::run;
 use af_service::store::Store;
 use af_service::tally;
-use af_service::tap::Tap;
+use af_service::tap::Camera;
 use clap::Parser;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -61,12 +63,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .name("engine".into())
         .spawn(move || {
             let _entered = runtime.enter();
-            run(&looped, lens, || {
-                Tap::open(&args.tap, zoom.clone(), faces.clone())
-            })
+            let eye = move || Ok(Eye::new(faces.clone())?.limited(load::cpu_time));
+            run(&looped, lens, Camera::new(args.tap, zoom, eye))
         })?;
     let told = service.clone();
     tokio::spawn(async move { tally::follow(&told, &args.vswitcher).await });
+    let counted = service.clone();
+    tokio::spawn(async move { counted.count_load().await });
     let switched = service.clone();
     std::thread::Builder::new()
         .name("button".into())

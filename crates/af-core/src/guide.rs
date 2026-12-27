@@ -87,14 +87,29 @@ const PATIENCE_MS: u64 = 1000;
 /// Every search in vain doubles it, up to this. Turned away the lens is more patient.
 const PATIENCE_MAX_MS: u64 = 16_000;
 const PATIENCE_BACK_MS: u64 = 2000;
+/// So long nothing was measured, and the lens goes back once to where it was sharp last.
+const NOTHING_MS: u64 = 2000;
+/// The permission for a whole search is worth nothing any more after this time: nobody remembers
+/// having asked. A tour without a face takes up to 8 s with its wait.
+const ASKED_MS: u64 = 20_000;
+/// A zoom gives it only when the person was measured so shortly before.
+const MEASURED_MS: u64 = 500;
+/// During a search the place beside one that reads this many times the least that can be measured
+/// must read something too. If it does not, the light is out, and it is waited for so long.
+const BESIDE: f64 = 3.3;
+const BLINK_MS: u64 = 600;
 /// Distance between them, in half widths.
 const SCAN_STEP: f64 = 0.9;
 /// So many places on each side while everything is blurred. Where it gets sharper it goes on.
+const SCAN_SMALL: i32 = 2;
+/// The same when the operator has asked for a whole search.
 const SCAN_SIDE: i32 = 5;
 const SCAN_FAR: i32 = 14;
 /// A picture that far out of focus, in half widths, still passes for sharp. In a wide picture that is
 /// a long way, and after zooming in the sharp place may be anywhere on it.
 const PASSES: f64 = 0.7;
+/// So many half widths out of focus, little more can be measured than of nobody.
+const BEYOND: f64 = 2.0;
 /// Turned away only the nearest ones: far away the lens would lose the person.
 const SCAN_SIDE_BACK: i32 = 3;
 /// Turned away, the size is compared with that of about this long ago. This part of a half width
@@ -115,6 +130,9 @@ const SOFT_ON_AIR_MS: u64 = 3000;
 const SOFT_NEXT_MS: u64 = 500;
 /// Not again at the same place, until it is this much softer still.
 const SOFTER: f64 = 0.75;
+/// Light that returns has stopped growing when it stays within this part for so long.
+const BRIGHTER: f64 = 0.9;
+const BRIGHTER_MS: u64 = 500;
 /// The sharp range is so many times as wide as usual: it depends on the aperture.
 const NARROWEST: f64 = 0.5;
 const WIDEST: f64 = 1.5;
@@ -122,12 +140,10 @@ const SCAN_SETTLE_MS: u64 = 35;
 /// A move by more half widths than this is far.
 const FAR: f64 = 0.7;
 const SCAN_MEASURE_MS: u64 = 60;
-/// Without a face for this long, and with a blurred picture, the lens looks around. If it finds
-/// nobody it waits twice as long before the next time.
+/// Without a face for this long, and with a blurred picture, the lens goes back to where faces
+/// were sharp, once. Only when the operator has asked it goes over the other places too. In
+/// preview it has to be done before the cut.
 const BLIND_AFTER_MS: u64 = 4000;
-const BLIND_MAX_MS: u64 = 30_000;
-/// The same on air at the soonest, and in preview.
-const BLIND_ON_AIR_MS: u64 = 10_000;
 const BLIND_NEXT_MS: u64 = 1500;
 const BLIND_PICTURES: u32 = 10;
 /// Time at one place after the picture shows it: the face has to be found there.
@@ -143,6 +159,30 @@ const PLACES_MS: f64 = 900_000.0;
 const SEEN_MS: f64 = 400.0;
 /// Above this uncertainty, in half widths, the lens makes test moves.
 const UNSURE: f64 = 0.6;
+/// Test moves and following the sharpness while unsure end after this time, also when they did not
+/// tell enough: the light that changes meanwhile looks like the focus.
+const TRY_MS: u64 = 2000;
+/// The focus changes only when the person moves, the detail also with the light. So after a try the
+/// lens rests for this long while the person stays there. Every further try doubles it.
+const TRIED_MS: u64 = 3000;
+const TRIED_MAX_MS: u64 = 24_000;
+const TRIED_TIMES: u32 = 8;
+/// A light that comes and goes shows a sharp place as sharp now and then. When it was not for this
+/// long, the place is blurred, and the lens does not rest there any longer.
+const NEVER_SHARP_MS: u64 = 8000;
+/// So many tries that moved the lens are free: from a big blur it takes more than one.
+const TRIED_FREE: u32 = 3;
+/// So many half widths away is another place.
+const ELSEWHERE: f64 = 0.5;
+/// The person walks when the part of the size changes by so many half widths, and stands again when
+/// it has not for this long.
+const STEP: f64 = 0.2;
+const STANDS_MS: u64 = 3000;
+const STEP_SMOOTH_MS: f64 = 1000.0;
+/// Sharp for this long, the next blur is a new one and may be tried at once. After the longer time
+/// all tries are forgotten.
+const CALM_MS: u64 = 5000;
+const CALM_LONG_MS: u64 = 20_000;
 /// A test position is held this long.
 const PROBE_MS: u64 = 400;
 /// Smaller corrections, in half widths, are not worth a move.
@@ -171,7 +211,7 @@ const ZOOM_LAG_MS: u64 = 700;
 const SIZE_SMOOTH_MS: f64 = 600.0;
 /// The jitter of the size part, in focus units.
 const SIZE_JITTER: f64 = 0.002;
-/// Less sharpness than this says only that it is blurred.
+/// The logarithm needs a number above 0.
 const LEAST: f64 = 1.0;
 /// Turned away the size is that of the body, and is smoothed at least this long.
 const BACK_SMOOTH_MS: f64 = 600.0;
@@ -223,6 +263,28 @@ impl Places {
     }
 }
 
+/// The tries to get a sharper picture of a person who stays where they are.
+#[derive(Debug, Clone, Copy)]
+struct Tried {
+    /// The offset before the first one.
+    first: f64,
+    /// No other one before this time.
+    until: u64,
+    times: u32,
+    /// The end of the last one, and the sharpest picture since then.
+    ended: u64,
+    sharpest: f64,
+}
+
+/// Where the person stands, as the part of the size.
+#[derive(Debug, Clone, Copy)]
+struct Stood {
+    average: f64,
+    place: f64,
+    /// When they left the place before.
+    left: Option<u64>,
+}
+
 /// How one possible offset explains what was seen.
 #[derive(Debug, Clone, Copy, Default)]
 struct Trial {
@@ -232,12 +294,36 @@ struct Trial {
     variance: f64,
 }
 
-/// The search without a face.
+/// What one picture says about the focus.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Reading {
+    /// Logarithm of the sharpness.
+    Of(f64),
+    /// Nothing: completely blurred, without detail, or too dark. Nobody can tell these apart, so
+    /// it is neither sharp nor blurred, teaches nothing and starts no search.
+    Nothing,
+}
+
+/// Whether the lens may search far.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Asked {
+    No,
+    /// The operator has zoomed with the person measured, and a picture that was sharp enough before
+    /// may be blurred now. For a blur that is measured, and after zooming in from a wide picture
+    /// also when nothing is.
+    Zoomed,
+    /// They have asked, and the tour without a face is made already: for somebody who is seen.
+    Person,
+    /// The operator has switched it on or pressed HFR. Also without a face, over the usual places.
+    Whole,
+}
+
+/// The way back without a face.
 #[derive(Debug, Clone)]
 struct Blind {
     since: u64,
-    /// The time before the next search.
-    wait_ms: u64,
+    /// Everything was looked at. Nothing more until a face is seen or the operator asks.
+    done: bool,
     /// The places still to look at, the next one last.
     order: Vec<f64>,
     /// Blurred pictures in a row.
@@ -276,6 +362,12 @@ struct Scan {
     look: bool,
     /// The first look at another person: nothing before it says how sharp they get.
     first: bool,
+    /// The operator has asked for it, so it goes far. And how they did.
+    whole: bool,
+    asked: Asked,
+    /// How sharp the place was before, if it was measured, and since when the light is out.
+    before: Option<f64>,
+    dark_since: Option<u64>,
 }
 
 /// The peak of a scan.
@@ -299,11 +391,24 @@ impl Scan {
             seen: Vec::new(),
             look,
             first: false,
+            whole: false,
+            asked: Asked::No,
+            before: None,
+            dark_since: None,
         }
     }
 
     fn seen_at(&self, place: i32) -> Option<f64> {
         self.seen.iter().find(|s| s.0 == place).map(|s| s.1)
+    }
+
+    /// Whether something must be measured at this place, where nothing is above `least`.
+    fn has_to_read(&self, least: f64) -> bool {
+        let beside = [self.at - 1, self.at + 1]
+            .into_iter()
+            .filter_map(|place| self.seen_at(place));
+        let here = self.before.filter(|_| self.seen.is_empty());
+        beside.chain(here).any(|seen| seen > least + BESIDE.ln())
     }
 
     fn sharpest(&self) -> (i32, f64) {
@@ -333,16 +438,23 @@ impl Scan {
             }
             (way, place)
         });
-        let one_side = ends.iter().any(|(_, place)| place.abs() == 1);
-        let far = if one_side { SCAN_FAR } else { side };
+        if self.whole
+            && ends
+                .iter()
+                .all(|(_, place)| place.abs() > side || !may(*place))
+        {
+            // Asked for: farther, first where the end was less blurred.
+            let end = |(way, place): &(i32, i32)| self.seen_at(place - way).unwrap_or(f64::MIN);
+            let (way, place) = ends
+                .into_iter()
+                .filter(|(_, place)| place.abs() <= SCAN_FAR && may(*place))
+                .max_by(|a, b| end(a).total_cmp(&end(b)))?;
+            self.way = way;
+            return Some(place);
+        }
         let (way, place) = ends
             .into_iter()
-            .find(|(_, place)| place.abs() <= side && may(*place))
-            .or_else(|| {
-                // Nothing on the other side: all the way on this one.
-                ends.into_iter()
-                    .find(|(_, place)| place.abs() <= far && may(*place))
-            })?;
+            .find(|(_, place)| place.abs() <= side && may(*place))?;
         self.way = way;
         Some(place)
     }
@@ -400,6 +512,10 @@ pub struct Guide {
     soft_since: Option<u64>,
     has_looked: bool,
     as_good_as_it_gets: Option<(f64, f64)>,
+    /// The sharpness that was expected before that search.
+    best_before: f64,
+    /// Since when it is clearly brighter there without growing more, and how sharp it was then.
+    brighter: Option<(u64, f64)>,
     /// How many times as wide as usual the sharp range is.
     wide: f64,
     /// The last picture had a face, or the operator has turned the lens away from one since.
@@ -407,6 +523,8 @@ pub struct Guide {
     face_at: u64,
     places: Places,
     blind: Option<Blind>,
+    /// The lens is where the lost person may be sharp.
+    guessed: bool,
     /// A face was measured since the start. Before that the operator knows better where to look.
     met: bool,
     /// The offset is known together with the size of a face.
@@ -423,6 +541,16 @@ pub struct Guide {
     moved_on: bool,
     /// Searches in vain, in a row.
     in_vain: u32,
+    /// The permission for one whole search. Nothing else lets the lens go far.
+    asked: Asked,
+    asked_at: Option<u64>,
+    /// When the person was measured last.
+    measured_at: Option<u64>,
+    /// Since when nothing can be measured, and whether the lens went back for that.
+    nothing_since: Option<u64>,
+    went_back: bool,
+    /// Since when there is no face.
+    gap: Option<u64>,
     /// The operator chose the last focus, so what counts as sharp may be blurred.
     chosen: bool,
     /// Nobody knows yet how sharp this person gets.
@@ -446,6 +574,14 @@ pub struct Guide {
     /// The lens is not where it was sent: every correction is worth a move.
     astray: bool,
     probe_since: Option<u64>,
+    /// When a try began, and the offset with the part of the size then.
+    trying: Option<(u64, f64)>,
+    tried: Option<Tried>,
+    /// The picture is sharp since then.
+    calm_since: Option<u64>,
+    stood: Option<Stood>,
+    /// The offset with the part of the size where it was sure of a sharp face last.
+    proven: Option<f64>,
     unsure: bool,
     content: Option<Content>,
     zoomed: bool,
@@ -471,6 +607,9 @@ struct Content {
     blurred_since: Option<u64>,
     /// There was a face until the lens was turned.
     had_face: bool,
+    /// Since when the person is measured at this focus, and whether it was long enough.
+    good_since: Option<u64>,
+    measured: bool,
 }
 
 impl Guide {
@@ -492,11 +631,14 @@ impl Guide {
             soft_since: None,
             has_looked: false,
             as_good_as_it_gets: None,
+            best_before: f64::MIN,
+            brighter: None,
             wide: 1.0,
             had_face: false,
             face_at: 0,
             places: Places::default(),
             blind: None,
+            guessed: false,
             met: false,
             sized: false,
             home: None,
@@ -505,6 +647,12 @@ impl Guide {
             face_offset: 0.0,
             moved_on: false,
             in_vain: 0,
+            asked: Asked::No,
+            asked_at: None,
+            measured_at: None,
+            nothing_since: None,
+            went_back: false,
+            gap: None,
             chosen: false,
             stranger: false,
             shift: 0.0,
@@ -518,6 +666,11 @@ impl Guide {
             going: 0.0,
             astray: false,
             probe_since: None,
+            trying: None,
+            tried: None,
+            calm_since: None,
+            stood: None,
+            proven: None,
             unsure: true,
             content: None,
             zoomed: false,
@@ -534,6 +687,7 @@ impl Guide {
     pub fn enable(&mut self, focus: f64) {
         self.take_over(focus);
         self.unsure = false;
+        self.asked = Asked::No;
         self.chosen = true;
         self.by_hand = Some(focus);
         self.content = Some(Content {
@@ -541,6 +695,8 @@ impl Guide {
             lost_since: None,
             blurred_since: None,
             had_face: self.had_face,
+            good_since: None,
+            measured: false,
         });
     }
 
@@ -551,9 +707,66 @@ impl Guide {
         self.chosen = false;
         self.has_looked = false;
         self.scan = None;
-        self.in_vain = 0;
+        self.proven = None;
         self.forget();
         self.stranger = true;
+        if self.by_hand.take().is_some() {
+            // The focus they chose is not what they want any more, and nobody has to be near it.
+            self.home = None;
+            self.places.last = self.places.sharp.or(self.places.last);
+        }
+        self.ask();
+    }
+
+    /// The operator wants a sharp picture now: one whole search is allowed.
+    pub fn ask(&mut self) {
+        self.permit(Asked::Whole);
+        self.tried = None;
+        self.in_vain = 0;
+        self.blind = None;
+        self.as_good_as_it_gets = None;
+        (self.nothing_since, self.went_back) = (None, false);
+    }
+
+    /// The operator has turned the lens and zoomed at once, so it stands where nobody wanted it:
+    /// whoever is there may be looked for.
+    pub fn turned_and_zoomed(&mut self) {
+        self.permit(Asked::Person);
+    }
+
+    /// The time of the permission counts from the next picture.
+    fn permit(&mut self, asked: Asked) {
+        (self.asked, self.asked_at) = (asked, None);
+    }
+
+    /// A permission does not hold for ever.
+    fn expire(&mut self, now: u64) {
+        if now.saturating_sub(*self.asked_at.get_or_insert(now)) > ASKED_MS {
+            self.permit(Asked::No);
+        }
+    }
+
+    /// Whether the lens may go far to look for the sharp place of somebody who is there.
+    fn may_search_whole(&self) -> bool {
+        match self.asked {
+            Asked::No => false,
+            // What passed for sharp in the wide picture can be blurred beyond measure now.
+            Asked::Zoomed => {
+                let narrow = self.cfg.half_width * self.zoom.width();
+                self.nothing_since.is_none() || self.known > BEYOND * narrow
+            }
+            Asked::Person | Asked::Whole => true,
+        }
+    }
+
+    /// Logarithm of the sharpness below which nothing is measured.
+    fn least(&self) -> f64 {
+        (NOBODY_WANTS * self.cfg.usual).ln()
+    }
+
+    /// Logarithm of the sharpness below which a search knows no direction.
+    fn poorest(&self) -> f64 {
+        (POOREST * self.cfg.usual).ln()
     }
 
     /// The lens is at this position and not where it was sent. What was learnt still holds.
@@ -576,6 +789,14 @@ impl Guide {
         self.anchor = anchor;
     }
 
+    /// The same after a short break: what the operator has asked for a moment ago still holds, and
+    /// no longer than without the break.
+    pub fn go_on(&mut self, focus: f64) {
+        let asked = (self.asked, self.asked_at);
+        self.take_over(focus);
+        (self.asked, self.asked_at) = asked;
+    }
+
     /// Start at the focus position the lens has now. It may be out of focus.
     pub fn take_over(&mut self, focus: f64) {
         self.content = None;
@@ -591,6 +812,14 @@ impl Guide {
         self.back = false;
         self.moved_on = false;
         self.in_vain = 0;
+        self.permit(Asked::No);
+        self.tried = None;
+        self.stood = None;
+        self.proven = None;
+        self.measured_at = None;
+        self.as_good_as_it_gets = None;
+        (self.nothing_since, self.went_back) = (None, false);
+        self.gap = None;
         self.has_looked = false;
         self.chosen = false;
         self.started_astray = false;
@@ -615,6 +844,8 @@ impl Guide {
 
     /// There is no face. Returns where the lens should go if it stands on a test position.
     pub fn pause(&mut self, now: u64, zooming: bool) -> Option<f64> {
+        self.expire(now);
+        self.gap.get_or_insert(now);
         if self.on && zooming {
             return self.zoom(now);
         }
@@ -623,20 +854,48 @@ impl Guide {
         {
             return self.end_look(now, &look);
         }
+        if let Some(scan) = self.scan.take() {
+            return self.leave(now, &scan);
+        }
         self.last = None;
         self.miss(now);
-        if self.scan.is_some() {
-            // The face may be back in a moment: go on then.
-            return None;
-        }
         let rest = self.offset + self.shift + self.zoom.focus();
         self.on.then(|| self.command(now, rest)).flatten()
+    }
+
+    /// Nobody is known, but the lost person may be this blurred face. The lens goes once to where
+    /// somebody of this size is sharp, so that a look can tell. Nothing is learnt from the picture,
+    /// and without an answer the lens goes back.
+    pub fn guess(&mut self, now: u64, size: f64, zooming: bool) -> Option<f64> {
+        let by_hand = self.chosen || self.content.is_some();
+        if !self.on || zooming || by_hand || !self.sized || self.scan.is_some() {
+            return self.look_around(now, None, zooming);
+        }
+        self.expire(now);
+        self.gap.get_or_insert(now);
+        self.last = None;
+        self.miss(now);
+        self.guessed = true;
+        let offset = if self.back && !self.moved_on {
+            self.face_offset
+        } else {
+            self.offset
+        };
+        let wanted = self.cfg.lens.by_size(size, self.cfg.size_gain);
+        self.send(now, self.possible(offset) + wanted + self.zoom.focus())
     }
 
     /// There is no face, since a while. `detail` is the sharpness of the place where it was last.
     /// When that place is blurred too, the lens looks where faces usually were sharp: a face that
     /// is blurred enough is not found, so nothing else would ever bring it back.
     pub fn look_around(&mut self, now: u64, detail: Option<f64>, zooming: bool) -> Option<f64> {
+        if std::mem::take(&mut self.guessed) {
+            let back = self.pause(now, zooming);
+            // Too soon after the last command: it goes back with the next picture.
+            self.guessed = back.is_none() && now < self.next_command;
+            return back;
+        }
+        self.expire(now);
         if self.on && zooming {
             self.blind = None;
             return self.zoom(now);
@@ -646,8 +905,12 @@ impl Guide {
         {
             return self.end_look(now, &look);
         }
+        if let Some(scan) = self.scan.take() {
+            return self.leave(now, &scan);
+        }
         // Turned by hand until the face was gone: nobody wants that for long.
-        let turned_away = self.content.is_some_and(|c| c.had_face) && self.places.sharp.is_some();
+        let turned_away =
+            self.content.is_some_and(|c| c.had_face && !c.measured) && self.places.sharp.is_some();
         self.miss(now);
         // Switched on where nobody can be sharp, as the camera leaves its lens when it starts.
         // Where the operator set it, it stays: that may be something without a face.
@@ -657,73 +920,73 @@ impl Guide {
                 .zip(self.lens.back())
                 .is_some_and(|(hand, lens)| (hand - lens.1).abs() < SAME_PLACE);
         let astray = !self.met && !by_hand && !self.anybody_sharp_at(self.offset);
-        if !self.on || !(turned_away || astray) && (!self.met || self.content.is_some()) {
+        if !self.on {
             return None;
         }
+        let whole = self.asked == Asked::Whole && !by_hand;
         let usual = self
             .zoom
             .usual_place()
             .map(|place| place - self.zoom.focus());
         let coarser = self.zoom.coarser();
-        let on_air = self.on_air;
-        let Some(blind) = &mut self.blind else {
-            self.blind = Some(Blind {
-                since: now,
-                wait_ms: if on_air == OnAir::Preview {
-                    BLIND_NEXT_MS
-                } else {
-                    BLIND_AFTER_MS
-                },
-                order: Vec::new(),
-                blurred: 0,
-                from: None,
-            });
-            return None;
+        let wait_ms = if self.on_air == OnAir::Preview {
+            BLIND_NEXT_MS
+        } else {
+            BLIND_AFTER_MS
         };
+        let blind = self.blind.get_or_insert_with(|| Blind {
+            since: now,
+            done: false,
+            order: Vec::new(),
+            blurred: 0,
+            from: None,
+        });
+        if blind.done {
+            return None;
+        }
         if blind.order.is_empty() {
             let sharp = !astray
                 && detail.map_or(!turned_away, |d| {
                     (d.max(LEAST) * coarser).ln() > self.best + LOST.ln()
                 });
             blind.blurred = if sharp { 0 } else { blind.blurred + 1 };
-            let wait_ms = if on_air == OnAir::Program {
-                blind.wait_ms.max(BLIND_ON_AIR_MS)
-            } else {
-                blind.wait_ms
-            };
-            let ready =
-                now.saturating_sub(blind.since) >= wait_ms && blind.blurred >= BLIND_PICTURES;
-            if !ready {
+            if now.saturating_sub(blind.since) < wait_ms || blind.blurred < BLIND_PICTURES {
                 return None;
             }
-            if turned_away {
+            if turned_away || astray {
                 (self.content, self.chosen, self.met) = (None, false, true);
-                self.places.last = self.places.sharp;
+                self.started_astray |= astray;
+            } else if self.content.is_some() || !self.met && !whole {
+                // The operator, or nobody so far, and somebody could be sharp there.
+                return None;
+            }
+            let last = if turned_away {
+                self.places.sharp
             } else if astray {
-                (self.content, self.chosen, self.met) = (None, false, true);
-                self.places.last = usual;
-                self.started_astray = true;
+                usual
+            } else if self.met {
+                self.places.sharp.or(self.places.last)
+            } else {
+                self.places.last
+            };
+            self.places.last = last;
+            blind.order.extend(last);
+            if whole {
+                let half_width = self.cfg.half_width * self.zoom.width();
+                blind.order = self.places.in_order(BLIND_APART * half_width);
+                blind.order.reverse();
+                // The last sharp place once more at the end: it stays there if nobody is found.
+                blind.order.splice(0..0, last);
+                (self.asked, self.asked_at) = (Asked::Person, None);
             }
-            let half_width = self.cfg.half_width * self.zoom.width();
-            blind.order = self.places.in_order(BLIND_APART * half_width);
-            blind.order.reverse();
-            // The last sharp place once more at the end: it stays there if nobody is found.
-            blind.order.splice(0..0, self.places.last);
             blind.since = now;
-            // `drop_scan`, while `blind` is borrowed.
-            if let Some(scan) = self.scan.take() {
-                self.stranger |= scan.first;
-                self.lost_on = Some(scan.way);
-            }
         } else if now.saturating_sub(blind.since) < self.cfg.delay_ms + BLIND_PLACE_MS {
             return None;
         }
         let next = blind.order.pop()?;
         (blind.since, blind.blurred) = (now, 0);
         blind.from = blind.from.or(self.lens.back().map(|l| l.1));
-        if blind.order.is_empty() {
-            blind.wait_ms = (2 * blind.wait_ms).min(BLIND_MAX_MS);
-        }
+        blind.done = blind.order.is_empty();
         // Nobody knows how far away the person is now, but somewhere between far and very near.
         let next = self.home().map_or(next, |(home, reach, _)| {
             let nearest = home + self.cfg.lens.by_size(NEAREST, self.cfg.size_gain);
@@ -743,9 +1006,6 @@ impl Guide {
         if on_air == OnAir::Preview {
             // Searches in vain have made it patient.
             self.in_vain = 0;
-            if let Some(blind) = &mut self.blind {
-                blind.wait_ms = BLIND_NEXT_MS;
-            }
         }
     }
 
@@ -762,6 +1022,7 @@ impl Guide {
     pub fn sure(&self) -> bool {
         self.on
             && !self.unsure
+            && self.nothing_since.is_none()
             && !self.zoomed
             && !self.chosen
             && self.scan.is_none()
@@ -782,6 +1043,8 @@ impl Guide {
     }
 
     fn forget(&mut self) {
+        self.trying = None;
+        self.calm_since = None;
         self.trials.fill(Trial::default());
         self.weight = 0.0;
         self.last = None;
@@ -863,6 +1126,7 @@ impl Guide {
         if self.zoom.read(focal_length) && self.zoom.width() != width {
             self.known = self.known.max(PASSES * self.cfg.half_width * width);
             // What was learnt in widths of the old zoom does not fit any more.
+            self.proven = None;
             self.forget();
         }
         if first && self.sized && !self.chosen {
@@ -917,10 +1181,44 @@ impl Guide {
         }
     }
 
+    /// `seen` is the logarithm of the sharpness of this picture.
+    fn reading(&self, seen: f64, dark: bool) -> Reading {
+        if dark || seen < self.least() {
+            Reading::Nothing
+        } else {
+            Reading::Of(seen)
+        }
+    }
+
+    /// Somebody is there and nothing can be measured. The lens goes with their size, and once back
+    /// to where it was sharp last. It searches only when the operator has asked.
+    fn nothing(&mut self, now: u64, dark: bool) -> Option<f64> {
+        let since = *self.nothing_since.get_or_insert(now);
+        let long = now.saturating_sub(since);
+        (self.lost_since, self.soft_since, self.unsure) = (None, None, false);
+        if !dark && self.may_search_whole() && (self.stranger || long >= PATIENCE_MS) {
+            let first = std::mem::take(&mut self.stranger);
+            let middle = self.possible(self.sharp_offset);
+            let target = self.search(now, middle, first);
+            if let Some(scan) = &mut self.scan {
+                scan.first = first;
+            }
+            return target;
+        }
+        if long >= NOTHING_MS && !std::mem::replace(&mut self.went_back, true) {
+            self.offset = self.possible(self.sharp_offset);
+        }
+        let target = self.offset + self.shift + self.zoom.focus();
+        (now >= self.next_command)
+            .then(|| self.command(now, target))
+            .flatten()
+    }
+
     fn take(&mut self, now: u64, frame: Frame) -> Option<f64> {
         if !self.on || !frame.sharpness.is_finite() {
             return None;
         }
+        self.expire(now);
         let size = frame.size.filter(|s| s.is_finite() && *s > 0.0);
         if size.is_some() {
             if frame.zooming {
@@ -968,6 +1266,7 @@ impl Guide {
         self.shift += share * (wanted - self.shift);
         let shift = self.shift;
         self.shifts.push_back((now, shift, self.offset));
+        self.follow_steps(now, since);
         while self
             .shifts
             .front()
@@ -994,18 +1293,28 @@ impl Guide {
             return None;
         }
         let known = self.home.is_some() || self.chosen;
-        if frame.brightness < DARK && seen < self.best + LOST.ln() && known {
-            // Too dark to tell sharp from blurred: only the size says something.
+        // Too dark to tell sharp from blurred: only the size says something.
+        let dark = frame.brightness < DARK && seen < self.best + LOST.ln() && known;
+        let reading = self.reading(seen, dark);
+        if dark {
             self.last = Some(now);
-            self.lost_since = None;
-            self.scan = None;
-            self.unsure = false;
-            let target = self.offset + self.shift + self.zoom.focus();
-            return (now >= self.next_command)
-                .then(|| self.command(now, target))
-                .flatten();
+            self.drop_scan();
+            return self.nothing(now, true);
         }
-
+        if let Some(gap) = self.gap.take() {
+            // Only the time counts in which the person was seen.
+            let away = now.saturating_sub(gap);
+            for since in [
+                &mut self.lost_since,
+                &mut self.soft_since,
+                &mut self.nothing_since,
+            ] {
+                *since = since.map(|since| since + away);
+            }
+            if let Reading::Of(seen) = reading {
+                self.now_seen = seen;
+            }
+        }
         let nobody_at = self.blind.take().and_then(|blind| blind.from);
         self.met = true;
         (self.had_face, self.face_at) = (true, now);
@@ -1015,7 +1324,6 @@ impl Guide {
         let shown = self.lens[0].1;
         let rest = self.shift + self.zoom.focus();
         if let Some((from, &(_, lens))) = nobody_at.zip(self.lens.back())
-            && !self.stranger
             && (lens - from).abs() > 0.5 * self.scan_step()
             && (self.offset + rest - from).abs() < 0.5 * self.scan_step()
         {
@@ -1026,9 +1334,13 @@ impl Guide {
             self.sharp_offset = self.offset;
             self.moved_on = self.back;
             self.lost_on = Some(if from < lens { -1 } else { 1 });
-            return self.search(now, self.offset, false);
+            if reading == Reading::Nothing && !self.may_search_whole() {
+                return self.nothing(now, false);
+            }
+            let first = std::mem::take(&mut self.stranger);
+            return self.search(now, self.offset, first);
         }
-        if self.stranger && self.sized && !self.back {
+        if self.stranger && self.sized && !self.back && reading != Reading::Nothing {
             // Another face has another size at the same distance and other detail. So the peak is
             // looked for at once, and nothing seen on the way is taken for sharp enough.
             self.stranger = false;
@@ -1042,7 +1354,7 @@ impl Guide {
             return self.end_look(now, &look);
         }
         if let Some(scan) = self.scan.take() {
-            return self.scan(now, scan, seen, shift);
+            return self.scan(now, scan, reading, seen, shift);
         }
         if now < self.settled_at && self.settled_at - now < 1000 && self.content.is_none() {
             self.last = Some(now);
@@ -1050,18 +1362,40 @@ impl Guide {
         }
         let dt = self.last.map_or(33.0, |l| now.saturating_sub(l) as f64);
         self.last = Some(now);
+        if reading != Reading::Nothing {
+            self.measured_at = Some(now);
+        }
         if let Some(content) = self.content {
             return self.stay(now, content, dt, seen);
         }
+        let Reading::Of(seen) = reading else {
+            return self.nothing(now, false);
+        };
+        (self.nothing_since, self.went_back) = (None, false);
         let zoomed = self.zoom.focus();
+        if self.is_as_good_as_it_gets(now, dt, seen) {
+            return (now >= self.next_command)
+                .then(|| self.command(now, self.offset + shift + zoomed))
+                .flatten();
+        }
         self.learn(dt.min(200.0), shown - shift - zoomed, seen);
-        let spread = self.estimate(dt.min(200.0));
+        let rests = self.has_tried(now);
+        let spread = self.estimate(dt.min(200.0), rests);
         self.now_seen += (dt / SEEN_MS).min(1.0) * (seen - self.now_seen);
+        self.shorten_rest(now, seen);
         self.lost = self.now_seen < self.best + LOST.ln();
         if self.now_seen > self.best + SHARP.ln() {
             self.sharp_offset = self.offset;
+            self.keep_calm(now);
             self.in_vain = 0;
             self.lost_on = None;
+            // Right after a zoom `now_seen` is still that of the old picture.
+            if self.sized && !self.stranger && seen > self.best + SHARP.ln() {
+                self.permit(Asked::No);
+            }
+            if !self.back && spread < UNSURE * self.half_width() {
+                self.proven = Some(self.offset + shift);
+            }
             if self.sized && !self.back && spread < UNSURE * self.half_width() {
                 let share = (dt / HOME_MS).min(1.0);
                 let home = self.home.get_or_insert(self.offset);
@@ -1076,6 +1410,8 @@ impl Guide {
             }
             let apart = BLIND_APART * self.half_width();
             self.places.sharp_at(shown - zoomed, dt.min(200.0), apart);
+        } else {
+            self.calm_since = None;
         }
         if self.lost {
             let patience = if self.back && self.going_way().is_none() {
@@ -1084,7 +1420,10 @@ impl Guide {
                 PATIENCE_MS
             };
             let patience = (patience << self.in_vain.min(5)).min(PATIENCE_MAX_MS);
-            if now.saturating_sub(*self.lost_since.get_or_insert(now)) >= patience {
+            if now.saturating_sub(*self.lost_since.get_or_insert(now)) >= patience
+                && (!self.has_tried(now) || self.tried.is_some_and(|t| t.times == 0))
+            {
+                // One try says little about the light, so it holds no clear blur back.
                 let middle = self.possible(self.sharp_offset);
                 return self.search(now, middle, false);
             }
@@ -1096,17 +1435,39 @@ impl Guide {
             OnAir::Preview => SOFT_NEXT_MS,
             OnAir::Unknown | OnAir::No => SOFT_MS,
         };
-        if self.is_soft(now) && now.saturating_sub(*self.soft_since.get_or_insert(now)) >= soft_ms {
+        if self.is_soft(now)
+            && now.saturating_sub(*self.soft_since.get_or_insert(now)) >= soft_ms
+            && !self.has_tried(now)
+        {
             return self.search(now, self.offset, true);
         }
 
-        self.unsure = self.lost || (!self.back && spread > UNSURE * self.half_width());
+        // After a gap the estimate begins anew. Where a sharp face was proven and one is sharp now,
+        // there is nothing to test.
+        let proven = self.now_seen > self.best + SHARP.ln()
+            && self.proven.is_some_and(|place| {
+                (self.offset + shift - place).abs() < ELSEWHERE * self.half_width()
+            });
+        let wide = spread > UNSURE * self.half_width();
+        self.unsure = self.lost || (!self.back && wide && !proven);
         if now < self.next_command {
             return None;
         }
+        let tries = self.unsure && !self.back && !self.has_tried(now);
+        if tries && self.trying.is_none() {
+            self.trying = Some((now, self.offset + shift));
+        }
+        // It ends when it is sure, or takes too long.
+        let over = self
+            .trying
+            .filter(|(since, _)| !tries || now.saturating_sub(*since) >= TRY_MS);
+        if let Some((_, from)) = over {
+            self.end_test(now, from);
+        }
+        let tries = tries && over.is_none();
         let mut target = self.offset + shift + zoomed;
         // Turned away or lost, a test move says little and only makes the picture jump.
-        if self.unsure && !self.lost && !self.back {
+        if tries && !self.lost {
             let since = *self.probe_since.get_or_insert(now);
             // One side, the other side, and again.
             let side = if (now.saturating_sub(since) / PROBE_MS).is_multiple_of(2) {
@@ -1121,6 +1482,102 @@ impl Guide {
         self.command(now, target)
     }
 
+    /// A try is over that began at `from`, an offset with the part of the size.
+    fn end_try(&mut self, now: u64, from: f64) -> bool {
+        self.trying = None;
+        let moved = (self.offset + self.shift - from).abs() > ELSEWHERE * self.half_width();
+        if self.walks(now) {
+            // What it has learnt on the way is worth more than a rest.
+            self.tried = None;
+            return moved;
+        }
+        let before = self.tried;
+        let times = before.map_or(0, |t| (t.times + 1).min(TRIED_TIMES));
+        let doubled = if moved {
+            times.checked_sub(TRIED_FREE)
+        } else {
+            Some(times)
+        };
+        let pause = doubled.map_or(0, |n| (TRIED_MS << n).min(TRIED_MAX_MS));
+        self.tried = Some(Tried {
+            first: before.map_or(from - self.shift, |t| t.first),
+            until: now + pause,
+            times,
+            ended: now,
+            sharpest: f64::NEG_INFINITY,
+        });
+        moved
+    }
+
+    /// The same after test moves. What was learnt from them may be the light, so when the lens
+    /// rests now without a sharp picture, it does so where it was before.
+    fn end_test(&mut self, now: u64, from: f64) {
+        let moved = self.end_try(now, from);
+        let blurred = self.now_seen < self.best + SHARP.ln();
+        let first = self.tried.filter(|t| t.until > now && blurred);
+        if let Some(tried) = first {
+            self.offset = self.possible(tried.first);
+        }
+        if !moved || first.is_some() {
+            let (lost_since, calm_since) = (self.lost_since, self.calm_since);
+            self.forget();
+            (self.lost_since, self.calm_since) = (lost_since, calm_since);
+        }
+    }
+
+    /// Notice when the person walks nearer or farther, `dt` after the last picture. The noise of the
+    /// size is no step, so its average is compared.
+    fn follow_steps(&mut self, now: u64, dt: f64) {
+        let step = STEP * self.half_width();
+        let Some(stood) = &mut self.stood else {
+            self.stood = Some(Stood {
+                average: self.shift,
+                place: self.shift,
+                left: None,
+            });
+            return;
+        };
+        stood.average += dt / (STEP_SMOOTH_MS + dt) * (self.shift - stood.average);
+        if (stood.average - stood.place).abs() > step {
+            (stood.place, stood.left) = (stood.average, Some(now));
+        }
+    }
+
+    /// The person walks, or has just stopped: the moves that follow them tell the focus.
+    fn walks(&self, now: u64) -> bool {
+        let left = self.stood.and_then(|stood| stood.left);
+        left.is_some_and(|left| now.saturating_sub(left) < STANDS_MS)
+    }
+
+    /// The lens has tried here lately, so it rests.
+    fn has_tried(&self, now: u64) -> bool {
+        self.tried.is_some_and(|t| now < t.until) && !self.walks(now)
+    }
+
+    /// See whether the place where the lens rests is ever sharp.
+    fn shorten_rest(&mut self, now: u64, seen: f64) {
+        let least = self.best + SHARP.ln();
+        let Some(tried) = &mut self.tried else {
+            return;
+        };
+        tried.sharpest = tried.sharpest.max(seen);
+        if tried.sharpest < least && now.saturating_sub(tried.ended) >= NEVER_SHARP_MS {
+            tried.until = tried.until.min(now);
+        }
+    }
+
+    /// The picture is sharp.
+    fn keep_calm(&mut self, now: u64) {
+        let calm = now.saturating_sub(*self.calm_since.get_or_insert(now));
+        if calm >= CALM_LONG_MS {
+            self.tried = None;
+        } else if calm >= CALM_MS
+            && let Some(tried) = &mut self.tried
+        {
+            (tried.times, tried.until) = (0, now);
+        }
+    }
+
     /// Break a search off. The first look at another person is made again later.
     fn drop_scan(&mut self) {
         self.stranger |= self.scan.take().is_some_and(|scan| scan.first);
@@ -1132,6 +1589,25 @@ impl Guide {
         self.scan.take_if(|scan| cut && scan.look && !scan.first)
     }
 
+    /// A search cannot go on, because the face or the light went: back to where it began, whoever
+    /// sees the picture. At a test place nobody is sharp, and a cut would show the jump.
+    fn leave(&mut self, now: u64, scan: &Scan) -> Option<f64> {
+        // Another person is looked at once more, but not again and again.
+        self.stranger |= scan.first && self.in_vain == 0;
+        if self.in_vain > 0 {
+            self.permit(Asked::No);
+        } else if scan.seen.len() < 2 {
+            // It has not looked anywhere yet.
+            self.permit(scan.asked);
+        }
+        self.in_vain += 1;
+        self.lost_on = Some(scan.way);
+        self.offset = self.possible(scan.middle);
+        self.forget();
+        self.miss(now);
+        self.command(now, self.offset + self.shift + self.zoom.focus())
+    }
+
     /// The look beside is over before its end: to the sharpest place it has seen.
     fn end_look(&mut self, now: u64, scan: &Scan) -> Option<f64> {
         let (place, sharpness) = scan.sharpest();
@@ -1141,6 +1617,42 @@ impl Guide {
             self.now_seen = sharpness;
         }
         self.command(now, self.offset + self.shift + self.zoom.focus())
+    }
+
+    /// A search has found nothing sharper than this dim picture. So the lens rests until it changes
+    /// clearly. Learning from it moved the lens to and fro, and the next search found the same.
+    fn is_as_good_as_it_gets(&mut self, now: u64, dt: f64, seen: f64) -> bool {
+        let Some((offset, found)) = self.as_good_as_it_gets else {
+            return false;
+        };
+        let here = (offset - self.offset).abs() < 0.5 * self.half_width();
+        let now_seen = self.now_seen + (dt / SEEN_MS).min(1.0) * (seen - self.now_seen);
+        let change = now_seen - found;
+        if !here || found > self.best_before + SOFT_LATER.ln() || change < SOFTER.ln() {
+            return false;
+        }
+        if change > -SOFTER.ln() {
+            // The light is coming back. Only when it does not grow any more it tells how sharp the
+            // picture is, and what was sharp before it went is what to expect.
+            let (since, then) = *self.brighter.get_or_insert((now, now_seen));
+            if now_seen > then - BRIGHTER.ln() {
+                self.brighter = Some((now, now_seen));
+            } else if now.saturating_sub(since) >= BRIGHTER_MS {
+                self.in_vain = 0;
+                self.best = self.best.max(self.best_before);
+                self.as_good_as_it_gets = None;
+                // What was learnt in the dark would make any brighter place look like the peak.
+                self.forget();
+                self.now_seen = now_seen;
+                return false;
+            }
+        } else {
+            self.brighter = None;
+        }
+        self.now_seen = now_seen;
+        (self.lost_since, self.soft_since) = (None, None);
+        (self.unsure, self.lost) = (false, false);
+        true
     }
 
     /// Softer than this person was, with a lens that rests, and nobody has looked yet whether it
@@ -1180,12 +1692,37 @@ impl Guide {
         let way = self.lost_on.take().map_or(way, |lost| -lost);
         self.unsure = true;
         self.soft_since = None;
-        self.scan = Some(Scan::new(now, middle, way, look));
+        let mut scan = Scan::new(now, middle, way, look);
+        scan.whole = self.may_search_whole();
+        scan.asked = self.asked;
+        // What the operator asked for may be another person or another place.
+        let known = !scan.whole && self.nothing_since.is_none();
+        scan.before = known.then_some(self.now_seen);
+        if scan.whole && self.asked == Asked::Whole {
+            // Somebody is there, so the usual places need no tour any more.
+            self.asked = Asked::Person;
+        }
+        self.scan = Some(scan);
         self.command(now, middle + self.shift + self.zoom.focus())
     }
 
     /// The zoom moves: the person stays at the distance from before it, the focus follows the zoom.
     fn zoom(&mut self, now: u64) -> Option<f64> {
+        let measured = self.nothing_since.is_none()
+            && self
+                .measured_at
+                .is_some_and(|at| now.saturating_sub(at) <= MEASURED_MS);
+        if self.asked == Asked::Zoomed || self.asked == Asked::No && !self.zoomed && measured {
+            // The time counts from its end.
+            self.permit(Asked::Zoomed);
+        }
+        self.as_good_as_it_gets = None;
+        self.tried = None;
+        self.proven = None;
+        if let Some(content) = &mut self.content {
+            // Good enough before the zoom may be blurred after it.
+            (content.good_since, content.measured) = (None, false);
+        }
         self.last = None;
         if !std::mem::replace(&mut self.zoomed, true) {
             self.drop_scan();
@@ -1209,8 +1746,21 @@ impl Guide {
         } else {
             self.now_seen + (dt / SEEN_MS).min(1.0) * (seen - self.now_seen)
         };
-        if self.now_seen >= (NOBODY_WANTS * self.cfg.usual).ln() {
+        let least = self.least();
+        if seen < least && !content.measured {
+            content.good_since = None;
+        }
+        if self.now_seen >= least {
             content.blurred_since = None;
+            let good = *content.good_since.get_or_insert(now);
+            content.measured |= now.saturating_sub(good) >= CONTENT_LEARN_MS;
+        } else if content.measured {
+            // It was good enough before, and now nothing can be measured. That says nothing.
+            content.lost_since = None;
+            self.content = Some(content);
+            return (now >= self.next_command)
+                .then(|| self.command(now, self.offset + self.shift + self.zoom.focus()))
+                .flatten();
         } else if self.sized
             && now.saturating_sub(*content.blurred_since.get_or_insert(now)) >= NOBODY_WANTS_MS
         {
@@ -1268,7 +1818,7 @@ impl Guide {
         let by = target - last;
         // Going on the same way is cheap, turning round is what the eye sees as pulsing.
         let same_way = by * self.going > 0.0 && now < self.next_command + SAME_WAY_MS;
-        let worth = if same_way || self.unsure || self.astray {
+        let worth = if same_way || (self.unsure && !self.has_tried(now)) || self.astray {
             WORTH
         } else {
             TURN
@@ -1288,11 +1838,33 @@ impl Guide {
     }
 
     /// Measure one position of the scan, then go to the next one or stop at the sharpest.
-    fn scan(&mut self, now: u64, mut scan: Scan, seen: f64, shift: f64) -> Option<f64> {
+    fn scan(
+        &mut self,
+        now: u64,
+        mut scan: Scan,
+        reading: Reading,
+        seen: f64,
+        shift: f64,
+    ) -> Option<f64> {
         let age = now.saturating_sub(scan.since);
         if age < self.cfg.delay_ms + SCAN_SETTLE_MS {
             self.scan = Some(scan);
             return None;
+        }
+        if reading == Reading::Of(seen) {
+            scan.dark_since = None;
+        } else if scan.has_to_read(self.least()) {
+            if now.saturating_sub(*scan.dark_since.get_or_insert(now)) <= BLINK_MS {
+                // Look at this place again when the light is back.
+                scan.since = now.saturating_sub(self.cfg.delay_ms + SCAN_SETTLE_MS);
+                (scan.sum, scan.pictures) = (0.0, 0);
+                self.scan = Some(scan);
+                return None;
+            }
+            if !scan.whole {
+                return self.leave(now, &scan);
+            }
+            // The operator has asked for it, so it goes on: there is nothing at this place.
         }
         scan.sum += seen;
         scan.pictures += 1;
@@ -1309,9 +1881,11 @@ impl Guide {
             by_size: shift,
         });
         let step = self.scan_step();
-        let poorest = (POOREST * self.cfg.usual).ln();
+        let poorest = self.poorest();
         let side = if self.back {
             SCAN_SIDE_BACK
+        } else if !scan.whole {
+            SCAN_SMALL
         } else {
             // A place beside the sharp one is enough to find it.
             let known = (self.known / step - 1.0).ceil() as i32;
@@ -1335,6 +1909,9 @@ impl Guide {
             return self.command(now, offset + rest);
         }
         let peak = scan.peak();
+        if scan.whole {
+            self.permit(Asked::No);
+        }
         self.has_looked = scan.look;
         self.offset = self.possible(scan.middle + peak.place * step);
         if let Some(half) = peak.half {
@@ -1355,18 +1932,33 @@ impl Guide {
             }
             self.known = 0.0;
         }
-        if !found && peak.sharpness < poorest {
+        if !found && peak.sharpness < self.least() {
             // Blurred everywhere, so none of it says anything: go where faces are sharp.
             // If that was the operator's choice, it is no use any more.
             if self.chosen {
                 self.home = None;
             }
-            self.offset = self.home().map_or(self.offset, |h| h.0);
+            let usual = self.home().filter(|_| self.started_astray).map(|h| h.0);
+            self.offset = self.possible(usual.unwrap_or(self.sharp_offset));
+            self.went_back = true;
         }
         self.forget();
         self.now_seen = peak.sharpness;
-        if peak.half.is_some() || scan.look {
+        let way = (self.offset - scan.middle).abs();
+        if scan.whole || scan.first || (found && way > ELSEWHERE * self.half_width()) {
+            self.tried = None;
+        } else {
+            self.end_try(now, scan.middle + shift);
+        }
+        if peak.half.is_some() || scan.look || peak.sharpness >= self.least() {
             self.as_good_as_it_gets = Some((self.offset, peak.sharpness));
+            // Of another person, and where everything was tried, nobody expects more.
+            self.brighter = None;
+            self.best_before = if scan.whole || scan.first {
+                peak.sharpness
+            } else {
+                self.best
+            };
         }
         if found {
             self.in_vain = 0;
@@ -1397,8 +1989,8 @@ impl Guide {
     }
 
     /// Find the most likely offset and make it the middle of the trials. Returns how far off it
-    /// may be.
-    fn estimate(&mut self, dt: f64) -> f64 {
+    /// may be. While the lens `rests` the offset stays: the changes of the light tell nothing.
+    fn estimate(&mut self, dt: f64, rests: bool) -> f64 {
         let pictures = self.weight / FACE_NOISE_MS;
         let half = self.half_width();
         let offset_spread = if self.lost {
@@ -1440,7 +2032,9 @@ impl Guide {
         self.best = self
             .best
             .clamp((POOREST * usual).ln(), (RICHEST * usual).ln());
-        self.recentre(steps);
+        if !rests {
+            self.recentre(steps);
+        }
         spread
     }
 

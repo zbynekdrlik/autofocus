@@ -40,6 +40,7 @@ impl Pilot {
         // The zoom may have moved while it was off, and nobody knows from where.
         self.guide.forget_zoom();
         self.take_over(focus);
+        self.guide.ask();
     }
 
     /// The operator chose this focus position.
@@ -57,17 +58,28 @@ impl Pilot {
         }
     }
 
-    /// Go on after a break with the lens at this position.
-    pub fn again(&mut self, focus: f64) {
+    /// Go on after a break with the lens at this position. After a `short` one the operator still
+    /// wants what they have just asked for.
+    pub fn again(&mut self, focus: f64, short: bool) {
         if (focus - self.anchor).abs() > self.max_travel {
             // Autofocus never goes there, so the operator did.
             self.anchor = focus;
         }
         // Nobody chose this picture, so it may be out of focus. The controller finds out by itself
         // when it gets blurred, the guide has to be told not to trust it.
-        self.guide.take_over(focus);
+        if short {
+            self.guide.go_on(focus);
+        } else {
+            self.guide.take_over(focus);
+        }
         self.controller.enable(focus);
         self.hold_anchor();
+    }
+
+    /// The same after the operator has turned the lens and zoomed at once.
+    pub fn turned_and_zoomed(&mut self, focus: f64) {
+        self.again(focus, false);
+        self.guide.turned_and_zoomed();
     }
 
     fn take_over(&mut self, focus: f64) {
@@ -125,6 +137,18 @@ impl Pilot {
         }
     }
 
+    /// The lost person may be a blurred face of this size. Returns where the lens should go to see.
+    pub fn guess(&mut self, now: u64, size: f64, zooming: bool) -> Option<f64> {
+        if !self.guided {
+            return self.controller.pause();
+        }
+        let next = self.guide.guess(now, size, zooming);
+        if next.is_some() {
+            tracing::info!(next, size, "is it the lost person?");
+        }
+        next
+    }
+
     /// There is something to measure again, with the lens at this position.
     pub fn resume(&mut self, focus: f64) {
         // The guide remembers the person, the controller has to look again.
@@ -133,7 +157,7 @@ impl Pilot {
         }
     }
 
-    /// The button chose another person.
+    /// The button was pressed: another person, or the same one looked at again.
     pub fn another_person(&mut self) {
         self.guide.another_person();
     }

@@ -1,6 +1,7 @@
 //! The HTTP side: dcontroller's rig-service contract, version 2.
 
 use crate::faces::{Faces, Shown};
+use crate::load::{self, Counter};
 use crate::panels::{self, Travel, View};
 use crate::store::Store;
 use crate::tally::Tally;
@@ -19,7 +20,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -29,6 +30,7 @@ const SILENT: Duration = Duration::from_millis(800);
 /// vcapture asks for the panels 2 to 4 times a second while they are on the screen, shading for the
 /// faces about once a second.
 const WATCHED: Duration = Duration::from_secs(3);
+const MINUTE: Duration = Duration::from_secs(60);
 
 /// What the operator wants. The engine follows every change of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,6 +45,8 @@ pub struct Service {
     machine: Machine,
     run_id: String,
     wanted: watch::Sender<Wanted>,
+    /// How often autofocus was switched off. Off and on again at once leaves no other trace.
+    times_off: AtomicU64,
     report: watch::Sender<Report>,
     /// What does not work beside the engine, by its source.
     notes: watch::Sender<BTreeMap<&'static str, String>>,
@@ -57,6 +61,7 @@ pub struct Service {
     asked_faces: Mutex<Option<Instant>>,
     /// The HFR button of this camera switches autofocus.
     hfr_switches: AtomicBool,
+    load: Mutex<Counter>,
     /// One change at a time.
     changing: Mutex<()>,
 }
@@ -69,6 +74,7 @@ impl Service {
             machine,
             run_id,
             wanted: watch::Sender::new(wanted),
+            times_off: AtomicU64::default(),
             report: watch::Sender::new(Report::default()),
             notes: watch::Sender::default(),
             tally: watch::Sender::default(),
@@ -79,6 +85,7 @@ impl Service {
             asked: Mutex::default(),
             asked_faces: Mutex::default(),
             hfr_switches: AtomicBool::default(),
+            load: Mutex::default(),
             changing: Mutex::new(()),
         })
     }
@@ -179,7 +186,20 @@ impl Service {
 
     /// Change what the operator wants, without saving it.
     pub fn want(&self, wanted: Wanted) {
+        self.count_off(wanted.state);
         self.wanted.send_replace(wanted);
+    }
+
+    /// Before the engine can see the change.
+    fn count_off(&self, state: PowerState) {
+        if state == PowerState::Off {
+            self.times_off.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// How often autofocus was switched off since the start.
+    pub fn times_off(&self) -> u64 {
+        self.times_off.load(Ordering::SeqCst)
     }
 
     /// What the engine is doing.
@@ -195,6 +215,40 @@ impl Service {
             *old = report;
             changed
         });
+    }
+
+    fn load(&self) -> MutexGuard<'_, Counter> {
+        self.load.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Closer looks at faces took this long.
+    pub fn looked(&self, took: &[Duration]) {
+        if !took.is_empty() {
+            let mut load = self.load();
+            took.iter().for_each(|took| load.looked(*took));
+        }
+    }
+
+    /// Count the processor time of every minute, for the status and the log.
+    pub async fn count_load(&self) {
+        let mut began = Instant::now();
+        loop {
+            tokio::time::sleep(MINUTE).await;
+            let lasted = std::mem::replace(&mut began, Instant::now()).elapsed();
+            let Some(used) = load::cpu_time() else {
+                tracing::warn!("the processor time cannot be read");
+                continue;
+            };
+            let load = self.load().minute(lasted, used);
+            tracing::info!(
+                minute = load.minute,
+                average = load.average,
+                highest = load.highest,
+                looks = load.looks,
+                look_ms = load.look_ms,
+                "processor time, parts of one core"
+            );
+        }
     }
 
     /// Say in the status that something of `source` does not work, or that it works again.
@@ -226,6 +280,7 @@ impl Service {
             saved.clone()?;
         }
         let before = self.wanted.borrow().state;
+        self.count_off(state);
         self.wanted.send_modify(|w| w.state = state);
         tracing::info!(
             caller,
@@ -266,6 +321,7 @@ impl Service {
             "state": state,
             "switchable": true,
             "autofocus": report,
+            "load": self.load().load(),
             "on_air": tally.on_air_name(),
             "links": [tally.link()],
         })

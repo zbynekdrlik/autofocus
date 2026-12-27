@@ -20,6 +20,40 @@ pub trait Frames {
     fn another_person(&mut self) -> bool {
         false
     }
+
+    /// Whether the button was pressed since the last call and there is nobody else.
+    fn look_again(&mut self) -> bool {
+        false
+    }
+
+    /// What does not work although pictures come, for the status.
+    fn problem(&self) -> Option<String> {
+        None
+    }
+
+    /// How long the closer looks at faces since the last call took.
+    fn looked(&mut self) -> Vec<Duration> {
+        Vec::new()
+    }
+}
+
+/// The camera, also while no picture comes.
+pub trait Source {
+    type Frames: Frames;
+
+    fn open(&mut self) -> Result<Self::Frames, String>;
+
+    /// Autofocus was switched. On: somebody who is not seen then is not waited for any more. Off:
+    /// nobody's face is remembered. A break in the pictures is no reason for either.
+    fn switched(&mut self, _on: bool) {}
+}
+
+impl<F: Frames, O: FnMut() -> Result<F, String>> Source for O {
+    type Frames = F;
+
+    fn open(&mut self) -> Result<F, String> {
+        self()
+    }
 }
 
 /// Sharpness changes with every frame; nobody reads it that fast.
@@ -29,18 +63,18 @@ const RETRY_AFTER: Duration = Duration::from_secs(1);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 /// Run on a thread of its own, entered into the tokio runtime.
-pub fn run<F: Frames>(
-    service: &Arc<Service>,
-    lens: impl Lens,
-    mut open: impl FnMut() -> Result<F, String>,
-) -> Infallible {
+pub fn run<S: Source>(service: &Arc<Service>, lens: impl Lens, mut camera: S) -> Infallible {
     let runtime = tokio::runtime::Handle::current();
     let mut wanted = service.wanted();
     let mut now = *wanted.borrow_and_update();
     let mut engine = Engine::new(lens, now.config.controller());
     engine.set_on(now.state == PowerState::On);
-    let mut frames = None;
+    let mut frames: Option<S::Frames> = None;
+    if now.state == PowerState::On {
+        camera.switched(true);
+    }
     let mut was_measured = false;
+    let mut times_off = service.times_off();
     let mut shown: Option<(Instant, Report)> = None;
     loop {
         let report = engine.report();
@@ -74,15 +108,31 @@ pub fn run<F: Frames>(
         }
         if wanted.has_changed().unwrap_or(false) {
             let new = *wanted.borrow_and_update();
+            let before = std::mem::replace(&mut times_off, service.times_off());
+            if before != times_off && now.state == PowerState::On && new.state == PowerState::On {
+                // Off and on again while it waited for a picture: the operator starts anew.
+                now.state = PowerState::Off;
+                engine.set_on(false);
+                camera.switched(false);
+            }
             follow(&mut engine, now, new);
+            if now.state != new.state {
+                camera.switched(new.state == PowerState::On);
+                service.note("recogniser", None);
+            }
             now = new;
             continue;
         }
 
         let result = match &mut frames {
-            Some(source) => F::next(source, &now.config).map(|(at, sight)| {
+            Some(source) => source.next(&now.config).map(|(at, sight)| {
+                service.note("recogniser", source.problem());
+                service.looked(&source.looked());
                 if source.another_person() {
                     engine.another_person();
+                }
+                if source.look_again() {
+                    engine.look_again();
                 }
                 match sight {
                     // Only the faces are wanted. The engine would read the lens for the panels.
@@ -91,7 +141,7 @@ pub fn run<F: Frames>(
                     None => engine.unread(at),
                 }
             }),
-            None => open().map(|source| frames = Some(source)),
+            None => camera.open().map(|source| frames = Some(source)),
         };
         if let Err(why) = result {
             engine.no_frames(&why);

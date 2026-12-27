@@ -1,16 +1,22 @@
-//! Finds faces in a small grey picture with YuNet, run by tract (no native library).
+//! Finds faces in a grey picture with YuNet, run by tract (no native library), and knows a face
+//! again ([`known`]).
 //!
-//! On the cam5 test pictures of 20.12.2026, grey and at this size, every whole face scored
-//! 0.78-0.90, a blurred half face about 0.3 and a picture without a face below 0.1.
+//! On the cam5 test pictures of 20.12.2026, grey and at a sixth, every whole face scored
+//! 0.78-0.90, a blurred half face about 0.3 and a picture without a face below 0.1. On the recording
+//! of 27.12.2026 a sixth missed up to 67 % of the turned faces and 95 % of those of cam3 (60 to 80
+//! pixels wide), a third 0 to 8 %.
 
+pub mod known;
 pub mod person;
 
+use af_core::sharpness::Region;
 use af_core::target::Face;
 use std::io::Cursor;
 use std::sync::Arc;
 use tract_onnx::prelude::*;
 
-/// The picture size the detector takes: the 1920x1080 picture made [`SHRINK`] times smaller.
+/// The picture, and the size of it that the person detector takes: [`SHRINK`] times smaller.
+const FULL: (usize, usize) = (1920, 1080);
 pub const WIDTH: usize = 320;
 pub const HEIGHT: usize = 180;
 pub const SHRINK: usize = 6;
@@ -18,10 +24,7 @@ pub const SHRINK: usize = 6;
 /// The network needs multiples of 32.
 const GRID: usize = 32;
 const PADDED: usize = 192;
-/// The part of the picture that is enough for one known face, at a quarter of the cost.
-const PART_WIDTH: usize = 160;
-const PART_HEIGHT: usize = 96;
-/// A face bigger than this part of it does not fit in for sure.
+/// A face bigger than this part of a view does not fit in for sure.
 const FITS: f64 = 0.45;
 const STRIDES: [usize; 3] = [8, 16, 32];
 /// Below it there is no face.
@@ -31,17 +34,92 @@ const SAME: f64 = 0.3;
 
 static MODEL: &[u8] = include_bytes!("../model/face_detection_yunet_2023mar.onnx");
 
+/// The part of the picture to look at, and how many times smaller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct View {
+    pub region: Region,
+    pub shrink: usize,
+}
+
+impl View {
+    /// The whole picture. A third costs five times as much as a sixth and finds small faces too.
+    pub fn whole(shrink: usize) -> Self {
+        let region = Region {
+            x: 0,
+            y: 0,
+            width: FULL.0,
+            height: FULL.1,
+        };
+        Self { region, shrink }
+    }
+
+    /// The part around a face, as fine as it fits in. It always costs the same.
+    pub fn around(face: &Face) -> Self {
+        let fits = |shrink: &usize| {
+            let part = |pixels: usize| FITS * (pixels * shrink) as f64;
+            face.width <= part(WIDTH) && face.height <= part(PADDED)
+        };
+        let Some(shrink) = [2, 3].into_iter().find(fits) else {
+            return Self::whole(SHRINK);
+        };
+        // On the grid of the whole picture, so that the network sees the face the same way.
+        let part = |middle: f64, pixels: usize, all: usize| {
+            let cell = GRID * shrink;
+            let size = pixels * shrink;
+            let start = ((middle - size as f64 / 2.0) / cell as f64)
+                .round()
+                .max(0.0) as usize;
+            let last = all.next_multiple_of(cell).saturating_sub(size);
+            let start = (start * cell).min(last);
+            (start, size.min(all - start))
+        };
+        let (x, width) = part(face.x, WIDTH, FULL.0);
+        let (y, height) = part(face.y, PADDED, FULL.1);
+        let region = Region {
+            x,
+            y,
+            width,
+            height,
+        };
+        Self { region, shrink }
+    }
+
+    /// The size of the small picture.
+    pub fn size(&self) -> (usize, usize) {
+        let (width, height) = (self.region.width, self.region.height);
+        (width / self.shrink, height / self.shrink)
+    }
+
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        let r = self.region;
+        let inside = |at: f64, start: usize, size: usize| {
+            (start as f64..(start + size) as f64).contains(&at)
+        };
+        inside(x, r.x, r.width) && inside(y, r.y, r.height)
+    }
+}
+
+/// A face, in pixels of the full picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Found {
+    pub face: Face,
+    pub score: f32,
+    /// The eyes, the nose and the corners of the mouth, those on the left of the picture first.
+    pub points: [[f32; 2]; 5],
+}
+
 /// Output positions of one stride.
 struct Outputs {
     stride: usize,
     class: usize,
     object: usize,
     bounds: usize,
+    points: usize,
 }
 
 pub struct Detector {
-    whole: Arc<TypedRunnableModel>,
-    part: Arc<TypedRunnableModel>,
+    small: Arc<TypedRunnableModel>,
+    large: Arc<TypedRunnableModel>,
     outputs: Vec<Outputs>,
 }
 
@@ -77,108 +155,89 @@ impl Detector {
                     class: position("cls", stride)?,
                     object: position("obj", stride)?,
                     bounds: position("bbox", stride)?,
+                    points: position("kps", stride)?,
                 })
             })
             .collect::<TractResult<_>>()?;
-        let sized = |model: InferenceModel, width: usize, height: usize| {
+        let sized = |model: InferenceModel, times: usize| {
             model
-                .with_input_fact(0, f32::fact([1, 3, height, width]).into())?
+                .with_input_fact(0, f32::fact([1, 3, times * PADDED, times * WIDTH]).into())?
                 .into_optimized()?
                 .into_runnable()
         };
         Ok(Self {
-            part: sized(model.clone(), PART_WIDTH, PART_HEIGHT)?,
-            whole: sized(model, WIDTH, PADDED)?,
+            small: sized(model.clone(), 1)?,
+            large: sized(model, 2)?,
             outputs,
         })
     }
 
-    /// Find the faces in a grey picture of [`WIDTH`] x [`HEIGHT`]. Positions are those of the
-    /// full 1920x1080 picture.
-    pub fn find(&self, grey: &[u8]) -> Result<Vec<Face>, String> {
-        if grey.len() != WIDTH * HEIGHT {
+    /// Find the faces in the grey picture of a view.
+    pub fn find(&self, view: &View, grey: &[u8]) -> Result<Vec<Found>, String> {
+        let (width, height) = view.size();
+        if grey.len() != width * height || width > 2 * WIDTH || height > 2 * PADDED {
             return Err(format!("face detector: {} pixels", grey.len()));
         }
-        self.run(&self.whole, grey, (0, 0), (WIDTH, PADDED))
+        self.run(view, grey)
             .map_err(|e| format!("face detector: {e:#}"))
     }
 
-    /// Find the faces around a known one, and tell which part of the picture was looked at. `None`
-    /// when the face is too big for that.
-    pub fn find_near(&self, grey: &[u8], face: &Face) -> Result<Option<(Vec<Face>, Face)>, String> {
-        if grey.len() != WIDTH * HEIGHT {
-            return Err(format!("face detector: {} pixels", grey.len()));
-        }
-        let fits = |size: f64, part: usize| size <= FITS * (part * SHRINK) as f64;
-        if !fits(face.width, PART_WIDTH) || !fits(face.height, PART_HEIGHT) {
-            return Ok(None);
-        }
-        // On the grid of the whole picture, so that the network sees the face the same way.
-        let start = |middle: f64, part: usize, all: usize| {
-            let start = middle / SHRINK as f64 - part as f64 / 2.0;
-            let cell = (start / GRID as f64).round().max(0.0) as usize * GRID;
-            cell.min(all - part)
+    fn run(&self, view: &View, grey: &[u8]) -> TractResult<Vec<Found>> {
+        let (width, height) = view.size();
+        let (model, columns, rows) = if width > WIDTH || height > PADDED {
+            (&self.large, 2 * WIDTH, 2 * PADDED)
+        } else {
+            (&self.small, WIDTH, PADDED)
         };
-        let corner = (
-            start(face.x, PART_WIDTH, WIDTH),
-            start(face.y, PART_HEIGHT, PADDED),
-        );
-        let full = |pixels: usize| (pixels * SHRINK) as f64;
-        let part = Face {
-            x: full(corner.0 + PART_WIDTH / 2),
-            y: full(corner.1 + PART_HEIGHT / 2),
-            width: full(PART_WIDTH),
-            height: full(PART_HEIGHT),
-        };
-        self.run(&self.part, grey, corner, (PART_WIDTH, PART_HEIGHT))
-            .map(|faces| Some((faces, part)))
-            .map_err(|e| format!("face detector: {e:#}"))
-    }
-
-    fn run(
-        &self,
-        model: &Arc<TypedRunnableModel>,
-        grey: &[u8],
-        corner: (usize, usize),
-        size: (usize, usize),
-    ) -> TractResult<Vec<Face>> {
-        let input = tract_ndarray::Array4::from_shape_fn((1, 3, size.1, size.0), |(_, _, y, x)| {
-            let at = (y + corner.1) * WIDTH + x + corner.0;
-            grey.get(at).map_or(0.0, |&p| f32::from(p))
+        let input = tract_ndarray::Array4::from_shape_fn((1, 3, rows, columns), |(_, _, y, x)| {
+            if x < width && y < height {
+                f32::from(grey[y * width + x])
+            } else {
+                0.0
+            }
         });
         let results = model.run(tvec!(input.into_tensor().into()))?;
         let values = |i: usize| -> TractResult<Vec<f32>> {
-            let view = results[i].to_plain_array_view::<f32>()?;
-            Ok(view.iter().copied().collect())
+            let plain = results[i].to_plain_array_view::<f32>()?;
+            Ok(plain.iter().copied().collect())
         };
-        let mut found = Vec::new();
+        let mut found: Vec<Found> = Vec::new();
         for o in &self.outputs {
-            let (class, object, bounds) = (values(o.class)?, values(o.object)?, values(o.bounds)?);
-            let columns = size.0 / o.stride;
-            let cells = class.iter().zip(&object).zip(bounds.as_chunks::<4>().0);
-            for (i, ((&c, &b), rect)) in cells.enumerate() {
+            let (class, object) = (values(o.class)?, values(o.object)?);
+            let (bounds, points) = (values(o.bounds)?, values(o.points)?);
+            let cells = class.iter().zip(&object);
+            let shapes = bounds.as_chunks::<4>().0.iter();
+            let shapes = shapes.zip(points.as_chunks::<10>().0);
+            for (i, ((&c, &b), (rect, points))) in cells.zip(shapes).enumerate() {
                 let score = (c.clamp(0.0, 1.0) * b.clamp(0.0, 1.0)).sqrt();
                 if score < SCORE {
                     continue;
                 }
-                let scale = (o.stride * SHRINK) as f64;
-                let at = |cell: usize, offset: f32, corner: usize| {
-                    (cell as f64 + f64::from(offset)) * scale + (corner * SHRINK) as f64
-                };
-                let face = Face {
-                    x: at(i % columns, rect[0], corner.0),
-                    y: at(i / columns, rect[1], corner.1),
-                    width: f64::from(rect[2].exp()) * scale,
-                    height: f64::from(rect[3].exp()) * scale,
-                };
-                found.push((score, face));
+                let scale = (o.stride * view.shrink) as f64;
+                let across = columns / o.stride;
+                let x =
+                    |by: f32| ((i % across) as f64 + f64::from(by)) * scale + view.region.x as f64;
+                let y =
+                    |by: f32| ((i / across) as f64 + f64::from(by)) * scale + view.region.y as f64;
+                found.push(Found {
+                    face: Face {
+                        x: x(rect[0]),
+                        y: y(rect[1]),
+                        width: f64::from(rect[2].exp()) * scale,
+                        height: f64::from(rect[3].exp()) * scale,
+                    },
+                    score,
+                    points: std::array::from_fn(|p| {
+                        [x(points[2 * p]) as f32, y(points[2 * p + 1]) as f32]
+                    }),
+                });
             }
         }
-        found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let mut faces: Vec<Face> = Vec::new();
-        for (_, face) in found {
-            if faces.iter().all(|f| f.shared(&face) < SAME) {
-                faces.push(face);
+        found.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let mut faces: Vec<Found> = Vec::new();
+        for new in found {
+            if faces.iter().all(|f| f.face.shared(&new.face) < SAME) {
+                faces.push(new);
             }
         }
         Ok(faces)

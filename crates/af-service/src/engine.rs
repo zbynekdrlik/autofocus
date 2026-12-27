@@ -16,6 +16,8 @@ pub trait Lens {
 
 /// A lens that does not answer is tried again after this long.
 const RETRY_MS: u64 = 1000;
+/// Except the first time: one lost answer is no lost lens.
+const ONCE_MORE_MS: u64 = 50;
 /// How often the position of a resting lens is read. The operator's hand is noticed this late.
 const READ_EVERY_MS: u64 = 500;
 /// The position read this long after a command is the final one (measured: 40-80 ms).
@@ -60,6 +62,8 @@ const MAX_PAUSE_MS: u64 = 10_000;
 /// A camera that did not tell its lens for this long was perhaps switched off and on. A picture
 /// that breaks off on cam5 is back within 3 s.
 const AWAY_MS: u64 = 5000;
+/// After a break of up to this long (cam5 needs it) the operator still wants what they asked for.
+const SHORT_BREAK_MS: u64 = 3000;
 /// Its lens may go to its start by itself so long after that.
 const WAKES_MS: u64 = 20_000;
 /// The relay answers within 34 ms (measured on cam5 under load).
@@ -131,8 +135,11 @@ pub struct Engine<L> {
     zoomed_from: Option<f64>,
     /// Switched on, but the focus was not checked yet.
     fresh: bool,
-    /// Another person was chosen since it was switched off, and the pilot has not been told.
-    another: bool,
+    /// The button was pressed while the pilot could not be told: it was off, the relay was away or
+    /// the operator had the lens in the hand.
+    pressed: bool,
+    /// The last reading of the position failed.
+    failed: bool,
     sharpness: Option<f64>,
     /// For the people who watch.
     meter: Meter,
@@ -188,7 +195,8 @@ impl<L: Lens> Engine<L> {
             zoomed_at: None,
             zoomed_from: None,
             fresh: false,
-            another: false,
+            pressed: false,
+            failed: false,
             sharpness: None,
             meter: Meter::default(),
             seen: VecDeque::new(),
@@ -211,7 +219,7 @@ impl<L: Lens> Engine<L> {
             self.on = on;
             self.fresh = on;
             // The choice may come before the switch, then it counts for this start.
-            self.another &= on;
+            self.pressed &= on;
             self.hands_off = false;
             self.hands_off_until = 0;
             self.told = None;
@@ -306,11 +314,25 @@ impl<L: Lens> Engine<L> {
     /// The button chose another person: what was sharp for the one before says nothing about them.
     pub fn another_person(&mut self) {
         self.meter = Meter::default();
-        if !self.on || self.fresh {
-            // The pilot is about to start, and that would forget it.
-            self.another = true;
+        self.press();
+    }
+
+    fn press(&mut self) {
+        let in_hand = self
+            .last_frame
+            .is_some_and(|now| now < self.hands_off_until);
+        if !self.on || self.focus.is_none() || in_hand {
+            // The pilot is about to start from another focus, and that would forget it.
+            self.pressed = true;
         } else {
             self.pilot.another_person();
+        }
+    }
+
+    /// The button was pressed, and there is nobody else: the operator wants this person sharp.
+    pub fn look_again(&mut self) {
+        if self.on {
+            self.press();
         }
     }
 
@@ -347,15 +369,17 @@ impl<L: Lens> Engine<L> {
                         .read_by_hand(now, &frame, self.lens_in_picture(now), self.kind);
                 }
                 // The operator sees a back, and only a face shows how sharp it can be.
-                Sight::Back(_) | Sight::NoFace { .. } => self.meter.no_face(now),
+                Sight::Back(_) | Sight::NoFace { .. } | Sight::Guess { .. } => {
+                    self.meter.no_face(now);
+                }
             }
             return;
         }
         self.sharpness = match sight {
             Sight::Measured(frame) | Sight::Back(frame) => Some(frame.sharpness),
-            Sight::NoFace { .. } => None,
+            Sight::NoFace { .. } | Sight::Guess { .. } => None,
         };
-        self.lost = matches!(sight, Sight::NoFace { .. });
+        self.lost = matches!(sight, Sight::NoFace { .. } | Sight::Guess { .. });
         self.turned = matches!(sight, Sight::Back(_));
         let back = self.last_frame.is_some_and(|last| now < last);
         let gap = self.last_frame.map_or(0, |last| now.abs_diff(last));
@@ -371,7 +395,7 @@ impl<L: Lens> Engine<L> {
         self.unread_since = None;
         let zoom = match sight {
             Sight::Measured(frame) | Sight::Back(frame) => frame.zoom,
-            Sight::NoFace { zoom, .. } => zoom,
+            Sight::NoFace { zoom, .. } | Sight::Guess { zoom, .. } => zoom,
         };
         if let Some(zoom) = zoom {
             self.read_zoom(now, zoom);
@@ -393,7 +417,7 @@ impl<L: Lens> Engine<L> {
                 }
             }
             Sight::Back(frame) => self.meter.read_back(now, &frame),
-            Sight::NoFace { .. } => self.meter.no_face(now),
+            Sight::NoFace { .. } | Sight::Guess { .. } => self.meter.no_face(now),
         }
         if now < self.hands_off_until {
             self.forgive_drift(now);
@@ -422,10 +446,14 @@ impl<L: Lens> Engine<L> {
                     focus,
                     "the lens was turned and zoomed, nobody chose this focus"
                 );
-                self.pilot.again(focus);
+                self.pilot.turned_and_zoomed(focus);
             } else {
                 self.chosen(focus);
             }
+        }
+        if self.focus.is_some() && std::mem::take(&mut self.pressed) {
+            // After the hand: the last word was the button.
+            self.pilot.another_person();
         }
         if let Some(target) = self.waiting
             && now >= self.last_move + COMMAND_GAP_MS
@@ -451,6 +479,10 @@ impl<L: Lens> Engine<L> {
                     self.pilot.resume(self.waiting.unwrap_or(focus));
                 }
                 self.pilot.on_back(now, frame)
+            }
+            Sight::Guess { size, zooming, .. } => {
+                self.no_face = true;
+                self.pilot.guess(now, size, zooming || ignored)
             }
             Sight::NoFace {
                 detail, zooming, ..
@@ -561,7 +593,14 @@ impl<L: Lens> Engine<L> {
             return true;
         }
         let before = self.focus;
-        self.read(now) && self.focus == before
+        if !self.read(now) {
+            if let Some(focus) = self.focus {
+                // It was not sent.
+                self.pilot.lens_is_at(now, focus);
+            }
+            return false;
+        }
+        self.focus == before
     }
 
     /// Send a command, or keep it until the camera takes it. A newer one replaces it.
@@ -612,7 +651,7 @@ impl<L: Lens> Engine<L> {
 
     fn read_is_due(&self, now: u64) -> bool {
         let readable = self.waiting.is_none() && now >= self.last_move + READABLE_MS;
-        now >= self.next_read && (self.focus.is_none() || readable)
+        now >= self.next_read && (self.focus.is_none() || self.failed || readable)
     }
 
     /// Read the lens position. Returns whether it answered.
@@ -620,17 +659,21 @@ impl<L: Lens> Engine<L> {
         self.next_read = now + READ_EVERY_MS;
         let real = match self.lens.position() {
             Ok(real) => real,
+            Err(e) if self.focus.is_some() && !std::mem::replace(&mut self.failed, true) => {
+                // One lost answer says nothing about the lens. Another one does.
+                tracing::warn!(e, "the lens position was not read, once more");
+                self.next_read = now + ONCE_MORE_MS;
+                return false;
+            }
             Err(e) => {
                 self.lose_lens(now, e);
                 return false;
             }
         };
+        self.failed = false;
         self.problem = None;
-        if self
-            .told
-            .replace(now)
-            .is_some_and(|told| now.abs_diff(told) > AWAY_MS)
-        {
+        let away = self.told.replace(now).map(|told| now.abs_diff(told));
+        if away.is_some_and(|away| away > AWAY_MS) {
             tracing::info!("the camera is back, its lens may go to its start");
             self.came_back = Some(now);
         }
@@ -684,11 +727,9 @@ impl<L: Lens> Engine<L> {
                 tracing::info!(real, "starting from the lens position");
                 if std::mem::take(&mut self.fresh) {
                     self.pilot.switched_on(real);
-                    if std::mem::take(&mut self.another) {
-                        self.pilot.another_person();
-                    }
                 } else {
-                    self.pilot.again(real);
+                    let short = away.is_some_and(|away| away <= SHORT_BREAK_MS);
+                    self.pilot.again(real, short);
                 }
                 self.focus = Some(real);
             }
@@ -709,7 +750,7 @@ impl<L: Lens> Engine<L> {
                 focus,
                 "the camera was just switched on, nobody chose this focus"
             );
-            self.pilot.again(focus);
+            self.pilot.again(focus, false);
         } else {
             tracing::info!(focus, "the operator chose this focus");
             self.pilot.operator(focus);

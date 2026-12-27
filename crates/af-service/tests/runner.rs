@@ -6,7 +6,7 @@ use af_core::controller::{Frame, OnAir};
 use af_service::api::{Service, Wanted};
 use af_service::engine::Lens;
 use af_service::eye::Sight;
-use af_service::runner::{Frames, run};
+use af_service::runner::{self, Frames, run};
 use af_service::store::Store;
 use af_service::tally::Tally;
 use rig_service::{Machine, PowerState};
@@ -24,6 +24,9 @@ struct World {
     read: AtomicUsize,
     time: AtomicU64,
     no_picture: AtomicBool,
+    no_tap: AtomicBool,
+    /// The next picture takes long.
+    slow: AtomicBool,
     /// The zoom is known, so the face has a size and a percentage.
     sized: AtomicBool,
     pressed: AtomicBool,
@@ -32,6 +35,14 @@ struct World {
     most: Mutex<f64>,
     /// The face shows less detail than it did.
     dull: AtomicBool,
+    /// It shows none.
+    blank: AtomicBool,
+    /// The button is pressed, and there is nobody else.
+    again: AtomicBool,
+    /// How often the source heard that nobody who is gone has to be waited for.
+    begun: AtomicUsize,
+    /// How often it heard that autofocus was switched off.
+    ended: AtomicUsize,
     config: Mutex<Option<Config>>,
 }
 
@@ -55,17 +66,26 @@ impl Frames for Source {
         self.0.pressed.load(Ordering::SeqCst)
     }
 
+    fn look_again(&mut self) -> bool {
+        self.0.again.swap(false, Ordering::SeqCst)
+    }
+
     fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
         std::thread::sleep(Duration::from_millis(1));
         if self.0.no_picture.load(Ordering::SeqCst) {
             return Err("no picture".into());
+        }
+        if self.0.slow.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(300));
         }
         *self.0.config.lock().unwrap() = Some(*config);
         let sized = self.0.sized.load(Ordering::SeqCst);
         let away = *self.0.away.lock().unwrap();
         let frame = Frame {
             sharpness: if sized {
-                let detail = if self.0.dull.load(Ordering::SeqCst) {
+                let detail = if self.0.blank.load(Ordering::SeqCst) {
+                    0.0
+                } else if self.0.dull.load(Ordering::SeqCst) {
                     15.0
                 } else {
                     20.0
@@ -83,6 +103,24 @@ impl Frames for Source {
             self.0.time.fetch_add(33, Ordering::SeqCst),
             Some(Sight::Measured(frame)),
         ))
+    }
+}
+
+struct Stand(Arc<World>);
+
+impl runner::Source for Stand {
+    type Frames = Source;
+
+    fn open(&mut self) -> Result<Source, String> {
+        if self.0.no_tap.load(Ordering::SeqCst) {
+            return Err("no tap".into());
+        }
+        Ok(Source::open(&self.0))
+    }
+
+    fn switched(&mut self, on: bool) {
+        let heard = if on { &self.0.begun } else { &self.0.ended };
+        heard.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -132,7 +170,7 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
     std::thread::spawn(move || {
         let _entered = runtime.enter();
         let lens = Focus(loop_world.clone());
-        run(&loop_service, lens, || Ok(Source::open(&loop_world)))
+        run(&loop_service, lens, Stand(loop_world))
     });
     tokio::task::spawn_blocking(move || {
         let activity = || service.report().activity;
@@ -142,6 +180,10 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
         wanted.state = PowerState::On;
         service.want(wanted);
         until("holding", || activity() == Activity::Holding);
+        // The source was opened after the switch and has to hear of it too: it may know somebody
+        // from before.
+        let begun = || world.begun.load(Ordering::SeqCst);
+        assert_eq!(begun(), 1);
 
         wanted.config.area.x = 100;
         service.want(wanted);
@@ -160,6 +202,7 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
         assert_eq!(activity(), Activity::Waiting);
         world.no_picture.store(false, Ordering::SeqCst);
         until("holding again", || activity() == Activity::Holding);
+        assert_eq!(begun(), 1, "a break is no new beginning");
 
         // As long as the button chooses somebody else, nobody knows what a hundred percent is.
         world.sized.store(true, Ordering::SeqCst);
@@ -174,6 +217,9 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
         service.want(wanted);
         until("off", || activity() == Activity::Off);
         until("source closed", || world.open.load(Ordering::SeqCst) == 0);
+        assert_eq!(begun(), 1);
+        let ended = world.ended.load(Ordering::SeqCst);
+        assert_eq!(ended, 1, "nobody's face is remembered while it is off");
 
         // Somebody has the panels on the screen: it measures, but it stays off.
         service.watch();
@@ -229,7 +275,7 @@ async fn who_sees_the_camera_reaches_the_lens() {
         std::thread::spawn(move || {
             let _entered = runtime.enter();
             let lens = Focus(loop_world.clone());
-            run(&service, lens, || Ok(Source::open(&loop_world)))
+            run(&service, lens, Stand(loop_world))
         });
         let watched = tokio::task::spawn_blocking(move || {
             let pictures = |ms| {
@@ -245,4 +291,125 @@ async fn who_sees_the_camera_reaches_the_lens() {
         most.push(watched.await.unwrap());
     }
     assert!(most[0] > 0.5 && most[1] <= 0.5, "{most:?} widths");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_nothing_to_measure_only_the_button_starts_a_search() {
+    let dir = std::env::temp_dir().join(format!("af-runner-again-{}", std::process::id()));
+    let machine = Machine {
+        name: "cam5".into(),
+        addresses: vec![],
+    };
+    let wanted = Wanted {
+        state: PowerState::On,
+        config: Config::default(),
+    };
+    // Nothing is saved.
+    let service = Service::new(Store::new(&dir), machine, "run".into(), wanted);
+    service.set_tally(Tally {
+        on_air: OnAir::Program,
+        ..Tally::default()
+    });
+    let world = Arc::new(World::default());
+    world.sized.store(true, Ordering::SeqCst);
+    let loop_world = world.clone();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        let lens = Focus(loop_world.clone());
+        run(&service, lens, Stand(loop_world))
+    });
+    let watched = tokio::task::spawn_blocking(move || {
+        let went = |ms| {
+            *world.most.lock().unwrap() = 0.0;
+            let from = world.time.load(Ordering::SeqCst);
+            until("pictures", || world.time.load(Ordering::SeqCst) > from + ms);
+            *world.most.lock().unwrap() / 0.015
+        };
+        went(8000);
+        world.blank.store(true, Ordering::SeqCst);
+        let first = went(9000);
+        let rest = went(20_000);
+        world.again.store(true, Ordering::SeqCst);
+        [first, rest, went(9000)]
+    });
+    let [first, rest, again] = watched.await.unwrap();
+    assert!(
+        first < 0.5 && rest < 0.5 && again > 2.0,
+        "{first:.2}, {rest:.2}, {again:.2} widths"
+    );
+}
+
+/// Third review of 27.12.2026: the source was told only while it was open, so the face stayed known
+/// after autofocus had been switched off.
+#[tokio::test(flavor = "multi_thread")]
+async fn switched_off_while_no_picture_comes_nobody_is_remembered() {
+    let dir = std::env::temp_dir().join(format!("af-runner-off-{}", std::process::id()));
+    let machine = Machine {
+        name: "cam5".into(),
+        addresses: vec![],
+    };
+    let mut wanted = Wanted {
+        state: PowerState::On,
+        config: Config::default(),
+    };
+    // Nothing is saved.
+    let service = Service::new(Store::new(&dir), machine, "run".into(), wanted);
+    let world = Arc::new(World::default());
+    let (loop_service, loop_world) = (service.clone(), world.clone());
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        let lens = Focus(loop_world.clone());
+        run(&loop_service, lens, Stand(loop_world))
+    });
+    tokio::task::spawn_blocking(move || {
+        until("pictures", || world.time.load(Ordering::SeqCst) > 500);
+        world.no_tap.store(true, Ordering::SeqCst);
+        world.no_picture.store(true, Ordering::SeqCst);
+        until("source closed", || world.open.load(Ordering::SeqCst) == 0);
+        wanted.state = PowerState::Off;
+        service.want(wanted);
+        until("told", || world.ended.load(Ordering::SeqCst) == 1);
+    })
+    .await
+    .unwrap();
+}
+
+/// Fourth review of 27.12.2026: off and on again while the loop waits for a picture. Nobody heard of it,
+/// and the face stayed known.
+#[tokio::test(flavor = "multi_thread")]
+async fn switched_off_and_on_at_once_everybody_hears_of_both() {
+    let dir = std::env::temp_dir().join(format!("af-runner-twice-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let machine = Machine {
+        name: "cam5".into(),
+        addresses: vec![],
+    };
+    let wanted = Wanted {
+        state: PowerState::On,
+        config: Config::default(),
+    };
+    let service = Service::new(Store::new(&dir), machine, "run".into(), wanted);
+    let world = Arc::new(World::default());
+    let (loop_service, loop_world) = (service.clone(), world.clone());
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        let lens = Focus(loop_world.clone());
+        run(&loop_service, lens, Stand(loop_world))
+    });
+    tokio::task::spawn_blocking(move || {
+        until("pictures", || world.time.load(Ordering::SeqCst) > 500);
+        assert_eq!(world.begun.load(Ordering::SeqCst), 1);
+        world.slow.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        service.switch(PowerState::Off, "test").unwrap();
+        service.switch(PowerState::On, "test").unwrap();
+        until("told", || world.ended.load(Ordering::SeqCst) == 1);
+        until("told again", || world.begun.load(Ordering::SeqCst) == 2);
+    })
+    .await
+    .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }

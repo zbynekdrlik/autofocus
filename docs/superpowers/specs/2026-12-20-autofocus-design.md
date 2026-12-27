@@ -21,13 +21,13 @@ Not a goal: changing focus between people, following somebody across the stage, 
 
 The first version rested, searched with three positions when sharpness dropped, and rested again. The tests with a person on 20.12.2026 showed that this is too slow and too busy. Since then (`af-core/src/guide.rs`):
 
-1. **The face gives the region.** It is found about four times a second. Somebody who passes by (1.35 times bigger or smaller) is not taken.
+1. **The face gives the region.** It is found about four times a second. Whose face it is, tells the face itself (last section).
 2. **The size of the face gives the distance.** Measured on cam5: the sharp position moves by -0.095 when the face gets twice as big. The focus follows without a search.
 3. **The rest is estimated.** For each possible offset the last two seconds are asked how well it explains the sharpness that was seen at the lens positions that were taken. The moves that follow the person are the measurement. Only when they do not tell enough, the lens makes small test moves.
 4. **Lost for a second:** the positions around the last sharp one are tried, nearest first, until one is sharp.
 
 5. **Calm before sharp to the last percent** (owner, 20.12.2026: the focus pulsed): turning round has to be worth 0.45 half widths, going on the same way only 0.2. A person who stands still sees about 6 moves a minute instead of 97.
-6. **No face for 1.5 seconds and the place is blurred:** the lens looks at the last sharp position, the usual ones of the last quarter of an hour and the ones beside, until a face is found. If the place is sharp (a person who turned round), it stays. If nobody is found it waits longer each time. After the operator moved the focus it does not look around before it has seen a face.
+6. **No face and the place is blurred:** after 4 seconds (1.5 in preview) the lens goes back once to the last sharp position and rests there. Only when the operator has asked (switched on, HFR) it looks at the usual positions of the last quarter of an hour and the ones beside, once. If the place is sharp (a person who turned round), it rests. The same holds for a face that shows nothing to measure (#1, 27.12.2026).
 
 7. **Zooming:** the lens is not parfocal, and its zoom has play: the same focal length needs a focus up to 0.012 farther when it was reached by zooming out (measured on 20.12.2026, `af-core/src/lens.rs`). While the zoom moves, the person counts as standing still and the focus follows the curve of that direction. Afterwards the estimator finds the rest. The sharp range gets narrower with the 1.8th power of the focal length, so all steps and limits scale with it.
 
@@ -83,7 +83,7 @@ Not yet tried on a camera.
 
 ## Picking the face (#5)
 
-The cameraman sees the found faces on the monitor (vcapture draws them from `GET /api/faces`) and goes on to the next one, from left to right, with the camera's HFR button. A Pocket 6K does not tell its peaking: there every press of HFR switches autofocus, and off and on within 2 s goes on to the next person (#11). The relay tells the button's state, autofocus counts its changes. A picked face that is lost for 3 s gives way to autofocus' own choice. The next person's head may have another size, so at a long zoom it takes up to about 4 s until they are sharp.
+The cameraman sees the found faces on the monitor (vcapture draws them from `GET /api/faces`) and goes on to the next one, from left to right, with the camera's HFR button. A Pocket 6K does not tell its peaking: there every press of HFR switches autofocus, and off and on within 2 s goes on to the next person (#11). The relay tells the button's state, autofocus counts its changes. Only the operator changes the person: somebody who is lost is waited for, and taken again only when the face is known (see the last section). When the person has left for good, the lens rests until HFR or until autofocus is switched off and on (since 1.1.0; before, anybody was taken after 3 s). The next person's head may have another size, so at a long zoom it takes up to about 4 s until they are sharp.
 
 ## Turned away, and where the lens may look (v0.8.0)
 
@@ -93,3 +93,15 @@ The test at the camera on 22.12.2026 showed three faults: total blur passed for 
 - **The size of the face tells where the focus can be.** The lens looks only within 0.045 of the place where faces of that size were sharp (0.06 before the first one).
 - **A person detector ties the body to the face.** Nobody has to know who the preacher is: while the face is seen the body is his, and turned away it is followed by place, size and brightness. Others who are turned away are never chosen, because they had no face that was followed. When two bodies cannot be told apart, or the body is lost, the lens holds.
 - Turned away, the lens goes with the size of the body and does not test. Only 2 s of blur start a search, and each one in vain doubles the time to the next.
+
+## Knowing the held person by the face (27.12.2026, #1)
+
+At the service of 27.12.2026 the lens went over to other people: place, height and size could not tell them from the speaker. Since then:
+
+- Whoever is held is looked at closely (SFace, 128 numbers for a face), and up to 20 different looks are remembered, only in memory and only while autofocus is on.
+- A face that goes on without a gap is the same person. After a gap, a jump, or when two faces could be it, it has to be known by the face again. Until then nobody is followed and the lens rests.
+- A face is known, unknown or somebody else's. Unknown is not somebody else: a profile, a blur or the dark hide who it is.
+- With somebody beside, the held person has to be proven by a look: within 2 s after somebody came when a gap or a jump is open, otherwise every 5 s. Else nobody is held.
+- Nobody is held and one blurred face, not unlike them, is where they were: the lens goes once to where a face of that size is sharp, for 2.5 s, so that a look can tell. Without an answer it goes back, and there is no second try until they are known again. This is no search, so it is allowed on air.
+- Only the operator changes the person: HFR, or off and on. The new one is remembered from then on.
+- Where the lens was sure of a sharp face, it makes no test move while a face there is still as sharp.
