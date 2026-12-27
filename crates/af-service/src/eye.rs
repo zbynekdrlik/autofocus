@@ -76,6 +76,8 @@ pub struct Eye {
     /// Autofocus is on, so that faces may be known.
     on: bool,
     asker: Option<Asker>,
+    /// The next closer look, not sooner.
+    next_look: u64,
     /// When the whole picture was searched for small faces last, and since when nobody is seen.
     wide: Option<u64>,
     missing: Option<u64>,
@@ -103,6 +105,7 @@ impl Eye {
             starts: false,
             on: false,
             asker: None,
+            next_look: 0,
             wide: None,
             missing: None,
             presses: 0,
@@ -355,12 +358,14 @@ impl Eye {
 
     /// Cut out the face that has to be known, and give it to the recogniser.
     fn look_closely(&mut self, now: u64, picture: &mut impl Picture) -> Result<(), String> {
-        if self.asker.as_ref().is_some_and(Asker::is_busy) {
+        let soon = now < self.next_look && self.next_look - now <= FIND_EVERY_MS;
+        if soon || self.asker.as_ref().is_some_and(Asker::is_busy) {
             return Ok(());
         }
         let Some((track, face)) = self.who.wants(now) else {
             return Ok(());
         };
+        self.next_look = now + FIND_EVERY_MS;
         // Found once more, as finely as possible: eyes, nose and mouth have to be exact.
         let view = View::around(&face);
         let found = self.detector.find(&view, &grey(&view, picture)?)?;
@@ -374,6 +379,10 @@ impl Eye {
             return Ok(());
         };
         picture.copy(cut.region, &mut cut.luma)?;
+        if !self.who.knows_them() && !cut.is_clear() {
+            // It would not be remembered, and the next look may be the first clear one.
+            return Ok(());
+        }
         if self.asker.is_none() {
             self.asker = Some(Asker::new()?);
         }

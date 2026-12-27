@@ -131,7 +131,14 @@ impl Cut {
     /// Whether a look at it can say what somebody looks like. Told in a moment, and the recogniser
     /// takes a third of a second.
     pub fn is_clear(&self) -> bool {
-        true
+        self.luma.len() == self.region.width * self.region.height
+            && self.shows(&self.upright())
+            && self.turn() < TURNED
+    }
+
+    /// Whole, surely a face and sharp.
+    fn shows(&self, face: &[f32]) -> bool {
+        self.whole && self.found.score >= SURE && detail(face) > SHARP
     }
 
     /// The mean around a point of the picture, over a square of `step` pixels.
@@ -229,7 +236,7 @@ impl Recogniser {
         let print = self
             .run(&face)
             .map_err(|e| format!("face recogniser: {e:#}"))?;
-        let clear = cut.whole && cut.found.score >= SURE && detail(&face) > SHARP;
+        let clear = cut.shows(&face);
         Ok(Portrait {
             print,
             good: clear && cut.turn() < FRONT,

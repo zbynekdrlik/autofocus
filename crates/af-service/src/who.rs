@@ -161,6 +161,11 @@ impl Who {
         self.target.wants(now, self.body.is_crowded(now))
     }
 
+    /// Whether it is known what the followed person looks like.
+    pub fn knows_them(&self) -> bool {
+        self.target.knows_them()
+    }
+
     /// The answer to [`Who::wants`]. `None`: the face could not be looked at.
     pub fn told(&mut self, now: u64, track: u32, portrait: Option<Portrait>) {
         let found = self.target.is_found();
