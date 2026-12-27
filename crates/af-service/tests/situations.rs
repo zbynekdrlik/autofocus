@@ -1293,9 +1293,41 @@ fn a_light_that_changes_slowly_moves_little() {
                     scene.detail = 1.0 - depth * (0.5 - 0.5 * turn.cos());
                 });
                 let case = format!("{on_air:?} {depth} every {period}: {watched:?}");
-    X
+                assert!(watched.moves <= 50, "{case}");
                 assert!(watched.soft < 3000, "{case}");
             }
+        }
+    }
+}
+
+/// The same with the size as noisy as on cam5 (5 %, now and then 15 %): the noise is no walking.
+#[test]
+fn a_light_that_changes_slowly_moves_little_with_a_noisy_size() {
+    for on_air in EVERYWHERE {
+        for period in [4000.0, 8000.0] {
+            let mut moves = 0;
+            for seed in 1..=3_u64 {
+                let mut scene = Scene::new(on_air);
+                let (mut random, mut detected) = (seed * 7919, 0);
+                let mut next = || {
+                    random ^= random << 13;
+                    random ^= random >> 7;
+                    random ^= random << 17;
+                    (random % 1_000_000) as f64 / 1e6
+                };
+                let watched = scene.watch(120_000, |scene, at| {
+                    if scene.detected != detected {
+                        detected = scene.detected;
+                        let most = if next() < 0.1 { 0.15 } else { 0.05 };
+                        scene.looks = 1.0 + (2.0 * next() - 1.0) * most;
+                    }
+                    let turn = at as f64 / period * std::f64::consts::TAU;
+                    scene.detail = 1.0 - 0.7 * (0.5 - 0.5 * turn.cos());
+                });
+                moves += watched.moves;
+            }
+            let a_minute = moves / 6;
+            assert!(a_minute < 40, "{on_air:?} every {period}: {a_minute}");
         }
     }
 }
