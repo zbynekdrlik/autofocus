@@ -239,6 +239,7 @@ impl Recogniser {
         let clear = cut.shows(&face);
         Ok(Portrait {
             print,
+            sharp: clear,
             good: clear && cut.turn() < FRONT,
             turned: clear && (FRONT..TURNED).contains(&cut.turn()),
         })

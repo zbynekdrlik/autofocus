@@ -463,6 +463,7 @@ impl Target {
             print,
             good,
             turned,
+            ..
         }) = portrait
         else {
             return;
@@ -637,15 +638,144 @@ mod tests {
         assert_eq!(middle(&t, 800), Some((1400, 300)));
     }
 
+    /// A sharp look from the front at one of several people.
+    fn portrait(who: usize) -> Portrait {
+        Portrait {
+            print: std::array::from_fn(|i| if i == who { 1.0 } else { 0.0 }),
+            sharp: true,
+            good: true,
+            turned: false,
+        }
+    }
+
+    /// The face at 1000 is held and known.
+    fn known() -> Target {
+        let mut t = target();
+        for now in (0..4100).step_by(260) {
+            t.found(now, &[face(1000.0, 300.0)], 960.0, 540.0);
+            if let Some((id, _)) = t.wants(now, false) {
+                t.told(now + 100, id, Some(portrait(0)));
+            }
+        }
+        t
+    }
+
+    /// Third review of 27.12.2026: the look was from before the jump, and proved whoever was there
+    /// afterwards.
+    #[test]
+    fn an_answer_from_before_a_jump_proves_nobody() {
+        let mut t = known();
+        t.found(9000, &[face(1000.0, 300.0)], 960.0, 540.0);
+        let (before, _) = t.wants(9000, false).unwrap();
+        t.found(9260, &[face(1180.0, 300.0)], 960.0, 540.0);
+        t.told(9300, before, Some(portrait(0)));
+        t.found(9520, &[face(1180.0, 300.0)], 960.0, 540.0);
+        let (id, _) = t.wants(9520, false).expect("nobody is looked at again");
+        assert_ne!(id, before);
+        t.told(9800, id, Some(portrait(1)));
+        assert!(!t.is_found(), "somebody else is followed");
+    }
+
+    /// cam5, 27.12.2026, 11:24:37: somebody stood in front of the held person, half a face aside, and
+    /// was held for 5.7 s, because one look against it did not count.
+    #[test]
+    fn with_somebody_beside_one_look_against_it_is_enough() {
+        for good in [true, false] {
+            let mut t = known();
+            let faces = [face(1000.0, 300.0), face(1350.0, 300.0)];
+            for now in [4260, 4520] {
+                t.found(now, &faces, 960.0, 540.0);
+            }
+            // They change places without a jump.
+            let (id, _) = t.wants(9000, false).unwrap();
+            let other = Portrait {
+                good,
+                ..portrait(1)
+            };
+            t.told(4800, id, Some(other));
+            assert!(!t.is_found(), "good {good}");
+            t.found(5040, &faces, 960.0, 540.0);
+            assert_eq!(t.region(5040), None, "good {good}");
+        }
+    }
+
+    /// A blurred or dark face resembles nobody, and that is not for the person.
+    #[test]
+    fn alone_only_sharp_looks_speak_against_it() {
+        let turned = Portrait {
+            good: false,
+            ..portrait(1)
+        };
+        let blurred = Portrait {
+            sharp: false,
+            ..turned
+        };
+        for (look, most) in [(portrait(1), 1), (turned, 2), (blurred, 99)] {
+            let mut t = known();
+            let mut looks = 0;
+            for i in 0..100_u64 {
+                let now = 4160 + i * 260;
+                t.found(now, &[face(1000.0, 300.0)], 960.0, 540.0);
+                if !t.is_found() {
+                    break;
+                }
+                if let Some((id, _)) = t.wants(now, false) {
+                    t.told(now + 100, id, Some(look));
+                    looks += 1;
+                }
+            }
+            assert_eq!(t.is_found(), most == 99, "{looks} of {most}");
+            assert!(looks <= most || most == 99, "{looks} of {most}");
+        }
+    }
+
+    /// Nobody can tell by the place which of two it is.
+    #[test]
+    fn with_somebody_beside_it_has_to_be_proven() {
+        for jump in [0.0, 140.0] {
+            let mut t = known();
+            let mut until = 0;
+            for i in 0..40_u64 {
+                let now = 4260 + i * 260;
+                let x = 1000.0 + jump;
+                t.found(now, &[face(x, 300.0), face(x + 380.0, 300.0)], 960.0, 540.0);
+                if t.is_found() {
+                    until = now - 4260;
+                }
+            }
+            let most = if jump > 0.0 { 2100 } else { 5200 };
+            assert!((1000..most).contains(&until), "{jump}: {until}");
+        }
+    }
+
+    /// Third review: the speaker looks aside when it is switched on, and somebody walks past in front.
+    #[test]
+    fn whoever_came_before_the_first_look_is_not_learnt() {
+        let mut t = target();
+        let turned = |who| Portrait {
+            good: false,
+            turned: true,
+            ..portrait(who)
+        };
+        t.found(0, &[face(1000.0, 300.0)], 960.0, 540.0);
+        let (id, _) = t.wants(0, false).unwrap();
+        t.told(300, id, Some(turned(0)));
+        t.found(
+            260,
+            &[face(1000.0, 300.0), face(1300.0, 300.0)],
+            960.0,
+            540.0,
+        );
+        t.found(520, &[face(1130.0, 300.0)], 960.0, 540.0);
+        let (id, _) = t.wants(9000, false).unwrap();
+        t.told(800, id, Some(portrait(1)));
+        assert!(!t.is_found(), "somebody else is learnt");
+    }
+
     /// 27.12.2026, 10:37 on cam5, replayed: after one look at the speaker the face jumped to somebody
     /// who walked past. Their face was remembered instead, and followed from then on.
     #[test]
     fn after_a_jump_an_unlike_face_is_not_learnt_instead() {
-        let portrait = |who: usize| Portrait {
-            print: std::array::from_fn(|i| if i == who { 1.0 } else { 0.0 }),
-            good: true,
-            turned: false,
-        };
         let mut t = target();
         t.found(0, &[face(1000.0, 300.0)], 960.0, 540.0);
         let (id, _) = t.wants(0, false).unwrap();

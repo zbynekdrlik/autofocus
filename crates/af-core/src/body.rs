@@ -483,6 +483,37 @@ mod tests {
         }
     }
 
+    /// cam5, 27.12.2026, 10:39 to 10:41: the speaker was turned or hidden, and the box went to the
+    /// audience, where everybody is dark, for 17 s of 302.
+    #[test]
+    fn hidden_among_people_who_look_alike_nobody_else_is_followed() {
+        for beside in [180.0, 260.0, 330.0] {
+            let mut body = Body::default();
+            let me = (person(1000.0, 560.0), DARK);
+            let near = (person(1000.0 + beside, 560.0), DARK);
+            let far = (person(1000.0 - 1.2 * 560.0, 560.0), DARK);
+            body.tie(0, &face(1000.0), &[me, near, far], None);
+            body.follow(260, &[me, near, far], None);
+            for i in 2..=10 {
+                body.follow(i * 260, &[near, far], None);
+                let head = body.head(i * 260).map(|h| h.x);
+                assert!(head.is_none_or(|x| x == 1000.0), "{beside}: {head:?}");
+            }
+        }
+    }
+
+    /// Third review: ten seconds sideways took the lens 4.7 half widths away.
+    #[test]
+    fn sideways_they_are_not_farther_away() {
+        let mut body = tied();
+        let before = body.head(0).unwrap().width;
+        for i in 1..=40 {
+            body.follow(i * 260, &[(person(1000.0, 340.0), WHITE)], None);
+        }
+        let after = body.head(40 * 260).unwrap().width;
+        assert!((after / before - 1.0).abs() < 0.02, "{before} {after}");
+    }
+
     #[test]
     fn walking_away_from_somebody_who_stays_it_is_followed() {
         for gap in [0.6, 1.0, 1.3] {

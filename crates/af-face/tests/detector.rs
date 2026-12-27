@@ -234,3 +234,31 @@ fn a_part_of_the_picture_has_the_face_at_the_same_place() {
         "{f:?}"
     );
 }
+
+/// Third review of 27.12.2026: the contrast is made even before the detail is measured, so a soft face
+/// passed for a clear one, and nobody is known by a soft face.
+#[test]
+fn a_soft_face_is_not_clear_whatever_its_contrast() {
+    let sharp = cut(0.0, 1.0);
+    let (width, height) = (sharp.region.width, sharp.region.height);
+    let mut soft = sharp.clone();
+    let step = width as f32 / 112.0;
+    // Waves of 34 points of the upright face: soft, but with all the contrast.
+    let wave = |x: usize| (x as f32 / step / 34.0 * std::f32::consts::TAU).sin();
+    soft.luma = (0..width * height)
+        .map(|i| (120.0 + 100.0 * wave(i % width)) as u8)
+        .collect();
+    assert!(!soft.is_clear());
+    let mut fine = sharp;
+    let period = (4.0 * step) as usize;
+    fine.luma = (0..width * height)
+        .map(|i| {
+            if i % width % period < period / 2 {
+                60
+            } else {
+                200
+            }
+        })
+        .collect();
+    assert!(fine.is_clear());
+}

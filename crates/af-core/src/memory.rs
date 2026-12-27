@@ -7,6 +7,8 @@ pub type Print = [f32; 128];
 #[derive(Debug, Clone, Copy)]
 pub struct Portrait {
     pub print: Print,
+    /// Sharp and whole, from whatever side: when it is unlike, that is not for the picture.
+    pub sharp: bool,
     /// Sharp, from the front and whole. Only such a look shows what somebody looks like, and only
     /// such a look can say that it is somebody else: a blurred face resembles nobody.
     pub good: bool,

@@ -311,6 +311,7 @@ impl Scene {
         print[64..].iter_mut().for_each(|v| *v *= rest / length);
         Portrait {
             print,
+            sharp: clear,
             good: clear && person.shows > 0.8,
             turned: clear && (0.7..=0.8).contains(&person.shows),
         }
@@ -1278,6 +1279,7 @@ fn on_cam5_the_one_who_walks_to_the_camera_is_not_taken_and_the_speaker_is_again
                 track,
                 Some(Portrait {
                     print,
+                    sharp: true,
                     good: true,
                     turned: false,
                 }),
@@ -1767,6 +1769,83 @@ fn a_face_that_comes_and_goes_is_no_reason_for_a_test_move() {
                 });
                 let case = format!("{on_air:?} {between:?} {there}/{gone}");
                 assert!(watched.moves <= 1, "{case}: {watched:?}");
+            }
+        }
+    }
+}
+
+/// cam5, 27.12.2026, 11:24:35.8: a boy moves in front of the held person, stays a little aside and
+/// nearer, and looks past the camera. He was held for 5.7 s, and the lens went to him.
+#[test]
+fn whoever_moves_in_front_does_not_get_the_focus() {
+    for on_air in EVERYWHERE {
+        for off in [1.5, 2.0, 2.5] {
+            for comes in [500, 1000, 2000] {
+                let mut scene = Scene::new(on_air);
+                scene.run(25_000);
+                scene.people.push(Person {
+                    best: SHARP - off * WIDTH,
+                    shows: 0.4,
+                    ..person(1400.0, DARK)
+                });
+                let followed = scene.follows(5700 + comes, |scene, at| {
+                    let left = 1.0 - (at as f64 / comes as f64).min(1.0);
+                    scene.people[1].x = 995.0 + 405.0 * left;
+                    if scene.people[1].x < 1080.0 {
+                        scene.people[0].seen = Seen::Nobody;
+                    }
+                });
+                let case = format!("{on_air:?} {off} in {comes}");
+                let wrong = wrong(&followed);
+                assert!(wrong < 3000, "{case}: {wrong}");
+                assert!(scene.away() < 0.7, "{case}: {}", scene.away());
+                scene.people[1].seen = Seen::Nobody;
+                scene.people[0].seen = Seen::Face;
+                let after = scene.sharp_after(20_000);
+                assert!(after < 3000, "{case}: {after}");
+            }
+        }
+    }
+}
+
+/// Third review: standing sideways the body is narrower, and the lens went 4.7 half widths away.
+#[test]
+fn turned_and_sideways_they_stay_sharp() {
+    for on_air in EVERYWHERE {
+        for wide in [0.5, 0.6, 0.75] {
+            let mut scene = Scene::new(on_air);
+            scene.run(20_000);
+            (scene.seen, scene.wide) = (Seen::Back, wide);
+            let watched = scene.run(10_000);
+            assert!(watched.way < RESTS, "{on_air:?} {wide}: {watched:?}");
+        }
+    }
+}
+
+/// Third review: the light goes up and down, faces are missed, and in one run of six the lens rested
+/// for 24 s where nothing was sharp.
+#[test]
+fn a_rest_in_changing_light_is_not_where_it_is_blurred() {
+    for on_air in [OnAir::Program, OnAir::Preview] {
+        for speed in [0.5, 0.9, 1.3, 2.0] {
+            for seed in 1..=6_u64 {
+                let mut scene = Scene::new(on_air);
+                scene.chance = seed * 7919 + (speed * 1000.0) as u64;
+                scene.missed = 0.2;
+                let (mut random, mut detected) = (seed * 104_729, 0);
+                let watched = scene.watch(120_000, |scene, at| {
+                    scene.detail = 0.55 + 0.45 * (at as f64 / 1000.0 * speed).sin();
+                    scene.brightness = 25.0 + 45.0 * scene.detail;
+                    if scene.detected != detected {
+                        detected = scene.detected;
+                        random ^= random << 13;
+                        random ^= random >> 7;
+                        random ^= random << 17;
+                        scene.looks = 1.0 + 0.08 * ((random % 1000) as f64 / 500.0 - 1.0);
+                    }
+                });
+                let case = format!("{on_air:?} {speed} {seed}: {watched:?}");
+                assert!(watched.soft < 10_000, "{case}");
             }
         }
     }

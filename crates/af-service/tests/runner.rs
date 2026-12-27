@@ -24,6 +24,7 @@ struct World {
     read: AtomicUsize,
     time: AtomicU64,
     no_picture: AtomicBool,
+    no_tap: AtomicBool,
     /// The zoom is known, so the face has a size and a percentage.
     sized: AtomicBool,
     pressed: AtomicBool,
@@ -322,4 +323,45 @@ async fn with_nothing_to_measure_only_the_button_starts_a_search() {
         first < 0.5 && rest < 0.5 && again > 2.0,
         "{first:.2}, {rest:.2}, {again:.2} widths"
     );
+}
+
+/// Third review of 27.12.2026: the source was told only while it was open, so the face stayed known
+/// after autofocus had been switched off.
+#[tokio::test(flavor = "multi_thread")]
+async fn switched_off_while_no_picture_comes_nobody_is_remembered() {
+    let dir = std::env::temp_dir().join(format!("af-runner-off-{}", std::process::id()));
+    let machine = Machine {
+        name: "cam5".into(),
+        addresses: vec![],
+    };
+    let mut wanted = Wanted {
+        state: PowerState::On,
+        config: Config::default(),
+    };
+    // Nothing is saved.
+    let service = Service::new(Store::new(&dir), machine, "run".into(), wanted);
+    let world = Arc::new(World::default());
+    let (loop_service, loop_world) = (service.clone(), world.clone());
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        let lens = Focus(loop_world.clone());
+        run(&loop_service, lens, || {
+            if loop_world.no_tap.load(Ordering::SeqCst) {
+                return Err("no tap".into());
+            }
+            Ok(Source::open(&loop_world))
+        })
+    });
+    tokio::task::spawn_blocking(move || {
+        until("pictures", || world.time.load(Ordering::SeqCst) > 500);
+        world.no_tap.store(true, Ordering::SeqCst);
+        world.no_picture.store(true, Ordering::SeqCst);
+        until("source closed", || world.open.load(Ordering::SeqCst) == 0);
+        wanted.state = PowerState::Off;
+        service.want(wanted);
+        until("told", || world.ended.load(Ordering::SeqCst) == 1);
+    })
+    .await
+    .unwrap();
 }
