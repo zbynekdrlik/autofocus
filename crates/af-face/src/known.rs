@@ -128,6 +128,12 @@ impl Cut {
         })
     }
 
+    /// Whether a look at it can say what somebody looks like. Told in a moment, and the recogniser
+    /// takes a third of a second.
+    pub fn is_clear(&self) -> bool {
+        true
+    }
+
     /// The mean around a point of the picture, over a square of `step` pixels.
     fn sample(&self, x: f32, y: f32, step: f32) -> f32 {
         let r = self.region;

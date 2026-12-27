@@ -77,6 +77,34 @@ fn a_face_that_is_cut_off_is_no_good_look() {
     assert!(!Recogniser::new().unwrap().look(&cut).unwrap().good);
 }
 
+/// Before the slow recogniser it is known whether a look at the face is worth it.
+#[test]
+fn a_blurred_a_turned_and_a_cut_off_face_are_not_clear() {
+    assert!(cut(0.0, 1.0).is_clear());
+    let mut blurred = cut(0.0, 1.0);
+    let (width, height) = (blurred.region.width, blurred.region.height);
+    blurred.luma = (0..width * height)
+        .map(|i| (100 + 60 * (i % width) / width) as u8)
+        .collect();
+    assert!(!blurred.is_clear());
+
+    let found = whole(PORTRAIT)[0];
+    let again = |points| {
+        let mut other = Cut::new(Found { points, ..found }, 1920, 1080).unwrap();
+        other.luma = vec![0; other.region.width * other.region.height];
+        for (i, value) in other.luma.iter_mut().enumerate() {
+            *value = (i % 7 * 36) as u8;
+        }
+        other.is_clear()
+    };
+    assert!(again(found.points));
+    let mut profile = found.points;
+    profile[2][0] = profile[1][0] + 5.0;
+    assert!(!again(profile));
+    let by = found.face.x as f32 - 40.0;
+    assert!(!again(found.points.map(|[x, y]| [x - by, y])));
+}
+
 /// The finest view the face fits in, always inside the picture and of the same small size.
 #[test]
 fn the_view_around_a_face_is_as_fine_as_it_fits() {
