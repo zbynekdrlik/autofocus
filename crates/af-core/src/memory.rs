@@ -10,6 +10,9 @@ pub struct Portrait {
     /// Sharp, from the front and whole. Only such a look shows what somebody looks like, and only
     /// such a look can say that it is somebody else: a blurred face resembles nobody.
     pub good: bool,
+    /// As sharp and whole, but turned farther: enough to begin with, as long as nothing better is
+    /// known. A blurred look is not, because blurred faces resemble each other.
+    pub turned: bool,
 }
 
 /// So many looks are kept.

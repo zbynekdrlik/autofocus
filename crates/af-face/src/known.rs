@@ -32,6 +32,8 @@ const CONTRAST: f32 = 50.0;
 const SURE: f32 = 0.85;
 const FRONT: f32 = 0.3;
 const SHARP: f32 = 4.0;
+/// Turned up to here a sharp face still resembles its own looks as often, and nobody else.
+const TURNED: f32 = 0.6;
 
 static MODEL: &[u8] = include_bytes!("../model/face_recognition_sface_2021dec.onnx");
 
@@ -170,11 +172,11 @@ impl Cut {
         face
     }
 
-    /// Whether the nose is about in the middle between the eyes.
-    fn is_front(&self) -> bool {
+    /// How far the nose is from the middle between the eyes, as a part of their distance.
+    fn turn(&self) -> f32 {
         let [left, right, nose, ..] = self.found.points;
         let eyes = (right[0] - left[0]).abs().max(1.0);
-        (nose[0] - (left[0] + right[0]) / 2.0).abs() / eyes < FRONT
+        (nose[0] - (left[0] + right[0]) / 2.0).abs() / eyes
     }
 }
 
@@ -221,8 +223,12 @@ impl Recogniser {
         let print = self
             .run(&face)
             .map_err(|e| format!("face recogniser: {e:#}"))?;
-        let good = cut.whole && cut.found.score >= SURE && cut.is_front() && detail(&face) > SHARP;
-        Ok(Portrait { print, good })
+        let clear = cut.whole && cut.found.score >= SURE && detail(&face) > SHARP;
+        Ok(Portrait {
+            print,
+            good: clear && cut.turn() < FRONT,
+            turned: clear && (FRONT..TURNED).contains(&cut.turn()),
+        })
     }
 
     fn run(&self, face: &[f32]) -> TractResult<Print> {

@@ -454,7 +454,7 @@ impl Target {
         };
         track.asked = Some(now);
         track.times += 1;
-        let Some(Portrait { print, good }) = portrait else {
+        let Some(Portrait { print, good, .. }) = portrait else {
             return;
         };
         let likeness = self.memory.likeness(&print);

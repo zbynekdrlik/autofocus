@@ -312,6 +312,7 @@ impl Scene {
         Portrait {
             print,
             good: clear && person.shows > 0.8,
+            turned: clear && (0.7..=0.8).contains(&person.shows),
         }
     }
 
@@ -1272,7 +1273,15 @@ fn on_cam5_the_one_who_walks_to_the_camera_is_not_taken_and_the_speaker_is_again
         if let Some((track, speaker)) = looked.take() {
             let mut print: Print = [0.0; 128];
             print[usize::from(speaker)] = 1.0;
-            who.told(now, track, Some(Portrait { print, good: true }));
+            who.told(
+                now,
+                track,
+                Some(Portrait {
+                    print,
+                    good: true,
+                    turned: false,
+                }),
+            );
         }
         looked = who.wants(now).map(|(track, _)| (track, from.1));
         let taken = who.faces(now).1.is_some();
@@ -1583,6 +1592,25 @@ fn too_blurred_to_be_known_the_speaker_waits_for_hfr() {
     scene.press();
     assert!(scene.sharp_after(10_000) < 6000, "{}", scene.away());
     assert_eq!(scene.followed(), Some(0));
+}
+
+/// 27.12.2026, 10:37 on cam5, replayed: in the first seconds the speaker walked and never looked quite
+/// at the camera. Nothing was remembered, so after the first gap nobody was followed any more.
+#[test]
+fn whoever_never_looked_quite_at_the_camera_is_known_again_too() {
+    for on_air in EVERYWHERE {
+        let mut scene = Scene::off(on_air);
+        scene.shows = 0.75;
+        scene.switch(true);
+        scene.run(4000);
+        scene.seen = Seen::Nobody;
+        scene.run(3000);
+        (scene.seen, scene.x) = (Seen::Face, 1400.0);
+        scene.people.push(person(960.0, DARK));
+        let followed = scene.follows(6000, |_, _| {});
+        assert!(held(&followed[90..]) > 0.95, "{on_air:?}");
+        assert_eq!(wrong(&followed), 0, "{on_air:?}");
+    }
 }
 
 /// Second review: lost for a moment, taken again and then nearer, they were let go for good.
