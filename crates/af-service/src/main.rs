@@ -2,14 +2,17 @@
 
 use af_service::api::{Service, Wanted, router};
 use af_service::button;
+use af_service::eye::Eye;
 use af_service::relay::Relay;
 use af_service::runner::run;
 use af_service::store::Store;
 use af_service::tally;
-use af_service::tap::Tap;
+use af_service::tap::{SharedEye, Tap};
 use clap::Parser;
+use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing_subscriber::EnvFilter;
 
@@ -61,8 +64,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .name("engine".into())
         .spawn(move || {
             let _entered = runtime.enter();
+            // Made for the first picture: a box where autofocus is off does not pay for it.
+            let mut eye: Option<SharedEye> = None;
             run(&looped, lens, || {
-                Tap::open(&args.tap, zoom.clone(), faces.clone())
+                let eye = match &eye {
+                    Some(eye) => eye.clone(),
+                    None => eye
+                        .insert(Rc::new(RefCell::new(Eye::new(faces.clone())?)))
+                        .clone(),
+                };
+                Tap::open(&args.tap, zoom.clone(), eye)
             })
         })?;
     let told = service.clone();

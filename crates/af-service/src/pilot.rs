@@ -58,22 +58,27 @@ impl Pilot {
         }
     }
 
-    /// Go on after a break with the lens at this position.
-    pub fn again(&mut self, focus: f64) {
+    /// Go on after a break with the lens at this position. After a `short` one the operator still
+    /// wants what they have just asked for.
+    pub fn again(&mut self, focus: f64, short: bool) {
         if (focus - self.anchor).abs() > self.max_travel {
             // Autofocus never goes there, so the operator did.
             self.anchor = focus;
         }
         // Nobody chose this picture, so it may be out of focus. The controller finds out by itself
         // when it gets blurred, the guide has to be told not to trust it.
-        self.guide.take_over(focus);
+        if short {
+            self.guide.go_on(focus);
+        } else {
+            self.guide.take_over(focus);
+        }
         self.controller.enable(focus);
         self.hold_anchor();
     }
 
     /// The same after the operator has turned the lens and zoomed at once.
     pub fn turned_and_zoomed(&mut self, focus: f64) {
-        self.again(focus);
+        self.again(focus, false);
         self.guide.turned_and_zoomed();
     }
 

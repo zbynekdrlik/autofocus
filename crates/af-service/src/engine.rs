@@ -62,6 +62,8 @@ const MAX_PAUSE_MS: u64 = 10_000;
 /// A camera that did not tell its lens for this long was perhaps switched off and on. A picture
 /// that breaks off on cam5 is back within 3 s.
 const AWAY_MS: u64 = 5000;
+/// After a break of up to this long (cam5 needs it) the operator still wants what they asked for.
+const SHORT_BREAK_MS: u64 = 3000;
 /// Its lens may go to its start by itself so long after that.
 const WAKES_MS: u64 = 20_000;
 /// The relay answers within 34 ms (measured on cam5 under load).
@@ -664,11 +666,8 @@ impl<L: Lens> Engine<L> {
         };
         self.failed = false;
         self.problem = None;
-        if self
-            .told
-            .replace(now)
-            .is_some_and(|told| now.abs_diff(told) > AWAY_MS)
-        {
+        let away = self.told.replace(now).map(|told| now.abs_diff(told));
+        if away.is_some_and(|away| away > AWAY_MS) {
             tracing::info!("the camera is back, its lens may go to its start");
             self.came_back = Some(now);
         }
@@ -723,7 +722,8 @@ impl<L: Lens> Engine<L> {
                 if std::mem::take(&mut self.fresh) {
                     self.pilot.switched_on(real);
                 } else {
-                    self.pilot.again(real);
+                    let short = away.is_some_and(|away| away <= SHORT_BREAK_MS);
+                    self.pilot.again(real, short);
                 }
                 self.focus = Some(real);
             }
@@ -744,7 +744,7 @@ impl<L: Lens> Engine<L> {
                 focus,
                 "the camera was just switched on, nobody chose this focus"
             );
-            self.pilot.again(focus);
+            self.pilot.again(focus, false);
         } else {
             tracing::info!(focus, "the operator chose this focus");
             self.pilot.operator(focus);

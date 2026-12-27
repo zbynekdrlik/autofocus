@@ -26,7 +26,8 @@ pub trait Frames {
         false
     }
 
-    /// Autofocus was switched on.
+    /// Autofocus was switched on, or the source is let go because nobody needs it: somebody who is
+    /// not seen then is not waited for any more. A break in the pictures is neither.
     fn switched_on(&mut self) {}
 }
 
@@ -47,7 +48,9 @@ pub fn run<F: Frames>(
     let mut now = *wanted.borrow_and_update();
     let mut engine = Engine::new(lens, now.config.controller());
     engine.set_on(now.state == PowerState::On);
-    let mut frames = None;
+    let mut frames: Option<F> = None;
+    // Switched on, and no source has heard of it yet.
+    let mut starts = now.state == PowerState::On;
     let mut was_measured = false;
     let mut shown: Option<(Instant, Report)> = None;
     loop {
@@ -69,7 +72,8 @@ pub fn run<F: Frames>(
         }
         was_measured = measured;
         if !measured && !service.faces_watched() {
-            if frames.take().is_some() {
+            if let Some(mut source) = frames.take() {
+                source.switched_on();
                 tracing::info!("nobody watches the panels or the faces, the frames are let go");
                 service.publish(engine.report());
             }
@@ -84,12 +88,17 @@ pub fn run<F: Frames>(
             let new = *wanted.borrow_and_update();
             follow(&mut engine, now, new);
             if now.state != PowerState::On && new.state == PowerState::On {
-                frames.iter_mut().for_each(F::switched_on);
+                starts = true;
             }
+            starts &= new.state == PowerState::On;
             now = new;
             continue;
         }
 
+        if starts && let Some(source) = &mut frames {
+            source.switched_on();
+            starts = false;
+        }
         let result = match &mut frames {
             Some(source) => F::next(source, &now.config).map(|(at, sight)| {
                 if source.another_person() {

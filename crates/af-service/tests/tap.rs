@@ -2,15 +2,21 @@
 
 use af_api::Activity;
 use af_api::config::{Config, HEIGHT, WIDTH};
-use af_service::eye::Sight;
+use af_service::eye::{Eye, Sight};
 use af_service::faces::Faces;
 use af_service::runner::Frames;
-use af_service::tap::{FocalLength, Tap};
+use af_service::tap::{FocalLength, SharedEye, Tap};
 use frame_tap::{Offer, Publisher, SourceFrame};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 static PORTRAIT: &[u8] = include_bytes!("../../af-face/tests/astronaut_320x180.gray");
+
+fn eye(faces: Faces) -> SharedEye {
+    Rc::new(RefCell::new(Eye::new(faces).unwrap()))
+}
 
 #[test]
 fn it_measures_the_face_from_the_frame_tap() {
@@ -20,7 +26,7 @@ fn it_measures_the_face_from_the_frame_tap() {
         .flat_map(|i| [PORTRAIT[i / WIDTH / 6 * 320 + i % WIDTH / 6], 128])
         .collect();
     let zoom = FocalLength::default();
-    let mut tap = Tap::open(&socket, zoom.clone(), Faces::default()).unwrap();
+    let mut tap = Tap::open(&socket, zoom.clone(), eye(Faces::default())).unwrap();
     while !publisher.attached() {
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -63,7 +69,7 @@ fn it_measures_the_face_from_the_frame_tap() {
 
     drop(publisher);
     assert!(tap.next(&config).is_err());
-    assert!(Tap::open(&socket, zoom, Faces::default()).is_err());
+    assert!(Tap::open(&socket, zoom, eye(Faces::default())).is_err());
 }
 
 #[test]
@@ -76,7 +82,7 @@ fn a_box_too_busy_for_a_while_is_no_missing_camera() {
     let yuyv: Vec<u8> = (0..WIDTH * HEIGHT)
         .flat_map(|i| [PORTRAIT[i / WIDTH / 6 * 320 + i % WIDTH / 6], 128])
         .collect();
-    let mut tap = Tap::open(&socket, FocalLength::default(), Faces::default()).unwrap();
+    let mut tap = Tap::open(&socket, FocalLength::default(), eye(Faces::default())).unwrap();
     while !publisher.attached() {
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -127,7 +133,8 @@ fn a_break_in_the_pictures_chooses_nobody_else() {
         })
         .collect();
     let (zoom, faces, config) = (FocalLength::default(), Faces::default(), Config::default());
-    let open = || Tap::open(&socket, zoom.clone(), faces.clone()).unwrap();
+    let eye = eye(faces.clone());
+    let open = || Tap::open(&socket, zoom.clone(), eye.clone()).unwrap();
     let look = |tap: &mut Tap, publisher: &mut Publisher, ms: u64| {
         while !publisher.attached() {
             std::thread::sleep(Duration::from_millis(1));

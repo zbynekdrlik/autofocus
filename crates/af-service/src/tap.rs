@@ -1,12 +1,13 @@
 //! Frames from vcapture's frame tap (zbynekdrlik/vstack#114).
 
 use crate::eye::{Eye, Picture, Sight};
-use crate::faces::Faces;
 use crate::runner::Frames;
 use af_api::config::{Config, HEIGHT, WIDTH};
 use af_core::sharpness::Region;
 use frame_tap::{TapError, TapFrame, TapReader};
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -72,9 +73,13 @@ impl FocalLength {
     }
 }
 
+/// The eye outlives a break in the pictures, when the tap has to be opened again: the person it
+/// follows is still the one the operator wants.
+pub type SharedEye = Rc<RefCell<Eye>>;
+
 pub struct Tap {
     reader: TapReader,
-    eye: Eye,
+    eye: SharedEye,
     focal_length: FocalLength,
     last_picture: u64,
     /// Pictures measured, and overwritten while they were read, since the last note.
@@ -84,7 +89,7 @@ pub struct Tap {
 }
 
 impl Tap {
-    pub fn open(socket: &Path, focal_length: FocalLength, faces: Faces) -> Result<Self, String> {
+    pub fn open(socket: &Path, focal_length: FocalLength, eye: SharedEye) -> Result<Self, String> {
         let reader = TapReader::connect(socket).map_err(|e| e.to_string())?;
         let size = (reader.width(), reader.height());
         if size != (WIDTH, HEIGHT) {
@@ -92,7 +97,7 @@ impl Tap {
         }
         Ok(Self {
             reader,
-            eye: Eye::new(faces)?,
+            eye,
             focal_length,
             last_picture: 0,
             pictures: 0,
@@ -137,15 +142,15 @@ impl Picture for Shared<'_> {
 
 impl Frames for Tap {
     fn another_person(&mut self) -> bool {
-        self.eye.another_person()
+        self.eye.borrow_mut().another_person()
     }
 
     fn look_again(&mut self) -> bool {
-        self.eye.look_again()
+        self.eye.borrow_mut().look_again()
     }
 
     fn switched_on(&mut self) {
-        self.eye.switched_on();
+        self.eye.borrow_mut().switched_on();
     }
 
     fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
@@ -171,8 +176,9 @@ impl Frames for Tap {
             self.pictures += 1;
             let now = info.capture_mono_ns / 1_000_000;
             let mut picture = Shared { frame, late: false };
-            self.eye.zoomed(self.focal_length.get().map(|(mm, _)| mm));
-            match self.eye.look(now, &mut picture, config) {
+            let mut eye = self.eye.borrow_mut();
+            eye.zoomed(self.focal_length.get().map(|(mm, _)| mm));
+            match eye.look(now, &mut picture, config) {
                 Ok(mut measured) => {
                     let reading = self.focal_length.get();
                     let mm = reading.map(|(mm, _)| mm);
