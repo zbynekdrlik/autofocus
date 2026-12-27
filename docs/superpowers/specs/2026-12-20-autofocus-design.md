@@ -101,5 +101,7 @@ At the service of 27.12.2026 the lens went over to other people: place, height a
 - Whoever is held is looked at closely (SFace, 128 numbers for a face), and up to 20 different looks are remembered, only in memory and only while autofocus is on.
 - A face that goes on without a gap is the same person. After a gap, a jump, or when two faces could be it, it has to be known by the face again. Until then nobody is followed and the lens rests.
 - A face is known, unknown or somebody else's. Unknown is not somebody else: a profile, a blur or the dark hide who it is.
+- With somebody beside, the held person has to be proven by a look: within 2 s after somebody came when a gap or a jump is open, otherwise every 5 s. Else nobody is held.
+- Nobody is held and one blurred face, not unlike them, is where they were: the lens goes once to where a face of that size is sharp, for 2.5 s, so that a look can tell. Without an answer it goes back, and there is no second try until they are known again. This is no search, so it is allowed on air.
 - Only the operator changes the person: HFR, or off and on. The new one is remembered from then on.
 - Where the lens was sure of a sharp face, it makes no test move while a face there is still as sharp.
