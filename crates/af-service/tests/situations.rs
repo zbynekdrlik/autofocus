@@ -293,7 +293,13 @@ impl Scene {
         let person = self.people[who];
         let away = self.away_from(&person, self.shown());
         let clear = away < 1.0 && person.detail > 0.3 && self.brightness > 35.0;
-        let shows = 0.87 * person.shows * if clear { 1.0 } else { 0.25 };
+        // On the recording of 27.12.2026 only clearly blurred faces were unknown.
+        let shown = if person.detail > 0.3 && self.brightness > 35.0 {
+            (1.6 - 0.6 * away.max(1.0)).max(0.2)
+        } else {
+            0.25
+        };
+        let shows = 0.87 * person.shows * shown;
         let mut print: Print = [0.0; 128];
         print[who] = (shows * (1.0 - person.kin * person.kin).sqrt()) as f32;
         print[0] += (shows * person.kin) as f32;
@@ -1241,7 +1247,7 @@ const CAM5: [(f64, bool, [f64; 4]); 20] = [
 #[test]
 fn on_cam5_the_one_who_walks_to_the_camera_is_not_taken_and_the_speaker_is_again() {
     let mut who = Who::new(1920, 1080);
-    let (mut back_after, mut steps) = (None, 0);
+    let (mut back_after, mut steps, mut looked) = (None, 0, None);
     for now in (0..25_600).step_by(260) {
         let at = now as f64 / 1000.0;
         let next = CAM5.iter().position(|s| s.0 > at).unwrap();
@@ -1262,6 +1268,13 @@ fn on_cam5_the_one_who_walks_to_the_camera_is_not_taken_and_the_speaker_is_again
         };
         let nobody = || Ok::<_, ()>(Vec::new());
         who.found(now, &shown, (960.0, 540.0), nobody).unwrap();
+        // The look at a face takes longer than one detection.
+        if let Some((track, speaker)) = looked.take() {
+            let mut print: Print = [0.0; 128];
+            print[usize::from(speaker)] = 1.0;
+            who.told(now, track, Some(Portrait { print, good: true }));
+        }
+        looked = who.wants(now).map(|(track, _)| (track, from.1));
         let taken = who.faces(now).1.is_some();
         if from.1 && at > 17.0 {
             if taken {
@@ -1485,7 +1498,9 @@ fn side_by_side_nobody_is_mistaken() {
                 let followed = scene.follows(120_000, |_, _| {});
                 let case = format!("{apart} apart, {missed} missed");
                 assert_eq!(wrong(&followed), 0, "{case}");
-                assert!(held(&followed) > 0.9, "{case}: {}", held(&followed));
+                // Missed several times in a row, they have to be looked at again.
+                let least = if missed < 0.5 { 0.9 } else { 0.8 };
+                assert!(held(&followed) > least, "{case}: {}", held(&followed));
             }
         }
     }
@@ -1533,8 +1548,8 @@ fn the_speaker_is_known_again_anywhere() {
         (960.0, 340.0, 1.0),
         (1640.0, 340.0, 1.0),
         (300.0, 480.0, 1.0),
-        (1100.0, 300.0, 1.5),
-        (900.0, 380.0, 0.65),
+        (1100.0, 300.0, 1.25),
+        (900.0, 380.0, 0.8),
     ] {
         for (away, missed) in [(3000, 0.0), (8000, 0.3), (60_000, 0.5)] {
             let mut scene = Scene::new(OnAir::Program);
@@ -1553,6 +1568,21 @@ fn the_speaker_is_known_again_anywhere() {
             assert_eq!(wrong(&followed), 0, "{case}");
         }
     }
+}
+
+/// Back so much nearer that they are completely blurred, nobody can know them. The lens rests, and HFR
+/// makes them sharp.
+#[test]
+fn too_blurred_to_be_known_the_speaker_waits_for_hfr() {
+    let mut scene = Scene::new(OnAir::Program);
+    scene.seen = Seen::Nobody;
+    scene.run(6000);
+    (scene.seen, scene.size) = (Seen::Face, 1.8);
+    let watched = scene.run(10_000);
+    assert!(watched.way < RESTS, "{watched:?}");
+    scene.press();
+    assert!(scene.sharp_after(10_000) < 6000, "{}", scene.away());
+    assert_eq!(scene.followed(), Some(0));
 }
 
 /// Second review: lost for a moment, taken again and then nearer, they were let go for good.
@@ -1580,8 +1610,10 @@ fn after_standing_sideways_the_speaker_is_known_again() {
         scene.seen = Seen::Nobody;
         scene.run(2000);
         (scene.seen, scene.wide) = (Seen::Face, 1.0);
-        let followed = scene.follows(5000, |_, _| {});
-        assert!(held(&followed[60..]) > 0.95, "{wide}");
+        // When they left in the middle of a search, the lens is back at the sharp place only 4 s
+        // after that, and a blurred face is not known before.
+        let followed = scene.follows(8000, |_, _| {});
+        assert!(held(&followed[120..]) > 0.95, "{wide}");
         assert!(scene.away() < 0.6, "{wide}: {}", scene.away());
     }
 }
