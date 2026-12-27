@@ -505,6 +505,98 @@ mod tests {
         assert_eq!(body.head(45 * 260).map(|h| h.x), Some(1000.0));
     }
 
+    /// The preacher in white with somebody in dark clothes near, both seen, then at 260 ms the face
+    /// is missed for the first time. The next look is at 520 ms.
+    fn beside_somebody() -> Body {
+        let mut body = tied();
+        let people = [
+            (person(1000.0, 560.0), WHITE),
+            (person(1500.0, 560.0), DARK),
+        ];
+        body.follow(260, &people, None);
+        assert_eq!(body.mine(260, &[face(1500.0)], &people), None);
+        body
+    }
+
+    #[test]
+    fn a_place_where_nobody_stands_is_not_held() {
+        // cam5, 27.12.2026, 10:41: for 9 s the box stood beside the preacher who walked (#1).
+        let mut body = beside_somebody();
+        for i in 2..=8 {
+            body.follow(i * 260, &[(person(1500.0, 560.0), DARK)], None);
+        }
+        assert_eq!(body.head(8 * 260), None);
+    }
+
+    #[test]
+    fn the_face_of_who_walks_on_is_theirs_although_the_body_was_missed() {
+        let mut body = beside_somebody();
+        // The camera turns after them, so everybody is elsewhere now.
+        let mine = (2..=5_u32).find(|i| {
+            let now = u64::from(*i) * 260;
+            let x = 700.0 - 40.0 * f64::from(*i);
+            let people = [(person(x + 600.0, 560.0), DARK)];
+            body.follow(now, &people, None);
+            let faces = [face(x), face(x + 600.0)];
+            body.mine(now, &faces, &people)
+                .inspect(|f| assert_eq!(f.x, x))
+                .is_some()
+        });
+        assert!(mine.is_some_and(|i| i <= 4), "{mine:?}");
+    }
+
+    #[test]
+    fn behind_somebody_only_a_face_with_their_clothes_is_theirs() {
+        for (clothes, theirs) in [(WHITE, true), (DARK, false)] {
+            for body_found in [true, false] {
+                let mut body = beside_somebody();
+                let mut mine = None;
+                for i in 2..=8 {
+                    // Somebody stands where the preacher was, and there is a new face.
+                    let mut people = vec![(person(1050.0, 560.0), DARK)];
+                    if body_found {
+                        people.push((person(400.0, 560.0), clothes));
+                    }
+                    body.follow(i * 260, &people[..1], None);
+                    mine = mine.or(body.mine(i * 260, &[face(400.0)], &people));
+                }
+                assert_eq!(
+                    mine.is_some(),
+                    theirs && body_found,
+                    "{theirs} {body_found}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_face_of_a_neighbour_stays_a_strangers_when_the_body_is_missed() {
+        let mut body = beside_somebody();
+        for i in 2..=5_u32 {
+            let now = u64::from(i) * 260;
+            body.follow(now, &[], None);
+            let x = 1500.0 - 60.0 * f64::from(i - 1);
+            assert_eq!(body.mine(now, &[face(x)], &[]), None, "{i}");
+        }
+    }
+
+    #[test]
+    fn nobody_is_hidden_for_ever() {
+        let mut body = beside_somebody();
+        let two = [(person(1050.0, 560.0), DARK), (person(1500.0, 560.0), DARK)];
+        let people = [&two[..], &[(person(100.0, 560.0), DARK)]].concat();
+        // Three were there, now one of them stands in front and another one beside.
+        body.follow(
+            520,
+            &[&people[..], &[(person(1000.0, 560.0), WHITE)]].concat(),
+            None,
+        );
+        for i in 3..=60 {
+            body.follow(i * 260, &people, None);
+        }
+        assert_eq!(body.head(60 * 260), None);
+    }
+
     #[test]
     fn a_zoom_changes_the_width_and_not_the_distance() {
         let mut body = Body::default();

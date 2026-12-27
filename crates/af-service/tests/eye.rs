@@ -105,6 +105,22 @@ fn without_a_face_it_measures_nothing() {
 }
 
 #[test]
+fn a_place_that_somebody_left_is_not_measured_for_long() {
+    // cam5, 27.12.2026: the lens searched in an empty place (#1).
+    let (mut eye, mut photo) = (Eye::new(Faces::default()).unwrap(), photo());
+    let config = Config::default();
+    measured(eye.look(0, &mut photo, &config).unwrap());
+    photo.black = true;
+    for now in [300, 600, 900] {
+        eye.look(now, &mut photo, &config).unwrap();
+    }
+    assert_eq!(
+        eye.look(930, &mut photo, &config).unwrap(),
+        Sight::no_face(Some(0.0))
+    );
+}
+
+#[test]
 fn a_fixed_area_is_measured_as_it_is() {
     let (mut eye, mut photo) = (Eye::new(Faces::default()).unwrap(), photo());
     let config = Config {

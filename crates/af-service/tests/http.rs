@@ -503,6 +503,36 @@ fn without_displays_hfr_switches_and_off_and_on_again_is_the_next_person() {
     assert_eq!((service.is_on(), service.faces().pressed()), (true, 1));
 }
 
+#[test]
+fn a_press_from_a_break_of_the_relay_does_not_switch_off() {
+    // cam3, 27.12.2026, 8:59: it switched off when the relay came back (#11).
+    let dir = Dir::new("break");
+    let service = service(&dir);
+    service.switch(PowerState::On, "test").unwrap();
+    let mut buttons = Buttons::default();
+    let start = std::time::Instant::now();
+    let mut read = |hfr: Option<bool>, ms| {
+        let now = start + std::time::Duration::from_millis(ms);
+        let camera = hfr.and_then(|hfr| camera(None, hfr));
+        buttons.read(&service, camera.as_ref(), now);
+        service.is_on()
+    };
+    read(Some(false), 0);
+    for ms in [200, 5000, 30_000] {
+        read(None, ms);
+    }
+    assert!(read(Some(true), 30_200), "nobody knows when it was pressed");
+    // A press after that counts, also right after it, and so does one in a short break.
+    assert!(!read(Some(false), 30_800));
+    assert!(read(Some(true), 40_000));
+    read(None, 40_200);
+    assert!(!read(Some(false), 41_000));
+    // Switching on is what they pressed for.
+    read(None, 42_000);
+    read(None, 60_000);
+    assert!(read(Some(true), 60_200));
+}
+
 #[tokio::test]
 async fn a_camera_that_begins_to_hide_its_displays_switches_nothing() {
     let dir = Dir::new("hides");
