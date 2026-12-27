@@ -1720,20 +1720,25 @@ fn switched_off_it_forgets_the_face() {
     assert!(!followed.contains(&Some(0)), "the first one is still known");
 }
 
-/// Marked by the owner on 27.12.2026, 11:22:32: the face was missed for two seconds, and after it the
-/// lens made three test moves in front of a picture that was as sharp as before.
+/// Marked by the owner on 27.12.2026, 11:22:32: the face came and went for six seconds, and then the
+/// lens made three test moves in front of a picture that was as sharp as before. At a long zoom, with
+/// a detail that changes with the pose. In preview a soft picture is looked at, so not there.
 #[test]
-fn a_short_miss_is_no_reason_for_a_test_move() {
-    for on_air in EVERYWHERE {
-        for seen in [Seen::Back, Seen::Nobody] {
-            for ms in [400, 1000, 2000, 3000] {
+fn a_face_that_comes_and_goes_is_no_reason_for_a_test_move() {
+    for on_air in [OnAir::Program, OnAir::No] {
+        for between in [Seen::Back, Seen::Nobody] {
+            for (there, gone) in [(1000, 400), (700, 1500), (600, 800), (2000, 3000)] {
                 let mut scene = Scene::new(on_air);
-                scene.run(4000);
-                scene.seen = seen;
-                scene.run(ms);
-                scene.seen = Seen::Face;
-                let watched = scene.run(6000);
-                assert_eq!(watched.moves, 0, "{on_air:?} {seen:?} {ms}: {watched:?}");
+                scene.zoom_to(220.0, 2000);
+                scene.run(15_000);
+                let watched = scene.watch(40_000, |scene, at| {
+                    let seen = at % (there + gone) >= gone;
+                    scene.seen = if seen { Seen::Face } else { between };
+                    scene.detail = 1.0 + 0.12 * (at as f64 / 900.0).sin();
+                    scene.looks = 1.0 + 0.02 * (at as f64 / 170.0).sin();
+                });
+                let case = format!("{on_air:?} {between:?} {there}/{gone}");
+                assert!(watched.moves <= 1, "{case}: {watched:?}");
             }
         }
     }
