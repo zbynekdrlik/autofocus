@@ -2811,3 +2811,15 @@ fn resting_after_a_search_in_vain_a_face_that_comes_and_goes_moves_nothing() {
         assert!(most < 0.3 && off < 0.3, "{i}: {most:.2}, {off:.2} widths");
     }
 }
+
+#[test]
+fn on_air_the_lens_leaves_the_test_place_also_when_the_back_is_held_then() {
+    let (mut rig, sharp) = in_the_middle_of_a_search(|rig| rig.detail = 0.0);
+    (rig.back, rig.detail) = (Some(0.0), 1.0);
+    rig.run(300);
+    for _ in 0..150 {
+        rig.frame();
+        let off = (rig.lens.get() - sharp).abs() / rig.width();
+        assert!(off < 0.5, "{off:.2} widths from the sharp place");
+    }
+}

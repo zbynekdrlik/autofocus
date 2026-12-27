@@ -87,6 +87,9 @@ const PATIENCE_MS: u64 = 1000;
 /// Every search in vain doubles it, up to this. Turned away the lens is more patient.
 const PATIENCE_MAX_MS: u64 = 16_000;
 const PATIENCE_BACK_MS: u64 = 2000;
+/// On air a face that is back after a gap moves the lens only when it can be measured, for this
+/// long: the place of a face that walks away is still measured for a moment, and shows nothing.
+const RETURNED_MS: u64 = 2000;
 /// Distance between them, in half widths.
 const SCAN_STEP: f64 = 0.9;
 /// So many places on each side while everything is blurred. Where it gets sharper it goes on.
@@ -426,6 +429,9 @@ pub struct Guide {
     /// A whole search saw nothing that can be measured, and nothing was seen since. On air the lens
     /// rests then: it swung to and fro for ever (cam5, 27.12.2026).
     gave_up: bool,
+    /// There was no face since the last picture of one, and when it was back.
+    gap: bool,
+    back_at: Option<u64>,
     /// The operator chose the last focus, so what counts as sharp may be blurred.
     chosen: bool,
     /// Nobody knows yet how sharp this person gets.
@@ -509,6 +515,8 @@ impl Guide {
             moved_on: false,
             in_vain: 0,
             gave_up: false,
+            gap: false,
+            back_at: None,
             chosen: false,
             stranger: false,
             shift: 0.0,
@@ -574,6 +582,11 @@ impl Guide {
         self.gave_up && self.on_air == OnAir::Program
     }
 
+    /// On air the face was away until a moment ago.
+    fn just_back(&self, now: u64) -> bool {
+        self.on_air == OnAir::Program && self.back_at.is_some_and(|at| now < at + RETURNED_MS)
+    }
+
     /// Logarithm of the sharpness below which nothing is measured.
     fn poorest(&self) -> f64 {
         (POOREST * self.cfg.usual).ln()
@@ -615,6 +628,7 @@ impl Guide {
         self.moved_on = false;
         self.in_vain = 0;
         self.gave_up = false;
+        (self.gap, self.back_at) = (false, None);
         self.has_looked = false;
         self.chosen = false;
         self.started_astray = false;
@@ -639,6 +653,7 @@ impl Guide {
 
     /// There is no face. Returns where the lens should go if it stands on a test position.
     pub fn pause(&mut self, now: u64, zooming: bool) -> Option<f64> {
+        self.gap = true;
         if self.on && zooming {
             return self.zoom(now);
         }
@@ -646,6 +661,9 @@ impl Guide {
             && let Some(look) = self.cut_look()
         {
             return self.end_look(now, &look);
+        }
+        if let Some(scan) = self.lost_scan() {
+            return self.leave(now, &scan);
         }
         self.last = None;
         self.miss(now);
@@ -669,6 +687,9 @@ impl Guide {
             && let Some(look) = self.cut_look()
         {
             return self.end_look(now, &look);
+        }
+        if let Some(scan) = self.lost_scan() {
+            return self.leave(now, &scan);
         }
         // Turned by hand until the face was gone: nobody wants that for long.
         let turned_away = self.content.is_some_and(|c| c.had_face) && self.places.sharp.is_some();
@@ -1036,6 +1057,15 @@ impl Guide {
                 .flatten();
         }
 
+        if std::mem::take(&mut self.gap) {
+            self.back_at = Some(now);
+            if self.on_air == OnAir::Program {
+                // How blurred it was before the gap says nothing about this picture.
+                (self.lost_since, self.soft_since) = (None, None);
+                self.now_seen = seen;
+            }
+        }
+        let says_nothing = self.just_back(now) && seen < self.poorest();
         let nobody_at = self.blind.take().and_then(|blind| blind.from);
         self.met = true;
         (self.had_face, self.face_at) = (true, now);
@@ -1058,7 +1088,7 @@ impl Guide {
             self.lost_on = Some(if from < lens { -1 } else { 1 });
             return self.search(now, self.offset, false);
         }
-        if self.stranger && self.sized && !self.back {
+        if self.stranger && self.sized && !self.back && !says_nothing {
             // Another face has another size at the same distance and other detail. So the peak is
             // looked for at once, and nothing seen on the way is taken for sharp enough.
             self.stranger = false;
@@ -1083,22 +1113,32 @@ impl Guide {
         if let Some(content) = self.content {
             return self.stay(now, content, dt, seen);
         }
-        if self.rests() {
-            self.now_seen += (dt / SEEN_MS).min(1.0) * (seen - self.now_seen);
-            if self.now_seen < self.poorest() {
+        if self.rests() || self.just_back(now) {
+            let now_seen = self.now_seen + (dt / SEEN_MS).min(1.0) * (seen - self.now_seen);
+            if now_seen < self.poorest() {
+                self.now_seen = now_seen;
                 // Pictures that say nothing must not move the lens, only the person does.
-                self.unsure = false;
+                self.unsure = !self.gave_up;
+                self.lost_since = None;
                 let target = self.offset + shift + self.zoom.focus();
                 return (now >= self.next_command)
                     .then(|| self.command(now, target))
                     .flatten();
             }
-            self.forget();
+            if self.gave_up {
+                self.forget();
+            }
         }
         self.gave_up = false;
         let zoomed = self.zoom.focus();
-        self.learn(dt.min(200.0), shown - shift - zoomed, seen);
-        let spread = self.estimate(dt.min(200.0));
+        let spread = if self.on_air == OnAir::Program && seen < self.poorest() {
+            // Nothing is measured, so it says nothing about where the sharp place is. Learning from
+            // it moved the lens. Neither sure nor unsure.
+            UNSURE * self.half_width()
+        } else {
+            self.learn(dt.min(200.0), shown - shift - zoomed, seen);
+            self.estimate(dt.min(200.0))
+        };
         self.now_seen += (dt / SEEN_MS).min(1.0) * (seen - self.now_seen);
         self.lost = self.now_seen < self.best + LOST.ln();
         if self.now_seen > self.best + SHARP.ln() {
@@ -1173,6 +1213,24 @@ impl Guide {
     fn cut_look(&mut self) -> Option<Scan> {
         let cut = std::mem::take(&mut self.cut);
         self.scan.take_if(|scan| cut && scan.look && !scan.first)
+    }
+
+    /// The search that the face was lost on, on air: everybody sees the test place it stands on.
+    fn lost_scan(&mut self) -> Option<Scan> {
+        let on_air = self.on_air == OnAir::Program;
+        self.scan.take_if(|_| on_air)
+    }
+
+    /// The face went during a search: back to where it began.
+    fn leave(&mut self, now: u64, scan: &Scan) -> Option<f64> {
+        // Another person is looked at once more, but not again and again.
+        self.stranger |= scan.first && self.in_vain == 0;
+        self.in_vain += 1;
+        self.lost_on = Some(scan.way);
+        self.offset = self.possible(scan.middle);
+        self.forget();
+        self.miss(now);
+        self.command(now, self.offset + self.shift + self.zoom.focus())
     }
 
     /// The look beside is over before its end: to the sharpest place it has seen.
