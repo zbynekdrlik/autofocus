@@ -1,6 +1,6 @@
 [package]
 name = "af-face"
-description = "Finds faces in a small grey picture (YuNet, run by tract)"
+description = "Finds faces and people in a small grey picture and tells faces apart (YuNet, YOLOX, SFace, run by tract)"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

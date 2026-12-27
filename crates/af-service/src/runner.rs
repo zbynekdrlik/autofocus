@@ -26,9 +26,12 @@ pub trait Frames {
         false
     }
 
-    /// Autofocus was switched on, or the source is let go because nobody needs it: somebody who is
-    /// not seen then is not waited for any more. A break in the pictures is neither.
+    /// Autofocus was switched on: somebody who is not seen then is not waited for any more. A break in
+    /// the pictures is no reason for that.
     fn switched_on(&mut self) {}
+
+    /// Autofocus was switched off: nobody's face is remembered.
+    fn switched_off(&mut self) {}
 }
 
 /// Sharpness changes with every frame; nobody reads it that fast.
@@ -72,8 +75,7 @@ pub fn run<F: Frames>(
         }
         was_measured = measured;
         if !measured && !service.faces_watched() {
-            if let Some(mut source) = frames.take() {
-                source.switched_on();
+            if frames.take().is_some() {
                 tracing::info!("nobody watches the panels or the faces, the frames are let go");
                 service.publish(engine.report());
             }
@@ -91,6 +93,12 @@ pub fn run<F: Frames>(
                 starts = true;
             }
             starts &= new.state == PowerState::On;
+            if now.state == PowerState::On
+                && new.state != PowerState::On
+                && let Some(source) = &mut frames
+            {
+                source.switched_off();
+            }
             now = new;
             continue;
         }

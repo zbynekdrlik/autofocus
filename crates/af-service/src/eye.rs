@@ -1,5 +1,6 @@
 //! Measures what has to be sharp in a picture: the face it follows, or a fixed area.
 
+use crate::asker::Asker;
 use crate::faces::{Faces, Held};
 use crate::who::Who;
 use af_api::config::{Config, HEIGHT, WIDTH};
@@ -7,8 +8,9 @@ use af_core::body::{BINS, Look};
 use af_core::controller::Frame;
 use af_core::sharpness::{Region, sharpness};
 use af_core::target::Face;
+use af_face::known::Cut;
 use af_face::person::People;
-use af_face::{Detector, SHRINK};
+use af_face::{Detector, Found, SHRINK, View};
 
 /// What the eye saw in a picture.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,6 +46,15 @@ pub trait Picture {
 /// Faces are looked for this often. Twice as often costs twice as much and follows no better
 /// (tests/real_walks.rs in af-core).
 const FIND_EVERY_MS: u64 = 260;
+/// While the person is not seen, small faces are looked for in the whole picture this often, and with
+/// their body in sight or after a while half as often. It takes 60 ms on an N100.
+const WIDE_EVERY_MS: u64 = 520;
+const WIDE_LATER_MS: u64 = 1040;
+const LATER_MS: u64 = 10_000;
+/// The whole picture this many times smaller.
+const WIDE_SHRINK: usize = 3;
+/// The face found again for a closer look shares at least this part with the one that was meant.
+const SAME: f64 = 0.3;
 /// Head and shoulders are measured in a square this many times wider than the face, its middle
 /// this many widths below that of the face.
 const SHOULDERS: f64 = 2.4;
@@ -62,6 +73,12 @@ pub struct Eye {
     who: Who,
     /// Autofocus was switched on since the last picture.
     starts: bool,
+    /// Autofocus is on, so that faces may be known.
+    on: bool,
+    asker: Option<Asker>,
+    /// When the whole picture was searched for small faces last, and since when nobody is seen.
+    wide: Option<u64>,
+    missing: Option<u64>,
     /// Presses of the button that wait for a picture.
     presses: u32,
     another: bool,
@@ -69,7 +86,8 @@ pub struct Eye {
     face_worth: f64,
     next_find: u64,
     luma: Vec<u8>,
-    small: Vec<u8>,
+    /// The whole picture for the detectors, made for this picture.
+    small: Option<Vec<u8>>,
     /// Head and shoulders, where the face was last.
     place: Option<Region>,
 }
@@ -83,13 +101,17 @@ impl Eye {
             people: People::new()?,
             who: Who::new(WIDTH, HEIGHT),
             starts: false,
+            on: false,
+            asker: None,
+            wide: None,
+            missing: None,
             presses: 0,
             another: false,
             again: false,
             face_worth: FACE_WORTH,
             next_find: 0,
             luma: Vec::new(),
-            small: Vec::new(),
+            small: None,
             place: None,
         })
     }
@@ -101,7 +123,13 @@ impl Eye {
 
     /// Autofocus was switched on: somebody who is not seen is not waited for any more.
     pub fn switched_on(&mut self) {
-        self.starts = true;
+        (self.starts, self.on) = (true, true);
+    }
+
+    /// Autofocus was switched off: nobody's face is remembered, and the memory for that is free.
+    pub fn switched_off(&mut self) {
+        (self.starts, self.on, self.asker) = (false, false, None);
+        self.who.switched_off();
     }
 
     /// Whether the button chose another person since the last call.
@@ -121,6 +149,28 @@ impl Eye {
         picture: &mut impl Picture,
         config: &Config,
     ) -> Result<Sight, String> {
+        let searched = self.next_find;
+        if let Some((track, portrait)) = self.asker.as_mut().and_then(Asker::answer) {
+            self.who.told(now, track, portrait);
+        }
+        let sight = self.see(now, picture, config)?;
+        // Not after a search: that has taken long, and the picture may be overwritten soon.
+        if self.on && config.follow_face && searched == self.next_find {
+            // The picture was measured, so it does not matter when this comes too late.
+            if let Err(why) = self.look_closely(now, picture) {
+                tracing::debug!(why, "no closer look at a face");
+            }
+        }
+        Ok(sight)
+    }
+
+    fn see(
+        &mut self,
+        now: u64,
+        picture: &mut impl Picture,
+        config: &Config,
+    ) -> Result<Sight, String> {
+        self.small = None;
         if std::mem::take(&mut self.starts) {
             self.who.switched_on(now);
         }
@@ -129,7 +179,8 @@ impl Eye {
             // The others may be known from a second ago, and they walk. A late picture fails here,
             // and the press waits for the next one.
             self.who.look_everywhere();
-            self.find(now, picture, config)?;
+            self.wide = None;
+            self.find(now, picture, config, true)?;
         }
         for _ in 0..std::mem::take(&mut self.presses) {
             let changed = config.follow_face && self.who.next(now);
@@ -144,7 +195,7 @@ impl Eye {
         let region = if config.follow_face {
             // Also when the clock went back.
             if now >= self.next_find || now + FIND_EVERY_MS < self.next_find {
-                self.find(now, picture, config)?;
+                self.find(now, picture, config, false)?;
             }
             match self.who.region(now) {
                 Some(region) => {
@@ -200,64 +251,136 @@ impl Eye {
         Ok(sharpness(&self.luma, region.width, whole).map(|s| (s, brightness)))
     }
 
+    /// Look for the faces. `all`: also the small ones, whoever is seen.
     fn find(
         &mut self,
         now: u64,
         picture: &mut impl Picture,
         config: &Config,
+        all: bool,
     ) -> Result<(), String> {
-        self.small.clear();
-        // Two of every six rows are enough for the detector and save memory traffic.
-        for y in (0..HEIGHT).step_by(SHRINK) {
-            let rows = Region {
-                x: 0,
-                y: y + 2,
-                width: WIDTH,
-                height: 2,
-            };
-            picture.copy(rows, &mut self.luma)?;
-            let (upper, lower) = self.luma.split_at(WIDTH);
-            let pairs = upper.chunks(SHRINK).zip(lower.chunks(SHRINK));
-            self.small.extend(pairs.map(|(a, b)| {
-                let sum: u32 = a.iter().chain(b).map(|&p| u32::from(p)).sum();
-                (sum / (2 * SHRINK as u32)) as u8
-            }));
-        }
+        let faces = self.faces_in(now, picture, all)?;
         // A picture that is overwritten sooner fails, and the next one is searched. Later than this
         // a slow box would do nothing but search.
         self.next_find = now + FIND_EVERY_MS;
-        let faces = self.faces_in_small(now)?;
         let a = config.area;
         let middle = |start: usize, size: usize| start as f64 + size as f64 / 2.0;
         let wish = (middle(a.x, a.width), middle(a.y, a.height));
-        let (people, small) = (&self.people, &self.small);
-        let untied = self
-            .who
-            .found(now, &faces, wish, || find_people(people, small))?;
+        let (people, small) = (&self.people, &mut self.small);
+        let untied = self.who.found(now, &faces, wish, || {
+            find_people(people, whole(small, picture)?)
+        })?;
         if let Some(face) = untied {
             self.tie(now, &face, picture)?;
+        }
+        if self.who.face(now).is_some() {
+            self.missing = None;
         }
         self.show(now);
         Ok(())
     }
 
-    /// While the followed face is seen, the others are looked for only now and then: between that,
-    /// only the part of the picture around it costs time.
-    fn faces_in_small(&self, now: u64) -> Result<Vec<Face>, String> {
-        if let Some(face) = self.who.near(now)
-            && let Some((near, part)) = self.detector.find_near(&self.small, &face)?
-            && near.iter().any(|f| f.shared(&face) > 0.0)
-        {
-            let (before, followed) = self.who.faces(now);
-            let others = before.iter().enumerate().filter(|(i, old)| {
-                let inside = (old.x - part.x).abs() < part.width / 2.0
-                    && (old.y - part.y).abs() < part.height / 2.0;
-                Some(*i) != followed && !inside
-            });
-            let others: Vec<Face> = others.map(|(_, old)| *old).collect();
-            return Ok(near.into_iter().chain(others).collect());
+    /// The faces in this picture. Around the followed one it is looked at finely, or around the
+    /// place where they were last. The others are looked for only now and then.
+    fn faces_in(
+        &mut self,
+        now: u64,
+        picture: &mut impl Picture,
+        all: bool,
+    ) -> Result<Vec<Face>, String> {
+        let place = self.who.near(now).or_else(|| self.who.place(now));
+        let part = place.map(|face| View::around(&face));
+        let fine = match &part {
+            Some(view) => Some(grey(view, picture)?),
+            None => None,
+        };
+        let seen = self.who.near(now).is_some();
+        // Before the slow detector: afterwards the picture may be overwritten.
+        let wide = if all || !seen && self.is_time_for_all(now) {
+            self.wide = Some(now);
+            Some(View::whole(WIDE_SHRINK))
+        } else if self.who.face(now).is_some() && !seen {
+            Some(View::whole(SHRINK))
+        } else {
+            None
+        };
+        let coarse = match &wide {
+            Some(view) if view.shrink == SHRINK => Some(whole(&mut self.small, picture)?.to_vec()),
+            Some(view) => Some(grey(view, picture)?),
+            None => None,
+        };
+        let mut faces = Vec::new();
+        if let Some((view, grey)) = part.as_ref().zip(fine) {
+            faces = only_faces(&self.detector.find(view, &grey)?);
         }
-        self.detector.find(&self.small)
+        let mut others = match wide.as_ref().zip(coarse) {
+            Some((view, grey)) => only_faces(&self.detector.find(view, &grey)?),
+            None => {
+                // Whoever was seen in the other parts a moment ago is still there.
+                let (before, followed) = self.who.faces(now);
+                let inside = |f: &Face| part.is_some_and(|view| view.contains(f.x, f.y));
+                let others = before.iter().enumerate();
+                let others = others.filter(|(i, f)| Some(*i) != followed && !inside(f));
+                others.map(|(_, f)| *f).collect()
+            }
+        };
+        others.retain(|other| faces.iter().all(|f| f.shared(other) < SAME));
+        faces.extend(others);
+        if seen
+            && !faces
+                .iter()
+                .any(|f| place.is_some_and(|p| f.shared(&p) > 0.0))
+        {
+            // They are gone from there, so everybody counts.
+            let grey = grey(&View::whole(WIDE_SHRINK), picture)?;
+            self.wide = Some(now);
+            return Ok(only_faces(
+                &self.detector.find(&View::whole(WIDE_SHRINK), &grey)?,
+            ));
+        }
+        Ok(faces)
+    }
+
+    /// Whether to look for small faces in the whole picture again.
+    fn is_time_for_all(&mut self, now: u64) -> bool {
+        if self.who.face(now).is_some() {
+            return false;
+        }
+        let since = *self.missing.get_or_insert(now);
+        let rare = self.who.has_body() || now.saturating_sub(since) > LATER_MS;
+        let every = if rare { WIDE_LATER_MS } else { WIDE_EVERY_MS };
+        self.wide
+            .is_none_or(|at| now < at || now - at + FIND_EVERY_MS / 2 >= every)
+    }
+
+    /// Cut out the face that has to be known, and give it to the recogniser.
+    fn look_closely(&mut self, now: u64, picture: &mut impl Picture) -> Result<(), String> {
+        if self.asker.as_ref().is_some_and(Asker::is_busy) {
+            return Ok(());
+        }
+        let Some((track, face)) = self.who.wants(now) else {
+            return Ok(());
+        };
+        // Found once more, as finely as possible: eyes, nose and mouth have to be exact.
+        let view = View::around(&face);
+        let found = self.detector.find(&view, &grey(&view, picture)?)?;
+        let shared = |f: &Found| f.face.shared(&face);
+        let found = found
+            .into_iter()
+            .filter(|f| shared(f) > SAME)
+            .max_by(|a, b| shared(a).total_cmp(&shared(b)));
+        let Some(mut cut) = found.and_then(|found| Cut::new(found, WIDTH, HEIGHT)) else {
+            self.who.told(now, track, None);
+            return Ok(());
+        };
+        picture.copy(cut.region, &mut cut.luma)?;
+        if self.asker.is_none() {
+            self.asker = Some(Asker::new()?);
+        }
+        if let Some(asker) = &mut self.asker {
+            asker.ask(track, cut);
+        }
+        Ok(())
     }
 
     /// Tie the body to the face.
@@ -271,7 +394,7 @@ impl Eye {
             Some(around) => self.measure(picture, around)?,
             None => None,
         };
-        let people = find_people(&self.people, &self.small)?;
+        let people = find_people(&self.people, whole(&mut self.small, picture)?)?;
         if !self.who.tie(now, face, &people) {
             return Ok(());
         }
@@ -321,6 +444,52 @@ impl Eye {
         });
         self.faces.found(now, faces, followed, held);
     }
+}
+
+/// The whole picture, small enough for the person detector. Made once for each picture.
+fn whole<'a>(
+    small: &'a mut Option<Vec<u8>>,
+    picture: &mut impl Picture,
+) -> Result<&'a [u8], String> {
+    if small.is_none() {
+        *small = Some(grey(&View::whole(SHRINK), picture)?);
+    }
+    Ok(small.as_deref().unwrap_or_default())
+}
+
+/// The picture of a view.
+fn grey(view: &View, picture: &mut impl Picture) -> Result<Vec<u8>, String> {
+    let (width, height) = view.size();
+    // Of six rows two are enough and save memory traffic.
+    let used = if view.shrink == SHRINK {
+        2
+    } else {
+        view.shrink
+    };
+    let first = (view.shrink - used) / 2;
+    let (mut luma, mut small) = (Vec::new(), Vec::with_capacity(width * height));
+    let mut sums = vec![0_u32; width];
+    for row in 0..height {
+        let rows = Region {
+            y: view.region.y + row * view.shrink + first,
+            height: used,
+            ..view.region
+        };
+        picture.copy(rows, &mut luma)?;
+        sums.fill(0);
+        for line in luma.chunks(view.region.width) {
+            for (sum, pixels) in sums.iter_mut().zip(line.chunks_exact(view.shrink)) {
+                *sum += pixels.iter().map(|&p| u32::from(p)).sum::<u32>();
+            }
+        }
+        let count = (used * view.shrink) as u32;
+        small.extend(sums.iter().map(|sum| (sum / count) as u8));
+    }
+    Ok(small)
+}
+
+fn only_faces(found: &[Found]) -> Vec<Face> {
+    found.iter().map(|f| f.face).collect()
 }
 
 /// The people in the small picture and how they look.

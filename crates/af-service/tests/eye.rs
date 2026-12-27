@@ -289,15 +289,28 @@ fn somebody_turned_away_has_a_square_too() {
     assert_eq!(faces.counted(), (0, None));
 }
 
+/// A picture that is overwritten while the detectors work: their rows were read in time, and after them
+/// nothing can be read any more.
+struct Gone<'a>(&'a mut Photo, bool);
+
+impl Picture for Gone<'_> {
+    fn copy(&mut self, r: Region, luma: &mut Vec<u8>) -> Result<(), String> {
+        let for_detectors = r.height <= 3;
+        self.1 |= for_detectors;
+        if self.1 && !for_detectors {
+            return Err("overwritten".into());
+        }
+        self.0.copy(r, luma)
+    }
+}
+
 #[test]
 fn a_box_too_slow_for_the_detectors_still_measures() {
-    // The rows for the detectors are read in time, but after the detectors the picture is gone.
     let (mut eye, mut photo) = (Eye::new(Faces::default()).unwrap(), photo());
     let config = Config::default();
     let mut measured = 0;
     for i in 0..60 {
-        let rows = HEIGHT / 6;
-        let sight = eye.look(i * 33, &mut Late(&mut photo, rows), &config);
+        let sight = eye.look(i * 33, &mut Gone(&mut photo, false), &config);
         measured += u32::from(matches!(sight, Ok(Sight::Measured(_))));
     }
     assert!(measured > 40, "{measured} of 60");
@@ -336,4 +349,49 @@ fn the_button_with_only_one_person_asks_to_look_again() {
     assert!(!eye.another_person(), "there is only one");
     assert!(eye.look_again(), "the press is lost");
     assert!(!eye.look_again(), "told twice");
+}
+
+/// Look at pictures until the recogniser has answered, at most this many. Its time is real, that of the
+/// pictures is not: they go on slowly.
+fn look_until(
+    eye: &mut Eye,
+    now: &mut u64,
+    picture: &mut impl Picture,
+    times: u32,
+    mut done: impl FnMut() -> bool,
+) -> bool {
+    for _ in 0..times {
+        *now += 33;
+        let _ = eye.look(*now, picture, &Config::default());
+        if done() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(33));
+    }
+    false
+}
+
+/// The person goes, and comes back at another place after a long time: known by the face, by the
+/// real recogniser. Switched off meanwhile, nobody is known any more.
+#[test]
+fn the_same_face_is_taken_again_at_another_place() {
+    for switched_off in [false, true] {
+        let faces = Faces::default();
+        let (mut eye, mut photo) = (Eye::new(faces.clone()).unwrap(), photo());
+        eye.switched_on();
+        let mut now = 0;
+        look_until(&mut eye, &mut now, &mut photo, 300, || false);
+        photo.black = true;
+        look_until(&mut eye, &mut now, &mut photo, 10, || false);
+        now += 8000;
+        look_until(&mut eye, &mut now, &mut photo, 10, || false);
+        if switched_off {
+            eye.switched_off();
+        }
+        (photo.black, photo.shift) = (false, 600);
+        let taken = look_until(&mut eye, &mut now, &mut photo, 150, || {
+            faces.counted().1.is_some()
+        });
+        assert_eq!(taken, !switched_off);
+    }
 }

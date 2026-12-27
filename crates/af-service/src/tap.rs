@@ -153,6 +153,10 @@ impl Frames for Tap {
         self.eye.borrow_mut().switched_on();
     }
 
+    fn switched_off(&mut self) {
+        self.eye.borrow_mut().switched_off();
+    }
+
     fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
         let asked = Instant::now();
         self.note();

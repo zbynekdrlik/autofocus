@@ -1,5 +1,5 @@
-//! Who is followed: the face, and the body while the person is turned away. It knows nothing of
-//! pictures or detectors, so that the tests can ask it with any people.
+//! Who is followed: the person whose face is known, and their body while the face says nothing. It
+//! knows nothing of pictures or detectors, so that the tests can ask it with any people.
 
 use af_core::body::{Body, Look};
 use af_core::memory::Portrait;
@@ -19,6 +19,8 @@ pub struct Who {
     /// So many detections until the body is looked for again.
     rounds: u32,
     focal_length: Option<f64>,
+    /// A face is seen at the head of the followed body, and nobody knows whether it is theirs.
+    doubtful: bool,
 }
 
 impl Who {
@@ -29,6 +31,7 @@ impl Who {
             turned: false,
             rounds: 0,
             focal_length: None,
+            doubtful: false,
         }
     }
 
@@ -45,6 +48,12 @@ impl Who {
             self.body.let_go();
             (self.turned, self.rounds) = (false, 0);
         }
+        self.target.forget_face();
+    }
+
+    /// Autofocus was switched off: nobody's face is remembered.
+    pub fn switched_off(&mut self) {
+        self.target.forget_face();
     }
 
     /// The operator wants the next one. Returns whether there was another one.
@@ -67,36 +76,26 @@ impl Who {
         wish: (f64, f64),
         mut people: impl FnMut() -> Result<Vec<(Face, Look)>, E>,
     ) -> Result<Option<Face>, E> {
-        let lost = self.target.is_lost(now);
-        let on_trial = self.target.is_on_trial();
         if self.turned && self.body.is_followed() {
-            // Only a face of that body can be the same person, however big it is now.
             let people = people()?;
             self.body.follow(now, &people, self.focal_length);
-            let mine = self.body.mine(now, faces, &people);
             if let Some(head) = self.body.head(now) {
                 self.target.turned(now, head);
-                self.target.found_by_body(now, faces, mine);
-            } else {
-                self.target.found(now, faces, wish.0, wish.1);
             }
+            self.with_body(now, faces, wish, &people, false);
         } else {
+            self.doubtful = false;
             self.target.found(now, faces, wish.0, wish.1);
-        }
-        if lost
-            && !self.body.is_followed()
-            && let Some(face) = self.target.face(now).filter(|_| self.target.is_found())
-            && self.body.is_other(&face, &people()?)
-        {
-            self.target.refuse();
-        }
-        if on_trial && !self.target.is_on_trial() && !self.target.is_found() {
-            // They were somebody else, and so is the body.
-            self.body.let_go();
         }
         let before = std::mem::replace(&mut self.turned, !self.target.is_found());
         if self.turned && !before && self.body.is_followed() {
-            self.miss(now, faces, &people()?);
+            // The face was found a moment ago and is not now: go on with its body.
+            let people = people()?;
+            self.body.follow(now, &people, self.focal_length);
+            // The only person in the picture with the only face: the camera was turned quickly.
+            let only = faces.len() == 1 && people.len() == 1 && self.target.is_alone();
+            self.with_body(now, faces, wish, &people, !only);
+            self.turned = !self.target.is_found();
         }
         let mut untied = None;
         match self.target.face(now).filter(|_| !self.turned) {
@@ -107,28 +106,29 @@ impl Who {
             }
             None => self.rounds = 0,
         }
-        if !self.turned {
-            let (seen, followed) = self.target.faces(now);
-            let others = seen
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| Some(*i) != followed);
-            let others: Vec<Face> = others.map(|(_, f)| *f).collect();
-            self.body.others(now, &others);
-        }
         Ok(untied)
     }
 
-    /// The face was found a moment ago and is not now: go on with its body.
-    fn miss(&mut self, now: u64, faces: &[Face], people: &[(Face, Look)]) {
-        self.body.follow(now, people, self.focal_length);
-        // The only person in the picture with the only face: the camera was turned quickly.
-        if let ([face], [_]) = (faces, people)
-            && !self.body.is_crowded(now)
-            && self.body.mine(now, faces, people).is_some()
-        {
-            self.target.found_by_body(now, faces, Some(*face));
-            self.turned = false;
+    /// Take the faces while the body is followed. Its face is the followed one, when nobody else is
+    /// near. When that is known to be somebody else, or the person is known somewhere else, it was
+    /// the wrong body. `only_known`: nobody is taken because of the body.
+    fn with_body(
+        &mut self,
+        now: u64,
+        faces: &[Face],
+        wish: (f64, f64),
+        people: &[(Face, Look)],
+        only_known: bool,
+    ) {
+        let at_head = self.body.at_head(now, faces, people);
+        let sure = at_head.filter(|_| !only_known && !self.body.is_crowded(now));
+        self.target.found_with(now, faces, wish, sure);
+        let (seen, followed) = self.target.faces(now);
+        self.doubtful = at_head.is_some() && followed.is_none();
+        let elsewhere = followed.is_some_and(|i| Some(seen[i]) != at_head);
+        if elsewhere || at_head.is_some_and(|face| self.target.is_other(&face)) {
+            self.body.let_go();
+            self.rounds = 0;
         }
     }
 
@@ -157,15 +157,32 @@ impl Who {
     }
 
     /// The face to look at more closely now, and the number to tell the answer with.
-    pub fn wants(&self, _now: u64) -> Option<(u32, Face)> {
-        None
+    pub fn wants(&self, now: u64) -> Option<(u32, Face)> {
+        self.target.wants(now, self.body.is_crowded(now))
     }
 
     /// The answer to [`Who::wants`]. `None`: the face could not be looked at.
-    pub fn told(&mut self, _now: u64, _track: u32, _portrait: Option<Portrait>) {}
+    pub fn told(&mut self, now: u64, track: u32, portrait: Option<Portrait>) {
+        let found = self.target.is_found();
+        self.target.told(now, track, portrait);
+        if found && !self.target.is_found() {
+            // It was somebody else, and so is the body.
+            self.body.let_go();
+            (self.turned, self.rounds) = (true, 0);
+        }
+    }
 
-    /// Autofocus was switched off: nobody's face is remembered.
-    pub fn switched_off(&mut self) {}
+    /// Where the person is or was last, to look for them there.
+    pub fn place(&self, now: u64) -> Option<Face> {
+        self.head(now)
+            .filter(|_| self.turned)
+            .or_else(|| self.target.last_place())
+    }
+
+    /// Whether the body of the person is followed.
+    pub fn has_body(&self) -> bool {
+        self.body.is_followed()
+    }
 
     /// The faces seen lately from left to right, and which of them is followed.
     pub fn faces(&self, now: u64) -> (&[Face], Option<usize>) {
@@ -184,7 +201,7 @@ impl Who {
 
     /// The head of the followed person who is turned away, while the body is really seen.
     pub fn head(&self, now: u64) -> Option<Face> {
-        self.body.head_in_sight(now)
+        self.body.head_in_sight(now).filter(|_| !self.doubtful)
     }
 
     /// The followed face was not found by the last detection.
