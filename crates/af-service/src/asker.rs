@@ -6,36 +6,65 @@ use af_core::memory::Portrait;
 use af_face::known::{Cut, Recogniser};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread;
+use std::time::{Duration, Instant};
 
-/// The number of a face, and what it looks like, if that could be told.
-type Answer = (u32, Option<Portrait>);
+/// A look that is not back after this time is a fault: also on a busy box it takes a few seconds.
+const HANGS: Duration = Duration::from_secs(20);
+
+/// What came of a look.
+pub struct Answer {
+    /// The number of the face.
+    pub id: u32,
+    /// What it looks like, if that could be told.
+    pub portrait: Option<Portrait>,
+    pub took: Duration,
+}
 
 /// Dropped, the thread ends and its 100 MB are free.
 pub struct Asker {
     faces: SyncSender<(u32, Cut)>,
     answers: Receiver<Answer>,
-    busy: bool,
+    /// Since when it looks at a face.
+    busy: Option<Instant>,
+    dead: bool,
 }
 
 impl Asker {
     pub fn new() -> Result<Self, String> {
+        Self::with(|| {
+            let recogniser = Recogniser::new()?;
+            Ok(move |cut: &Cut| recogniser.look(cut))
+        })
+    }
+
+    /// `make` runs on the thread.
+    fn with<L>(make: impl FnOnce() -> Result<L, String> + Send + 'static) -> Result<Self, String>
+    where
+        L: FnMut(&Cut) -> Result<Portrait, String>,
+    {
         let (faces, asked) = sync_channel::<(u32, Cut)>(1);
         let (told, answers) = sync_channel(1);
         thread::Builder::new()
             .name("recogniser".into())
             .spawn(move || {
-                let recogniser = match Recogniser::new() {
-                    Ok(recogniser) => recogniser,
+                let mut look = match make() {
+                    Ok(look) => look,
                     Err(why) => {
                         tracing::error!(why, "nobody can be known by the face");
                         return;
                     }
                 };
                 for (id, cut) in asked {
-                    let portrait = recogniser
-                        .look(&cut)
-                        .inspect_err(|why| tracing::warn!(why, "a face was not looked at"));
-                    if told.send((id, portrait.ok())).is_err() {
+                    let began = Instant::now();
+                    let portrait = look(&cut)
+                        .inspect_err(|why| tracing::warn!(why, "a face was not looked at"))
+                        .ok();
+                    let answer = Answer {
+                        id,
+                        portrait,
+                        took: began.elapsed(),
+                    };
+                    if told.send(answer).is_err() {
                         return;
                     }
                 }
@@ -44,29 +73,109 @@ impl Asker {
         Ok(Self {
             faces,
             answers,
-            busy: false,
+            busy: None,
+            dead: false,
         })
     }
 
     pub fn is_busy(&self) -> bool {
-        self.busy
+        self.busy.is_some()
+    }
+
+    /// The thread has ended, so there will be no answer any more.
+    pub fn is_dead(&self) -> bool {
+        self.dead
+    }
+
+    /// A look does not come back.
+    pub fn hangs(&self) -> bool {
+        self.busy.is_some_and(|since| since.elapsed() > HANGS)
     }
 
     /// Look at this face. Only when it is not busy.
     pub fn ask(&mut self, id: u32, cut: Cut) {
-        // Without the thread it stays busy for ever: nobody is known, and the log says why.
-        self.busy = true;
-        let _ = self.faces.try_send((id, cut));
+        self.busy = Some(Instant::now());
+        self.dead |= self.faces.try_send((id, cut)).is_err();
     }
 
     /// The answer, once it is there.
     pub fn answer(&mut self) -> Option<Answer> {
         match self.answers.try_recv() {
             Ok(answer) => {
-                self.busy = false;
+                self.busy = None;
                 Some(answer)
             }
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.dead = true;
+                None
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use af_core::target::Face;
+    use af_face::Found;
+
+    fn cut() -> Cut {
+        let face = Face {
+            x: 500.0,
+            y: 500.0,
+            width: 100.0,
+            height: 120.0,
+        };
+        let points = [
+            [480.0, 480.0],
+            [520.0, 480.0],
+            [500.0, 500.0],
+            [485.0, 520.0],
+            [515.0, 520.0],
+        ];
+        let found = Found {
+            face,
+            score: 0.9,
+            points,
+        };
+        Cut::new(found, 1920, 1080).unwrap()
+    }
+
+    /// Ask until there is an answer or the thread is dead.
+    fn wait(asker: &mut Asker) -> Option<Answer> {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(10) {
+            let answer = asker.answer();
+            if answer.is_some() || asker.is_dead() {
+                return answer;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        panic!("neither an answer nor dead");
+    }
+
+    #[test]
+    fn a_thread_that_could_not_start_is_dead() {
+        type Look = fn(&Cut) -> Result<Portrait, String>;
+        let mut asker = Asker::with(|| Err::<Look, _>("no memory".to_owned())).unwrap();
+        assert!(wait(&mut asker).is_none() && asker.is_dead());
+    }
+
+    #[test]
+    fn a_look_that_breaks_the_thread_is_noticed_and_a_failed_one_is_an_answer() {
+        let mut looks = 0;
+        let look = move |_: &Cut| {
+            looks += 1;
+            assert!(looks < 2, "it breaks");
+            Err("not this one".to_owned())
+        };
+        let mut asker = Asker::with(move || Ok(look)).unwrap();
+        asker.ask(7, cut());
+        assert!(asker.is_busy() && !asker.hangs());
+        let answer = wait(&mut asker).unwrap();
+        assert!(answer.id == 7 && answer.portrait.is_none() && !asker.is_busy());
+        asker.ask(8, cut());
+        assert!(wait(&mut asker).is_none() && asker.is_dead());
     }
 }

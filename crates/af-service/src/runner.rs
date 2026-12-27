@@ -26,12 +26,34 @@ pub trait Frames {
         false
     }
 
-    /// Autofocus was switched on: somebody who is not seen then is not waited for any more. A break in
-    /// the pictures is no reason for that.
-    fn switched_on(&mut self) {}
+    /// What does not work although pictures come, for the status.
+    fn problem(&self) -> Option<String> {
+        None
+    }
 
-    /// Autofocus was switched off: nobody's face is remembered.
-    fn switched_off(&mut self) {}
+    /// How long the closer looks at faces since the last call took.
+    fn looked(&mut self) -> Vec<Duration> {
+        Vec::new()
+    }
+}
+
+/// The camera, also while no picture comes.
+pub trait Source {
+    type Frames: Frames;
+
+    fn open(&mut self) -> Result<Self::Frames, String>;
+
+    /// Autofocus was switched. On: somebody who is not seen then is not waited for any more. Off:
+    /// nobody's face is remembered. A break in the pictures is no reason for either.
+    fn switched(&mut self, _on: bool) {}
+}
+
+impl<F: Frames, O: FnMut() -> Result<F, String>> Source for O {
+    type Frames = F;
+
+    fn open(&mut self) -> Result<F, String> {
+        self()
+    }
 }
 
 /// Sharpness changes with every frame; nobody reads it that fast.
@@ -41,19 +63,16 @@ const RETRY_AFTER: Duration = Duration::from_secs(1);
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 /// Run on a thread of its own, entered into the tokio runtime.
-pub fn run<F: Frames>(
-    service: &Arc<Service>,
-    lens: impl Lens,
-    mut open: impl FnMut() -> Result<F, String>,
-) -> Infallible {
+pub fn run<S: Source>(service: &Arc<Service>, lens: impl Lens, mut camera: S) -> Infallible {
     let runtime = tokio::runtime::Handle::current();
     let mut wanted = service.wanted();
     let mut now = *wanted.borrow_and_update();
     let mut engine = Engine::new(lens, now.config.controller());
     engine.set_on(now.state == PowerState::On);
-    let mut frames: Option<F> = None;
-    // Switched on, and no source has heard of it yet.
-    let mut starts = now.state == PowerState::On;
+    let mut frames: Option<S::Frames> = None;
+    if now.state == PowerState::On {
+        camera.switched(true);
+    }
     let mut was_measured = false;
     let mut shown: Option<(Instant, Report)> = None;
     loop {
@@ -89,26 +108,18 @@ pub fn run<F: Frames>(
         if wanted.has_changed().unwrap_or(false) {
             let new = *wanted.borrow_and_update();
             follow(&mut engine, now, new);
-            if now.state != PowerState::On && new.state == PowerState::On {
-                starts = true;
-            }
-            starts &= new.state == PowerState::On;
-            if now.state == PowerState::On
-                && new.state != PowerState::On
-                && let Some(source) = &mut frames
-            {
-                source.switched_off();
+            if now.state != new.state {
+                camera.switched(new.state == PowerState::On);
+                service.note("recogniser", None);
             }
             now = new;
             continue;
         }
 
-        if starts && let Some(source) = &mut frames {
-            source.switched_on();
-            starts = false;
-        }
         let result = match &mut frames {
-            Some(source) => F::next(source, &now.config).map(|(at, sight)| {
+            Some(source) => source.next(&now.config).map(|(at, sight)| {
+                service.note("recogniser", source.problem());
+                service.looked(&source.looked());
                 if source.another_person() {
                     engine.another_person();
                 }
@@ -122,7 +133,7 @@ pub fn run<F: Frames>(
                     None => engine.unread(at),
                 }
             }),
-            None => open().map(|source| frames = Some(source)),
+            None => camera.open().map(|source| frames = Some(source)),
         };
         if let Err(why) = result {
             engine.no_frames(&why);

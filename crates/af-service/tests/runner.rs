@@ -6,7 +6,7 @@ use af_core::controller::{Frame, OnAir};
 use af_service::api::{Service, Wanted};
 use af_service::engine::Lens;
 use af_service::eye::Sight;
-use af_service::runner::{Frames, run};
+use af_service::runner::{self, Frames, run};
 use af_service::store::Store;
 use af_service::tally::Tally;
 use rig_service::{Machine, PowerState};
@@ -68,14 +68,6 @@ impl Frames for Source {
         self.0.again.swap(false, Ordering::SeqCst)
     }
 
-    fn switched_on(&mut self) {
-        self.0.begun.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn switched_off(&mut self) {
-        self.0.ended.fetch_add(1, Ordering::SeqCst);
-    }
-
     fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
         std::thread::sleep(Duration::from_millis(1));
         if self.0.no_picture.load(Ordering::SeqCst) {
@@ -106,6 +98,24 @@ impl Frames for Source {
             self.0.time.fetch_add(33, Ordering::SeqCst),
             Some(Sight::Measured(frame)),
         ))
+    }
+}
+
+struct Stand(Arc<World>);
+
+impl runner::Source for Stand {
+    type Frames = Source;
+
+    fn open(&mut self) -> Result<Source, String> {
+        if self.0.no_tap.load(Ordering::SeqCst) {
+            return Err("no tap".into());
+        }
+        Ok(Source::open(&self.0))
+    }
+
+    fn switched(&mut self, on: bool) {
+        let heard = if on { &self.0.begun } else { &self.0.ended };
+        heard.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -155,7 +165,7 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
     std::thread::spawn(move || {
         let _entered = runtime.enter();
         let lens = Focus(loop_world.clone());
-        run(&loop_service, lens, || Ok(Source::open(&loop_world)))
+        run(&loop_service, lens, Stand(loop_world))
     });
     tokio::task::spawn_blocking(move || {
         let activity = || service.report().activity;
@@ -260,7 +270,7 @@ async fn who_sees_the_camera_reaches_the_lens() {
         std::thread::spawn(move || {
             let _entered = runtime.enter();
             let lens = Focus(loop_world.clone());
-            run(&service, lens, || Ok(Source::open(&loop_world)))
+            run(&service, lens, Stand(loop_world))
         });
         let watched = tokio::task::spawn_blocking(move || {
             let pictures = |ms| {
@@ -302,7 +312,7 @@ async fn with_nothing_to_measure_only_the_button_starts_a_search() {
     std::thread::spawn(move || {
         let _entered = runtime.enter();
         let lens = Focus(loop_world.clone());
-        run(&service, lens, || Ok(Source::open(&loop_world)))
+        run(&service, lens, Stand(loop_world))
     });
     let watched = tokio::task::spawn_blocking(move || {
         let went = |ms| {
@@ -346,12 +356,7 @@ async fn switched_off_while_no_picture_comes_nobody_is_remembered() {
     std::thread::spawn(move || {
         let _entered = runtime.enter();
         let lens = Focus(loop_world.clone());
-        run(&loop_service, lens, || {
-            if loop_world.no_tap.load(Ordering::SeqCst) {
-                return Err("no tap".into());
-            }
-            Ok(Source::open(&loop_world))
-        })
+        run(&loop_service, lens, Stand(loop_world))
     });
     tokio::task::spawn_blocking(move || {
         until("pictures", || world.time.load(Ordering::SeqCst) > 500);

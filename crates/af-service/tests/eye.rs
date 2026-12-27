@@ -6,6 +6,7 @@ use af_core::controller::Frame;
 use af_core::sharpness::Region;
 use af_service::eye::{Eye, Picture, Sight};
 use af_service::faces::Faces;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 static PORTRAIT: &[u8] = include_bytes!("../../af-face/tests/astronaut_320x180.gray");
 
@@ -393,5 +394,33 @@ fn the_same_face_is_taken_again_at_another_place() {
             faces.counted().1.is_some()
         });
         assert_eq!(taken, !switched_off);
+    }
+}
+
+/// Every time somebody asks, the process has used another five seconds.
+fn busy_all_the_time() -> Option<u64> {
+    static USED: AtomicU64 = AtomicU64::new(0);
+    Some(USED.fetch_add(5000, Ordering::Relaxed))
+}
+
+/// Third review of 27.12.2026: the looks took up to 83 % of a core, whatever the box could spare.
+#[test]
+fn without_processor_time_to_spare_nobody_is_looked_at_closely() {
+    for spare in [false, true] {
+        let mut eye = Eye::new(Faces::default()).unwrap();
+        if !spare {
+            eye = eye.limited(busy_all_the_time);
+        }
+        eye.switched_on();
+        let (mut now, mut photo, mut looks) = (0, photo(), 0);
+        for _ in 0..if spare { 20 } else { 2 } {
+            look_until(&mut eye, &mut now, &mut photo, 30, || false);
+            looks += eye.looked().len();
+            if looks > 0 {
+                break;
+            }
+        }
+        assert_eq!(looks > 0, spare);
+        assert_eq!(eye.problem(), None);
     }
 }

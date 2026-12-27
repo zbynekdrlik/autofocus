@@ -1,6 +1,7 @@
 //! The HTTP side: dcontroller's rig-service contract, version 2.
 
 use crate::faces::{Faces, Shown};
+use crate::load::{self, Counter};
 use crate::panels::{self, Travel, View};
 use crate::store::Store;
 use crate::tally::Tally;
@@ -29,6 +30,7 @@ const SILENT: Duration = Duration::from_millis(800);
 /// vcapture asks for the panels 2 to 4 times a second while they are on the screen, shading for the
 /// faces about once a second.
 const WATCHED: Duration = Duration::from_secs(3);
+const MINUTE: Duration = Duration::from_secs(60);
 
 /// What the operator wants. The engine follows every change of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,6 +59,7 @@ pub struct Service {
     asked_faces: Mutex<Option<Instant>>,
     /// The HFR button of this camera switches autofocus.
     hfr_switches: AtomicBool,
+    load: Mutex<Counter>,
     /// One change at a time.
     changing: Mutex<()>,
 }
@@ -79,6 +82,7 @@ impl Service {
             asked: Mutex::default(),
             asked_faces: Mutex::default(),
             hfr_switches: AtomicBool::default(),
+            load: Mutex::default(),
             changing: Mutex::new(()),
         })
     }
@@ -197,6 +201,40 @@ impl Service {
         });
     }
 
+    fn load(&self) -> MutexGuard<'_, Counter> {
+        self.load.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Closer looks at faces took this long.
+    pub fn looked(&self, took: &[Duration]) {
+        if !took.is_empty() {
+            let mut load = self.load();
+            took.iter().for_each(|took| load.looked(*took));
+        }
+    }
+
+    /// Count the processor time of every minute, for the status and the log.
+    pub async fn count_load(&self) {
+        let mut began = Instant::now();
+        loop {
+            tokio::time::sleep(MINUTE).await;
+            let lasted = std::mem::replace(&mut began, Instant::now()).elapsed();
+            let Some(used) = load::cpu_time() else {
+                tracing::warn!("the processor time cannot be read");
+                continue;
+            };
+            let load = self.load().minute(lasted, used);
+            tracing::info!(
+                minute = load.minute,
+                average = load.average,
+                highest = load.highest,
+                looks = load.looks,
+                look_ms = load.look_ms,
+                "processor time, parts of one core"
+            );
+        }
+    }
+
     /// Say in the status that something of `source` does not work, or that it works again.
     pub fn note(&self, source: &'static str, problem: Option<String>) {
         self.notes.send_if_modified(|notes| {
@@ -266,6 +304,7 @@ impl Service {
             "state": state,
             "switchable": true,
             "autofocus": report,
+            "load": self.load().load(),
             "on_air": tally.on_air_name(),
             "links": [tally.link()],
         })

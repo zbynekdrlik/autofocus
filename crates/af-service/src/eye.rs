@@ -5,12 +5,14 @@ use crate::faces::{Faces, Held};
 use crate::who::Who;
 use af_api::config::{Config, HEIGHT, WIDTH};
 use af_core::body::{BINS, Look};
+use af_core::budget::Budget;
 use af_core::controller::Frame;
 use af_core::sharpness::{Region, sharpness};
 use af_core::target::Face;
 use af_face::known::Cut;
 use af_face::person::People;
 use af_face::{Detector, Found, SHRINK, View};
+use std::time::{Duration, Instant};
 
 /// What the eye saw in a picture.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,6 +53,10 @@ const FIND_EVERY_MS: u64 = 260;
 const WIDE_EVERY_MS: u64 = 520;
 const WIDE_LATER_MS: u64 = 1040;
 const LATER_MS: u64 = 10_000;
+/// Without processor time to spare, everything that is not near the followed one waits this long.
+const WIDE_SPARING_MS: u64 = 4000;
+/// A recogniser that broke is started again after this.
+const START_AGAIN: Duration = Duration::from_secs(10);
 /// The whole picture this many times smaller.
 const WIDE_SHRINK: usize = 3;
 /// The face found again for a closer look shares at least this part with the one that was meant.
@@ -76,6 +82,13 @@ pub struct Eye {
     /// Autofocus is on, so that faces may be known.
     on: bool,
     asker: Option<Asker>,
+    /// It broke then, and has given no answer since.
+    broke: Option<Instant>,
+    /// How long the last looks took, until somebody asks.
+    took: Vec<Duration>,
+    /// The processor time of the process, when it is limited.
+    cpu_time: Option<fn() -> Option<u64>>,
+    budget: Budget,
     /// The next closer look, not sooner.
     next_look: u64,
     /// When the whole picture was searched for small faces last, and since when nobody is seen.
@@ -105,6 +118,10 @@ impl Eye {
             starts: false,
             on: false,
             asker: None,
+            broke: None,
+            took: Vec::new(),
+            cpu_time: None,
+            budget: Budget::default(),
             next_look: 0,
             wide: None,
             missing: None,
@@ -119,6 +136,39 @@ impl Eye {
         })
     }
 
+    /// Keep the process, which has used `cpu_time` milliseconds since its start, within its
+    /// [`Budget`].
+    pub fn limited(mut self, cpu_time: fn() -> Option<u64>) -> Self {
+        self.cpu_time = Some(cpu_time);
+        self
+    }
+
+    fn count_time(&mut self, now: u64) {
+        if let Some(used) = self.cpu_time.and_then(|time| time()) {
+            self.budget.used(now, used);
+        }
+    }
+
+    /// Why nobody can be known by the face now.
+    pub fn problem(&self) -> Option<String> {
+        let hangs = self.asker.as_ref().is_some_and(Asker::hangs);
+        let why = if hangs {
+            "a look does not come back"
+        } else if self.broke.is_some() {
+            "it has stopped"
+        } else {
+            return None;
+        };
+        Some(format!(
+            "face recogniser: {why}, nobody is known by the face"
+        ))
+    }
+
+    /// How long the closer looks since the last call took.
+    pub fn looked(&mut self) -> Vec<Duration> {
+        std::mem::take(&mut self.took)
+    }
+
     /// Tell the zoom, before the picture that was taken with it.
     pub fn zoomed(&mut self, focal_length: Option<f64>) {
         self.who.zoomed(focal_length);
@@ -131,7 +181,7 @@ impl Eye {
 
     /// Autofocus was switched off: nobody's face is remembered, and the memory for that is free.
     pub fn switched_off(&mut self) {
-        (self.starts, self.on, self.asker) = (false, false, None);
+        (self.starts, self.on, self.asker, self.broke) = (false, false, None, None);
         self.who.switched_off();
     }
 
@@ -153,8 +203,13 @@ impl Eye {
         config: &Config,
     ) -> Result<Sight, String> {
         let searched = self.next_find;
-        if let Some((track, portrait)) = self.asker.as_mut().and_then(Asker::answer) {
-            self.who.told(now, track, portrait);
+        if let Some(answer) = self.asker.as_mut().and_then(Asker::answer) {
+            self.who.told(now, answer.id, answer.portrait);
+            self.took.push(answer.took);
+            self.broke = None;
+        }
+        if self.asker.as_ref().is_some_and(Asker::is_dead) {
+            (self.asker, self.broke) = (None, Some(Instant::now()));
         }
         let sight = self.see(now, picture, config)?;
         // Not after a search: that has taken long, and the picture may be overwritten soon.
@@ -262,6 +317,7 @@ impl Eye {
         config: &Config,
         all: bool,
     ) -> Result<(), String> {
+        self.count_time(now);
         let faces = self.faces_in(now, picture, all)?;
         // A picture that is overwritten sooner fails, and the next one is searched. Later than this
         // a slow box would do nothing but search.
@@ -351,7 +407,11 @@ impl Eye {
         }
         let since = *self.missing.get_or_insert(now);
         let rare = self.who.has_body() || now.saturating_sub(since) > LATER_MS;
-        let every = if rare { WIDE_LATER_MS } else { WIDE_EVERY_MS };
+        let every = match rare {
+            _ if !self.budget.allows() => WIDE_SPARING_MS,
+            true => WIDE_LATER_MS,
+            false => WIDE_EVERY_MS,
+        };
         self.wide
             .is_none_or(|at| now < at || now - at + FIND_EVERY_MS / 2 >= every)
     }
@@ -359,13 +419,19 @@ impl Eye {
     /// Cut out the face that has to be known, and give it to the recogniser.
     fn look_closely(&mut self, now: u64, picture: &mut impl Picture) -> Result<(), String> {
         let soon = now < self.next_look && self.next_look - now <= FIND_EVERY_MS;
-        if soon || self.asker.as_ref().is_some_and(Asker::is_busy) {
+        let waits = self.broke.is_some_and(|at| at.elapsed() < START_AGAIN);
+        if soon || waits && self.asker.is_none() || self.asker.as_ref().is_some_and(Asker::is_busy)
+        {
             return Ok(());
         }
         let Some((track, face)) = self.who.wants(now) else {
             return Ok(());
         };
         self.next_look = now + FIND_EVERY_MS;
+        self.count_time(now);
+        if !self.budget.allows() {
+            return Ok(());
+        }
         // Found once more, as finely as possible: eyes, nose and mouth have to be exact.
         let view = View::around(&face);
         let found = self.detector.find(&view, &grey(&view, picture)?)?;

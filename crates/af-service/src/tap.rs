@@ -1,12 +1,12 @@
 //! Frames from vcapture's frame tap (zbynekdrlik/vstack#114).
 
 use crate::eye::{Eye, Picture, Sight};
-use crate::runner::Frames;
+use crate::runner::{Frames, Source};
 use af_api::config::{Config, HEIGHT, WIDTH};
 use af_core::sharpness::Region;
 use frame_tap::{TapError, TapFrame, TapReader};
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -76,6 +76,62 @@ impl FocalLength {
 /// The eye outlives a break in the pictures, when the tap has to be opened again: the person it
 /// follows is still the one the operator wants.
 pub type SharedEye = Rc<RefCell<Eye>>;
+
+/// Opens the tap, and keeps the eye.
+pub struct Camera {
+    socket: PathBuf,
+    focal_length: FocalLength,
+    make: Box<dyn Fn() -> Result<Eye, String>>,
+    /// Made for the first picture: a box where autofocus is off does not pay for it.
+    eye: Option<SharedEye>,
+    on: bool,
+}
+
+impl Camera {
+    pub fn new(
+        socket: PathBuf,
+        focal_length: FocalLength,
+        make: impl Fn() -> Result<Eye, String> + 'static,
+    ) -> Self {
+        Self {
+            socket,
+            focal_length,
+            make: Box::new(make),
+            eye: None,
+            on: false,
+        }
+    }
+}
+
+impl Source for Camera {
+    type Frames = Tap;
+
+    fn open(&mut self) -> Result<Tap, String> {
+        let eye = match &self.eye {
+            Some(eye) => eye.clone(),
+            None => {
+                let mut eye = (self.make)()?;
+                if self.on {
+                    eye.switched_on();
+                }
+                self.eye.insert(Rc::new(RefCell::new(eye))).clone()
+            }
+        };
+        Tap::open(&self.socket, self.focal_length.clone(), eye)
+    }
+
+    fn switched(&mut self, on: bool) {
+        self.on = on;
+        if let Some(eye) = &self.eye {
+            let mut eye = eye.borrow_mut();
+            if on {
+                eye.switched_on();
+            } else {
+                eye.switched_off();
+            }
+        }
+    }
+}
 
 pub struct Tap {
     reader: TapReader,
@@ -149,12 +205,12 @@ impl Frames for Tap {
         self.eye.borrow_mut().look_again()
     }
 
-    fn switched_on(&mut self) {
-        self.eye.borrow_mut().switched_on();
+    fn problem(&self) -> Option<String> {
+        self.eye.borrow().problem()
     }
 
-    fn switched_off(&mut self) {
-        self.eye.borrow_mut().switched_off();
+    fn looked(&mut self) -> Vec<Duration> {
+        self.eye.borrow_mut().looked()
     }
 
     fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
