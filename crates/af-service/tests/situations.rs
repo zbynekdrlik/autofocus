@@ -1850,3 +1850,88 @@ fn a_rest_in_changing_light_is_not_where_it_is_blurred() {
         }
     }
 }
+
+/// Fourth review of 27.12.2026: the speaker looks down and walks nearer or farther meanwhile. Unlike
+/// themselves they are let go, and back up they were too blurred to be known: soft until HFR.
+#[test]
+fn whoever_looks_down_and_walks_gets_sharp_again() {
+    for beside in [Seen::Nobody, Seen::Back, Seen::Face] {
+        for to in [0.7, 1.4] {
+            for ms in [4000, 10_000] {
+                for seed in 1..=10_u64 {
+                    let mut scene = Scene::new(OnAir::Program);
+                    scene.chance = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                    if beside != Seen::Nobody {
+                        scene.people.push(Person {
+                            seen: beside,
+                            shows: 0.4,
+                            ..person(1200.0, DARK)
+                        });
+                    }
+                    scene.run(12_000);
+                    scene.shows = 0.3;
+                    let followed = scene.follows(ms, |scene, at| {
+                        scene.size = 1.0 + (to - 1.0) * at as f64 / ms as f64;
+                    });
+                    assert_eq!(wrong(&followed), 0);
+                    (scene.size, scene.shows) = (to, 1.0);
+                    let after = scene.sharp_after(20_000);
+                    let case = format!("{beside:?} {to} in {ms} ms, run {seed}");
+                    assert!(after < 8000, "{case}: {after} ms, {}", scene.away());
+                }
+            }
+        }
+    }
+}
+
+/// The other side of it: a blurred stranger where the speaker was. The lens looks once and comes back,
+/// and whoever is told to be somebody else is not looked at in this way at all.
+#[test]
+fn a_blurred_stranger_gets_one_look_and_no_focus() {
+    for on_air in EVERYWHERE {
+        for (size, kin) in [(1.4, 0.0), (1.4, 0.3), (0.7, 0.3), (1.0, 0.3)] {
+            let mut scene = Scene::new(on_air);
+            scene.run(12_000);
+            scene.seen = Seen::Nobody;
+            scene.run(3000);
+            let from = scene.place();
+            scene.people.push(Person {
+                size,
+                kin,
+                ..person(970.0, DARK)
+            });
+            let mut away = 0;
+            let watched = scene.watch(120_000, |scene, _| {
+                away += u32::from((scene.place() - from).abs() > RESTS);
+            });
+            let case = format!("{on_air:?} {size} {kin}: {watched:?}, {away} pictures");
+            assert!(watched.moves <= 2 && away * 33 < 3500, "{case}");
+            assert!((scene.place() - from).abs() < RESTS, "{case}");
+            assert_eq!(scene.followed(), None, "{case}");
+        }
+    }
+}
+
+/// Fourth review: alone in profile after a gap, so not proven for a while. Somebody passed behind, and
+/// the hold ended at once.
+#[test]
+fn somebody_who_passes_behind_ends_no_hold_at_once() {
+    let mut scene = Scene::new(OnAir::Program);
+    scene.run(10_000);
+    scene.shows = 0.45;
+    scene.seen = Seen::Nobody;
+    scene.run(1000);
+    scene.seen = Seen::Face;
+    scene.run(15_000);
+    assert_eq!(scene.followed(), Some(0));
+    scene.people.push(Person {
+        seen: Seen::Back,
+        ..person(1900.0, DARK)
+    });
+    let followed = scene.follows(8000, |scene, at| {
+        scene.people[1].x = 1900.0 - 240.0 * at as f64 / 1000.0;
+    });
+    let first = followed.iter().position(Option::is_none).unwrap_or(999);
+    let near = (1900.0 - 960.0 - 2.0 * 170.0) / 240.0 * 1000.0 / 33.0;
+    assert!(first as f64 * 33.0 > near * 33.0 + 1500.0, "{first}");
+}

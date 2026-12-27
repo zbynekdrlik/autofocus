@@ -119,6 +119,7 @@ mod tests {
     use super::*;
     use af_core::target::Face;
     use af_face::Found;
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 
     fn cut() -> Cut {
         let face = Face {
@@ -177,5 +178,36 @@ mod tests {
         assert!(answer.id == 7 && answer.portrait.is_none() && !asker.is_busy());
         asker.ask(8, cut());
         assert!(wait(&mut asker).is_none() && asker.is_dead());
+    }
+
+    /// Fourth review: off and on again during a look. The old recogniser was still there when the new
+    /// one was loaded, 194 MB together.
+    #[test]
+    fn only_one_recogniser_is_loaded_at_a_time() {
+        static LOADED: AtomicU32 = AtomicU32::new(0);
+        static MOST: AtomicU32 = AtomicU32::new(0);
+        struct Weights;
+        impl Drop for Weights {
+            fn drop(&mut self) {
+                LOADED.fetch_sub(1, SeqCst);
+            }
+        }
+        let make = || {
+            MOST.fetch_max(LOADED.fetch_add(1, SeqCst) + 1, SeqCst);
+            let weights = Weights;
+            Ok(move |_: &Cut| {
+                let _used = &weights;
+                thread::sleep(Duration::from_millis(100));
+                Err("no face".to_owned())
+            })
+        };
+        let mut first = Asker::with(make).unwrap();
+        first.ask(1, cut());
+        thread::sleep(Duration::from_millis(30));
+        drop(first);
+        let mut second = Asker::with(make).unwrap();
+        second.ask(2, cut());
+        assert_eq!(wait(&mut second).map(|answer| answer.id), Some(2));
+        assert_eq!(MOST.load(SeqCst), 1);
     }
 }

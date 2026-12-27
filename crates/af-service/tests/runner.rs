@@ -25,6 +25,8 @@ struct World {
     time: AtomicU64,
     no_picture: AtomicBool,
     no_tap: AtomicBool,
+    /// The next picture takes long.
+    slow: AtomicBool,
     /// The zoom is known, so the face has a size and a percentage.
     sized: AtomicBool,
     pressed: AtomicBool,
@@ -72,6 +74,9 @@ impl Frames for Source {
         std::thread::sleep(Duration::from_millis(1));
         if self.0.no_picture.load(Ordering::SeqCst) {
             return Err("no picture".into());
+        }
+        if self.0.slow.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(300));
         }
         *self.0.config.lock().unwrap() = Some(*config);
         let sized = self.0.sized.load(Ordering::SeqCst);
@@ -369,4 +374,42 @@ async fn switched_off_while_no_picture_comes_nobody_is_remembered() {
     })
     .await
     .unwrap();
+}
+
+/// Fourth review of 27.12.2026: off and on again while the loop waits for a picture. Nobody heard of it,
+/// and the face stayed known.
+#[tokio::test(flavor = "multi_thread")]
+async fn switched_off_and_on_at_once_everybody_hears_of_both() {
+    let dir = std::env::temp_dir().join(format!("af-runner-twice-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let machine = Machine {
+        name: "cam5".into(),
+        addresses: vec![],
+    };
+    let wanted = Wanted {
+        state: PowerState::On,
+        config: Config::default(),
+    };
+    let service = Service::new(Store::new(&dir), machine, "run".into(), wanted);
+    let world = Arc::new(World::default());
+    let (loop_service, loop_world) = (service.clone(), world.clone());
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        let lens = Focus(loop_world.clone());
+        run(&loop_service, lens, Stand(loop_world))
+    });
+    tokio::task::spawn_blocking(move || {
+        until("pictures", || world.time.load(Ordering::SeqCst) > 500);
+        assert_eq!(world.begun.load(Ordering::SeqCst), 1);
+        world.slow.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        service.switch(PowerState::Off, "test").unwrap();
+        service.switch(PowerState::On, "test").unwrap();
+        until("told", || world.ended.load(Ordering::SeqCst) == 1);
+        until("told again", || world.begun.load(Ordering::SeqCst) == 2);
+    })
+    .await
+    .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }

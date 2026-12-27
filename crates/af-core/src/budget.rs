@@ -81,6 +81,24 @@ mod tests {
         }
     }
 
+    /// Fourth review: after ten minutes with too much other work nobody was looked at for eight more.
+    #[test]
+    fn a_time_with_too_much_work_is_soon_forgotten() {
+        let mut budget = Budget::default();
+        let mut used = 0;
+        for now in (0..600_000_u64).step_by(100) {
+            used += 60;
+            budget.used(now, used);
+        }
+        assert!(!budget.allows());
+        let from = 600_000;
+        let again = (from..from + 600_000).step_by(100).find(|now| {
+            budget.used(*now, used);
+            budget.allows()
+        });
+        assert!(again.is_some_and(|at| at - from < 7000), "{again:?}");
+    }
+
     #[test]
     fn a_clock_that_goes_back_gives_nothing() {
         let mut budget = Budget::default();

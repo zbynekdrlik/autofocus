@@ -904,6 +904,78 @@ mod tests {
         assert!(t.is_found(), "the speaker is forgotten");
     }
 
+    /// Fourth review: the camera pans, and the answer to a look finds nobody any more, because the
+    /// face that jumped with the picture had got a new number. 33 good answers of 209 were lost so.
+    #[test]
+    fn a_pan_loses_no_answer_about_a_face_that_is_not_held() {
+        let mut t = known();
+        for now in (4260..7000).step_by(260) {
+            t.found(now, &[], 960.0, 540.0);
+        }
+        t.found(
+            7000,
+            &[face(300.0, 300.0), face(800.0, 300.0)],
+            960.0,
+            540.0,
+        );
+        t.found(
+            7260,
+            &[face(300.0, 300.0), face(800.0, 300.0)],
+            960.0,
+            540.0,
+        );
+        let (id, them) = t.wants(7260).unwrap();
+        let by = 130.0;
+        let after = [face(300.0 + by, 300.0), face(800.0 + by, 300.0)];
+        t.found(7520, &after, 960.0, 540.0);
+        t.told(7600, id, Some(portrait(0)));
+        t.found(7780, &after, 960.0, 540.0);
+        assert_eq!(t.face(7780).map(|f| f.x), Some(them.x + by));
+    }
+
+    /// Fourth review: a face that was near a while ago and is gone says nothing against this one.
+    #[test]
+    fn an_old_face_loses_no_answer_about_another_one() {
+        let mut t = known();
+        for now in (4260..7000).step_by(260) {
+            t.found(now, &[], 960.0, 540.0);
+        }
+        let there = face(600.0, 300.0);
+        t.found(7000, &[face(520.0, 300.0), there], 960.0, 540.0);
+        t.found(7260, &[there], 960.0, 540.0);
+        t.found(7520, &[there], 960.0, 540.0);
+        let (id, _) = t.wants(7520).unwrap();
+        t.found(7780, &[there], 960.0, 540.0);
+        t.told(7900, id, Some(portrait(0)));
+        t.found(8040, &[there], 960.0, 540.0);
+        assert!(t.is_found());
+    }
+
+    /// Fourth review: only a turned look is known, and somebody else stands there without a jump. Their
+    /// look replaced it, and they were followed for good.
+    #[test]
+    fn a_turned_look_is_not_replaced_by_an_unlike_one() {
+        let mut t = target();
+        let first = Portrait {
+            good: false,
+            turned: true,
+            ..portrait(0)
+        };
+        t.found(0, &[face(1000.0, 300.0)], 960.0, 540.0);
+        let (id, _) = t.wants(0).unwrap();
+        t.told(300, id, Some(first));
+        for now in (260..20_000).step_by(260) {
+            t.found(now, &[face(1060.0, 300.0)], 960.0, 540.0);
+            if let Some((id, _)) = t.wants(now) {
+                t.told(now + 100, id, Some(portrait(1)));
+            }
+            assert!(
+                now < 3000 || !t.is_found(),
+                "{now}: somebody else is followed"
+            );
+        }
+    }
+
     #[test]
     fn a_missed_detection_keeps_the_face_for_a_while() {
         let mut t = target();
