@@ -71,6 +71,12 @@ impl Pilot {
         self.hold_anchor();
     }
 
+    /// The same after the operator has turned the lens and zoomed at once.
+    pub fn turned_and_zoomed(&mut self, focus: f64) {
+        self.again(focus);
+        self.guide.turned_and_zoomed();
+    }
+
     fn take_over(&mut self, focus: f64) {
         self.guide.take_over(focus);
         self.controller.take_over(focus);
@@ -134,13 +140,8 @@ impl Pilot {
         }
     }
 
-    /// The button chose another person.
+    /// The button was pressed: another person, or the same one looked at again.
     pub fn another_person(&mut self) {
-        self.guide.another_person();
-    }
-
-    /// The operator wants the same person looked at again.
-    pub fn look_again(&mut self) {
         self.guide.another_person();
     }
 

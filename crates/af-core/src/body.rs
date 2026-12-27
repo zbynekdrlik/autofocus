@@ -34,10 +34,13 @@ const GROWN: f64 = 1.6;
 /// alone after that may be theirs. For this long the place is held until the two part.
 const CROSSING: f64 = 1.5;
 const PARTED_MS: u64 = 4000;
+/// Nobody farther away than this, in widths, is at the place of the followed one at the next look.
+const REACH: f64 = 1.0;
 /// So long nobody else is taken for them, and so long they may be hidden.
 const HIDDEN_MS: u64 = 12_000;
 /// A face seen beside the body stays a stranger's for this long, while it moves by less than its
-/// width from one look to the next.
+/// width from one look to the next. After that it may be the followed one who came there, but only
+/// their clothes can tell: for [`HIDDEN_MS`] nobody is taken for them in doubt.
 const STRANGER_MS: u64 = 1500;
 /// A body not really seen for this long is not measured: something else is at its place.
 const UNSEEN_MS: u64 = 600;
@@ -91,8 +94,12 @@ impl Followed {
 #[derive(Debug, Clone, Default)]
 pub struct Body {
     followed: Option<Followed>,
+    /// Who stood within [`REACH`] of the followed one at the last look, with them.
+    group: Vec<Face>,
     /// Faces of others, and when they were seen last.
     strangers: Vec<(u64, Face)>,
+    /// What the followed one wore. It is known also after the body is lost.
+    wore: Option<Look>,
 }
 
 /// The shared part of two looks, `0..1`.
@@ -146,6 +153,7 @@ impl Body {
             crowded: crowd(&place, people).then_some(now),
             count: people.len(),
         };
+        self.group = around(&place, people, REACH);
         let old = self.followed.filter(|f| f.place.shared(&place) > 0.2);
         self.followed = Some(old.map_or(new, |old| Followed {
             look: std::array::from_fn(|i| mix(old.look[i], look[i])),
@@ -154,6 +162,7 @@ impl Body {
             crowded: new.crowded.or(old.crowded),
             ..new
         }));
+        self.wore = self.followed.map(|f| f.look);
         true
     }
 
@@ -163,7 +172,7 @@ impl Body {
             return;
         };
         if now.saturating_sub(old.seen) > KEEP_MS {
-            self.let_go();
+            self.lose();
             return;
         }
         if crowd(&old.place, people) {
@@ -186,10 +195,14 @@ impl Body {
                     && (stays || ratio < JUMPED && alike(look, &old.look) > ALIKE)
             })
             .collect();
-        // When there is one less than before, they are hidden, or they hide somebody.
-        let hidden = old.is_crowded(now) && people.len() < old.count;
+        // When there is one less than before they are hidden, or they hide somebody. Whoever is
+        // missed far away says nothing while they are seen at their place.
         let same = |(p, look): &(Face, Look)| away(p) < ALONE && alike(look, &old.look) > ALIKE;
-        if hidden && !(old.may_have_parted(now) && possible.iter().any(|p| same(p))) {
+        let still_there = possible.iter().any(|p| same(p));
+        let hidden = old.is_crowded(now)
+            && people.len() < old.count
+            && (!still_there || self.one_is_missing(people));
+        if hidden && !(old.may_have_parted(now) && still_there) {
             // Only behind somebody. Where nobody stands, nobody is hidden.
             let covered = people
                 .iter()
@@ -208,6 +221,7 @@ impl Body {
             .filter(|(_, look)| alone || alike(look, &old.look) > ALIKE)
             .min_by(|a, b| cost(a).total_cmp(&cost(b)));
         if let Some(&(place, look)) = mine {
+            self.group = around(&place, people, REACH);
             let dt = now.saturating_sub(old.seen) as f64;
             let share = dt / (WIDTH_MS + dt);
             let most = FASTEST * old.width * dt / 1000.0;
@@ -230,9 +244,36 @@ impl Body {
         }
     }
 
-    /// The operator wants somebody else, or the body is lost.
+    /// Whether one of those who stood near is not there any more.
+    fn one_is_missing(&self, people: &[(Face, Look)]) -> bool {
+        let mut free: Vec<&Face> = people.iter().map(|(p, _)| p).collect();
+        self.group.iter().any(|then| {
+            let away = |p: &Face| (p.x - then.x).hypot(p.y - then.y);
+            let nearest = (0..free.len())
+                .filter(|i| away(free[*i]) < ALONE * then.width)
+                .min_by(|a, b| away(free[*a]).total_cmp(&away(free[*b])));
+            nearest.map(|i| free.swap_remove(i)).is_none()
+        })
+    }
+
+    /// Whether this face, seen after the body was lost, wears other clothes. The same clothes prove
+    /// nothing, and without a body nobody knows.
+    pub fn is_other(&self, face: &Face, people: &[(Face, Look)]) -> bool {
+        let bodies = people.iter().filter(|(p, _)| belongs(face, p));
+        let body = bodies.min_by(|a, b| a.0.width.total_cmp(&b.0.width));
+        body.zip(self.wore)
+            .is_some_and(|((_, look), wore)| alike(look, &wore) <= ALIKE)
+    }
+
+    /// The operator wants somebody else.
     pub fn let_go(&mut self) {
+        self.lose();
+        self.wore = None;
+    }
+
+    fn lose(&mut self) {
         self.followed = None;
+        self.group.clear();
         self.strangers.clear();
     }
 
@@ -242,7 +283,7 @@ impl Body {
     pub fn mine(&mut self, now: u64, faces: &[Face], people: &[(Face, Look)]) -> Option<Face> {
         let f = self.followed?;
         let width = f.width * f.mm;
-        let strange = self.strangers(now, faces);
+        let (strange, doubtful, missing) = self.strangers(now, faces);
         let own =
             |face: &Face, p: &Face| p.shared(&f.place) < 0.6 && belongs(face, p) && p.width < width;
         let ratio = |a: f64, b: f64| (a / b).max(b / a);
@@ -258,7 +299,10 @@ impl Body {
             .iter()
             .copied()
             .enumerate()
-            .filter(|(i, _)| !strange.contains(i))
+            .filter(|(i, face)| {
+                let doubt = doubtful.contains(i) && clothes(face) != Some(true);
+                !strange.contains(i) && !doubt
+            })
             .collect();
         let from_last = |face: &Face| (face.x - f.face.x).hypot(face.y - f.face.y);
         let near_last = possible
@@ -291,13 +335,19 @@ impl Body {
                 // Of two nobody knows which.
                 found.next().filter(|_| found.next().is_none())
             };
-            theirs(Some(true)).or_else(|| theirs(None))
+            // A face without a body can be a stranger's whose face is missing, unless that one is
+            // seen elsewhere with clothes that are not theirs.
+            let others = faces.iter().filter(|f| clothes(f) == Some(false)).count();
+            let unknown = || (missing <= others).then(|| theirs(None)).flatten();
+            theirs(Some(true)).or_else(unknown)
         };
         let mine = near_last.or_else(at_head).or_else(elsewhere).copied();
         // While the body is not seen, a new face may be theirs.
         let others = faces.iter().enumerate().filter(|(i, face)| {
+            let not_mine = mine.is_none_or(|m| m.0 != *i);
             strange.contains(i)
-                || (seen && mine.is_none_or(|m| m.0 != *i) && !belongs(face, &f.place))
+                || doubtful.contains(i) && not_mine
+                || (seen && not_mine && !belongs(face, &f.place))
         });
         let others: Vec<Face> = others.map(|(_, face)| *face).collect();
         self.others(now, &others);
@@ -307,25 +357,29 @@ impl Body {
     /// These faces are somebody else's.
     pub fn others(&mut self, now: u64, faces: &[Face]) {
         self.strangers.retain(|(at, then)| {
-            now.saturating_sub(*at) < STRANGER_MS && !faces.iter().any(|f| went(then, f))
+            now.saturating_sub(*at) < HIDDEN_MS && !faces.iter().any(|f| went(then, f))
         });
         self.strangers.extend(faces.iter().map(|f| (now, *f)));
     }
 
-    /// The faces that strangers have now. Each one has the nearest only.
-    fn strangers(&self, now: u64, faces: &[Face]) -> Vec<usize> {
-        let known = self
-            .strangers
-            .iter()
-            .filter(|(at, _)| now.saturating_sub(*at) < STRANGER_MS);
-        known
-            .filter_map(|(_, then)| {
-                let away = |f: &Face| (f.x - then.x).hypot(f.y - then.y);
-                let near = faces.iter().enumerate().filter(|(_, f)| went(then, f));
-                near.min_by(|a, b| away(a.1).total_cmp(&away(b.1)))
-                    .map(|(i, _)| i)
-            })
-            .collect()
+    /// The faces that strangers have now, each one only the nearest, those where a stranger was
+    /// some time ago, and how many strangers are missing.
+    fn strangers(&self, now: u64, faces: &[Face]) -> (Vec<usize>, Vec<usize>, usize) {
+        let (mut strange, mut doubtful, mut missing) = (Vec::new(), Vec::new(), 0);
+        for (at, then) in &self.strangers {
+            let age = now.saturating_sub(*at);
+            if age >= HIDDEN_MS {
+                continue;
+            }
+            let away = |f: &Face| (f.x - then.x).hypot(f.y - then.y);
+            let near = faces.iter().enumerate().filter(|(_, f)| went(then, f));
+            match near.min_by(|a, b| away(a.1).total_cmp(&away(b.1))) {
+                Some((i, _)) if age < STRANGER_MS => strange.push(i),
+                Some((i, _)) => doubtful.push(i),
+                None => missing += 1,
+            }
+        }
+        (strange, doubtful, missing)
     }
 
     /// Whether there is a body to follow.
@@ -372,13 +426,18 @@ impl Body {
     }
 }
 
+/// The people within `reach` widths of this place.
+fn around(place: &Face, people: &[(Face, Look)], reach: f64) -> Vec<Face> {
+    let near = people.iter().map(|(p, _)| *p).filter(|p| {
+        let away = (p.x - place.x).hypot(p.y - place.y);
+        away < reach * place.width && p.width > 0.5 * place.width
+    });
+    near.collect()
+}
+
 /// Whether two or more people are around this place.
 fn crowd(place: &Face, people: &[(Face, Look)]) -> bool {
-    let near = people.iter().filter(|(p, _)| {
-        let away = (p.x - place.x).hypot(p.y - place.y);
-        away < CROSSING * place.width && p.width > 0.5 * place.width
-    });
-    near.count() > 1
+    around(place, people, CROSSING).len() > 1
 }
 
 #[cfg(test)]

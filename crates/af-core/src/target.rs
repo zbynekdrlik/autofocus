@@ -31,8 +31,22 @@ impl Face {
 const NEAR: f64 = 1.5;
 /// A face this many times bigger or smaller is another person, who walks past.
 const OTHER: f64 = 1.35;
-/// After the face was lost, another one is taken only after this time.
-const LOYAL_MS: u64 = 3000;
+/// Lost for longer than this, only the operator goes over to somebody else, and the lost one is
+/// waited for, however long it takes. Until 27.12.2026 anybody was taken after 3 s: on cam3
+/// somebody in the front row, on cam5 somebody who walked to the camera.
+const LONG_MS: u64 = 1500;
+/// Where a lost face is taken again, in its widths: the camera turns sideways to find them, and the
+/// speaker of cam5 was back 2.4 beside the last place. In height it was 0.1 and stayed within 0.5 all
+/// the time, for they walk on a floor. Whoever came nearer was 1.3 lower with nearly the same size.
+const ASIDE: f64 = 3.0;
+const HIGHER: f64 = 0.6;
+/// And it has to be there for this long with a steady size: whoever grows walks to the camera.
+const STEADY_MS: u64 = 500;
+const STEADY: f64 = 1.15;
+/// Taken again and then grown to another size within this time, it was somebody else after all.
+const PROVES_MS: u64 = 10_000;
+/// Who was seen beside the followed one is known for this long.
+const KNOWN_MS: u64 = 60_000;
 /// Weight of a new face size. The position is taken at once, the size slowly: a box that grows
 /// and shrinks would change the measured sharpness.
 const SIZE_WEIGHT: f64 = 0.35;
@@ -47,12 +61,20 @@ pub struct Target {
     height: usize,
     keep_ms: u64,
     last: Option<(u64, Face)>,
+    /// The focal length of the last picture. A zoom changes the size of a face and its place.
+    focal_length: Option<f64>,
     /// The faces of the last detection from left to right, and which of them is followed.
     seen: Vec<Face>,
     followed: Option<usize>,
     seen_at: u64,
     /// Where the head of the followed person was last, while they were turned away.
     head: Option<(u64, Face)>,
+    /// Who was seen beside the followed one, where and when.
+    others: Vec<(u64, Face)>,
+    /// Since when a face is seen that may be the lost one, as it was then and as it is now.
+    maybe: Option<(u64, Face, Face)>,
+    /// When a lost one was taken again, and how they were seen before.
+    again: Option<(u64, (u64, Face))>,
 }
 
 /// The bigger size divided by the smaller one.
@@ -80,11 +102,124 @@ impl Target {
             height,
             keep_ms,
             last: None,
+            focal_length: None,
             seen: Vec::new(),
             followed: None,
             seen_at: 0,
             head: None,
+            others: Vec::new(),
+            maybe: None,
+            again: None,
         }
+    }
+
+    /// Tell the zoom, before the faces that were found with it.
+    pub fn zoomed(&mut self, focal_length: Option<f64>) {
+        let Some(new) = focal_length.filter(|mm| *mm > 0.0) else {
+            return;
+        };
+        let by = new / self.focal_length.replace(new).unwrap_or(new);
+        let (x, y) = (self.width as f64 / 2.0, self.height as f64 / 2.0);
+        let zoom = |f: &mut Face| {
+            (f.x, f.y) = (x + by * (f.x - x), y + by * (f.y - y));
+            (f.width, f.height) = (by * f.width, by * f.height);
+        };
+        self.last.iter_mut().for_each(|(_, face)| zoom(face));
+        self.head.iter_mut().for_each(|(_, face)| zoom(face));
+        self.others.iter_mut().for_each(|(_, face)| zoom(face));
+        self.maybe.iter_mut().for_each(|(_, first, last)| {
+            zoom(first);
+            zoom(last);
+        });
+        self.again
+            .iter_mut()
+            .for_each(|(_, lost)| zoom(&mut lost.1));
+    }
+
+    /// The operator starts anew: whoever is nearest to the wish.
+    pub fn forget(&mut self) {
+        (self.last, self.head, self.followed) = (None, None, None);
+        self.start_over();
+    }
+
+    fn start_over(&mut self) {
+        self.others.clear();
+        (self.maybe, self.again) = (None, None);
+    }
+
+    /// Nobody was found for so long that only the lost one is waited for.
+    pub fn is_lost(&self, now: u64) -> bool {
+        self.last
+            .is_some_and(|(seen, _)| now.saturating_sub(seen) > LONG_MS)
+    }
+
+    /// Whether the followed one was taken again so lately that it may be somebody else.
+    pub fn is_on_trial(&self) -> bool {
+        self.again.is_some()
+    }
+
+    /// It is not the lost one who was taken again: wait on for them.
+    pub fn refuse(&mut self) {
+        if let Some((_, lost)) = self.again.take() {
+            (self.last, self.head) = (Some(lost), None);
+        }
+        (self.followed, self.maybe) = (None, None);
+    }
+
+    /// The lost one, if this is they: at the height and with the size they had, not where somebody
+    /// else stood, steady for a while, and the only one.
+    fn lost(&mut self, now: u64, old: &Face, faces: &[Face]) -> Option<Face> {
+        let possible = |f: &&Face| {
+            let other = self.others.iter().any(|(_, o)| {
+                size_ratio(f, o) < OTHER && o.distance(f.x, f.y) < f.distance(old.x, old.y)
+            });
+            size_ratio(f, old) < OTHER
+                && (f.x - old.x).abs() <= ASIDE * old.width
+                && (f.y - old.y).abs() <= HIGHER * old.width
+                && !other
+        };
+        let there =
+            |f: &&Face| f.distance(old.x, old.y) < 0.5 * old.width && size_ratio(f, old) < STEADY;
+        let before = self.maybe.take();
+        let found: Vec<&Face> = faces.iter().filter(possible).collect();
+        if let Some(face) = found.iter().copied().find(there) {
+            // Exactly where they were.
+            return Some(*face);
+        }
+        let [&new] = found[..] else {
+            return None;
+        };
+        let (since, first) = before
+            .filter(|(_, first, last)| {
+                last.distance(new.x, new.y) <= NEAR * new.width && size_ratio(first, &new) < STEADY
+            })
+            .map_or((now, new), |(since, first, _)| (since, first));
+        self.maybe = Some((since, first, new));
+        (now.saturating_sub(since) >= STEADY_MS).then_some(new)
+    }
+
+    /// Remember who is there beside the followed one, or let go whoever turns out to be somebody
+    /// else.
+    fn check(&mut self, now: u64) {
+        let Some(found) = self.followed.and_then(|i| self.seen.get(i)).copied() else {
+            return;
+        };
+        self.maybe = None;
+        if let Some((at, (_, lost))) = self.again {
+            if now.saturating_sub(at) > PROVES_MS {
+                self.again = None;
+            } else if size_ratio(&found, &lost) > OTHER {
+                self.refuse();
+                return;
+            }
+        }
+        let beside = self.seen.iter().filter(|f| **f != found);
+        let beside: Vec<Face> = beside.copied().collect();
+        self.others.retain(|(at, o)| {
+            now.saturating_sub(*at) < KNOWN_MS
+                && !beside.iter().any(|f| f.distance(o.x, o.y) < f.width)
+        });
+        self.others.extend(beside.into_iter().map(|f| (now, f)));
     }
 
     /// Take the faces found at `now`. Without a face to follow, the one nearest to `x`, `y` is
@@ -94,18 +229,20 @@ impl Target {
         let before = std::mem::replace(&mut self.seen, faces.to_vec());
         self.seen.sort_by(|a, b| a.x.total_cmp(&b.x));
         self.seen_at = now;
-        if self
-            .last
-            .is_some_and(|(seen, _)| now.saturating_sub(seen) > LOYAL_MS)
-        {
-            self.last = None;
-        }
         // The last sight of the body counts as one of the face.
-        let head = self
-            .head
-            .filter(|h| now.saturating_sub(h.0) <= LOYAL_MS && self.last.is_none_or(|l| l.0 < h.0));
+        let head = self.head.filter(|h| self.last.is_none_or(|l| l.0 < h.0));
         if let Some((seen, face)) = head {
             self.last = Some((seen.min(now.saturating_sub(self.keep_ms + 1)), face));
+        }
+        if self.is_lost(now)
+            && let Some(lost) = self.last
+        {
+            if let Some(face) = self.lost(now, &lost.1, faces) {
+                self.follow(now, face, face);
+                self.again = Some((now, lost));
+                self.check(now);
+            }
+            return;
         }
         let old = self.last.map(|(_, face)| face);
         let (x, y) = old.map_or((x, y), |f| (f.x, f.y));
@@ -115,21 +252,18 @@ impl Target {
                 old.is_none_or(|old| {
                     // Somebody who stood beside the followed one is not taken for them.
                     let neighbour = before.iter().enumerate().any(|(i, b)| {
-                        Some(i) != followed && b.distance(f.x, f.y) < old.distance(f.x, f.y)
+                        Some(i) != followed
+                            && size_ratio(f, b) < OTHER
+                            && b.distance(f.x, f.y) < old.distance(f.x, f.y)
                     });
-                    size_ratio(f, &old) < OTHER && !neighbour
+                    let near = f.distance(x, y) <= NEAR * old.width;
+                    size_ratio(f, &old) < OTHER && near && !neighbour
                 })
             })
             .min_by(|a, b| a.distance(x, y).total_cmp(&b.distance(x, y)));
-        let Some(&new) = nearest else {
-            return;
-        };
-        let Some(old) = old else {
-            self.follow(now, new, new);
-            return;
-        };
-        if new.distance(x, y) <= NEAR * old.width {
-            self.follow(now, new, smooth(old, new));
+        if let Some(&new) = nearest {
+            self.follow(now, new, old.map_or(new, |old| smooth(old, new)));
+            self.check(now);
         }
     }
 
@@ -142,8 +276,9 @@ impl Target {
         if let Some(face) = mine {
             let old = self
                 .last
-                .filter(|(seen, _)| now.saturating_sub(*seen) <= LOYAL_MS);
+                .filter(|(seen, _)| now.saturating_sub(*seen) <= LONG_MS);
             self.follow(now, face, old.map_or(face, |(_, old)| smooth(old, face)));
+            self.check(now);
         }
     }
 
@@ -175,6 +310,7 @@ impl Target {
         };
         match faces.get(next) {
             Some(&face) if followed != Some(next) => {
+                self.start_over();
                 self.follow(now, face, face);
                 true
             }

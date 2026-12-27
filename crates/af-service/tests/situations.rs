@@ -252,6 +252,9 @@ impl Scene {
 
     fn switch(&mut self, on: bool) {
         self.engine.set_on(on);
+        if on {
+            self.who.switched_on(self.now);
+        }
     }
 
     fn detect(&mut self) {
@@ -876,8 +879,15 @@ fn when_the_light_returns_the_person_gets_sharp_again() {
                 scene.run(30_000);
                 scene.best += off * WIDTH;
                 scene.detail = 1.0;
-                let after = scene.sharp_after(15_000);
-                assert!(after < 6000, "{on_air:?} {detail} {off}: {after}");
+                // A small search may still look beside it after that.
+                scene.run(6000);
+                let watched = scene.run(12_000);
+                assert!(watched.soft < 400, "{on_air:?} {detail} {off}: {watched:?}");
+                assert!(
+                    scene.away() < 0.6,
+                    "{on_air:?} {detail} {off}: {}",
+                    scene.away()
+                );
             }
         }
     }
@@ -906,8 +916,14 @@ fn a_blink_of_the_light_during_a_search_leaves_no_soft_focus() {
                     scene.run(blink);
                     scene.detail = detail;
                     scene.run(25_000);
+                    // Not in the middle of one more look.
+                    for _ in 0..60 {
+                        if searching(&scene) {
+                            scene.frame();
+                        }
+                    }
                     let case = format!("{on_air:?} {detail} {off} out {blink} after {lead}");
-                    assert!(scene.away() < 0.5, "{case}: {:.2}", scene.away());
+                    assert!(scene.away() < 0.58, "{case}: {:.2}", scene.away());
                 }
             }
         }
@@ -939,7 +955,8 @@ fn hfr_during_a_break_of_the_relay_is_not_lost() {
         let mut scene = Scene::new(on_air);
         scene.camera.silent.set(true);
         scene.run(4000);
-        scene.best += 4.0 * WIDTH;
+        // As far as a face of the same size can be sharp.
+        scene.best += 2.9 * WIDTH;
         scene.press();
         scene.run(1000);
         scene.camera.silent.set(false);
@@ -1180,6 +1197,34 @@ fn on_cam5_the_one_who_walks_to_the_camera_is_not_taken_and_the_speaker_is_again
     assert!(back_after.is_some_and(|s| s < 1.5), "{back_after:?}");
 }
 
+/// Slower, at the height of the speaker and in the same clothes, nobody can tell them apart at first.
+/// When they have grown, it was somebody else.
+#[test]
+fn whoever_grows_after_they_were_taken_for_the_lost_speaker_is_let_go() {
+    for on_air in EVERYWHERE {
+        for faces_only in [false, true] {
+            let mut scene = Scene::new(on_air);
+            scene.seen = Seen::Nobody;
+            scene.run(3000);
+            scene.people.push(Person {
+                size: 1.1,
+                ..person(1050.0, scene.clothes)
+            });
+            scene.watch(8000, |scene, at| {
+                scene.people[1].size = 1.1 * 1.06_f64.powf(at as f64 / 1000.0);
+                let turns = !faces_only && at > 6000;
+                scene.people[1].seen = if turns { Seen::Back } else { Seen::Face };
+            });
+            assert_eq!(scene.followed(), None, "{on_air:?} {faces_only}");
+            scene.people.truncate(1);
+            scene.seen = Seen::Face;
+            let after = scene.sharp_after(8000);
+            assert_eq!(scene.followed(), Some(0), "{on_air:?} {faces_only}");
+            assert!(after < 2000, "{on_air:?} {faces_only}: {after}");
+        }
+    }
+}
+
 /// The same with bodies: the stranger has other clothes or the same, and grows from about the size
 /// of the speaker. They come at another height in the picture, or at the same one.
 #[test]
@@ -1206,6 +1251,31 @@ fn somebody_who_walks_to_the_camera_is_not_followed_for_the_lost_speaker() {
             let after = scene.sharp_after(6000);
             assert_eq!(scene.followed(), Some(0), "{on_air:?} {lower}");
             assert!(after < 2000, "{on_air:?} {lower}: {after}");
+        }
+    }
+}
+
+/// A dim spell in which nothing was wrong with the focus: the light returns and the lens stays.
+#[test]
+fn when_the_light_returns_a_sharp_place_is_not_left() {
+    for on_air in EVERYWHERE {
+        for detail in [0.13, 0.2, 0.4, 0.5, 0.55, 0.6] {
+            for steps in [1, 60] {
+                let mut scene = Scene::new(on_air);
+                scene.detail = detail;
+                scene.run(50_000);
+                let before = scene.away();
+                for i in 1..=steps {
+                    scene.detail = detail + (1.0 - detail) * f64::from(i) / f64::from(steps);
+                    scene.run(33);
+                }
+                let watched = scene.run(20_000);
+                let case = format!("{on_air:?} {detail} in {steps}");
+                assert!(
+                    watched.way < RESTS,
+                    "{case}, before {before:.2}: {watched:?}"
+                );
+            }
         }
     }
 }

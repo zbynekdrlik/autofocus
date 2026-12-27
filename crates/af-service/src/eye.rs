@@ -60,6 +60,8 @@ pub struct Eye {
     detector: Detector,
     people: People,
     who: Who,
+    /// Autofocus was switched on since the last picture.
+    starts: bool,
     /// Presses of the button that wait for a picture.
     presses: u32,
     another: bool,
@@ -80,6 +82,7 @@ impl Eye {
             detector: Detector::new()?,
             people: People::new()?,
             who: Who::new(WIDTH, HEIGHT),
+            starts: false,
             presses: 0,
             another: false,
             again: false,
@@ -94,6 +97,11 @@ impl Eye {
     /// Tell the zoom, before the picture that was taken with it.
     pub fn zoomed(&mut self, focal_length: Option<f64>) {
         self.who.zoomed(focal_length);
+    }
+
+    /// Autofocus was switched on: somebody who is not seen is not waited for any more.
+    pub fn switched_on(&mut self) {
+        self.starts = true;
     }
 
     /// Whether the button chose another person since the last call.
@@ -113,6 +121,9 @@ impl Eye {
         picture: &mut impl Picture,
         config: &Config,
     ) -> Result<Sight, String> {
+        if std::mem::take(&mut self.starts) {
+            self.who.switched_on(now);
+        }
         self.presses += self.faces.pressed();
         if self.presses > 0 && config.follow_face {
             // The others may be known from a second ago, and they walk. A late picture fails here,

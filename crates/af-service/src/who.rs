@@ -34,6 +34,16 @@ impl Who {
     /// Tell the zoom, before what was found with it.
     pub fn zoomed(&mut self, focal_length: Option<f64>) {
         self.focal_length = focal_length;
+        self.target.zoomed(focal_length);
+    }
+
+    /// Autofocus was switched on. Somebody who is not seen is not waited for any more.
+    pub fn switched_on(&mut self, now: u64) {
+        if self.target.face(now).is_none() && self.head(now).is_none() {
+            self.target.forget();
+            self.body.let_go();
+            (self.turned, self.rounds) = (false, 0);
+        }
     }
 
     /// The operator wants the next one. Returns whether there was another one.
@@ -56,6 +66,8 @@ impl Who {
         wish: (f64, f64),
         mut people: impl FnMut() -> Result<Vec<(Face, Look)>, E>,
     ) -> Result<Option<Face>, E> {
+        let lost = self.target.is_lost(now);
+        let on_trial = self.target.is_on_trial();
         if self.turned && self.body.is_followed() {
             // Only a face of that body can be the same person, however big it is now.
             let people = people()?;
@@ -69,6 +81,17 @@ impl Who {
             }
         } else {
             self.target.found(now, faces, wish.0, wish.1);
+        }
+        if lost
+            && !self.body.is_followed()
+            && let Some(face) = self.target.face(now).filter(|_| self.target.is_found())
+            && self.body.is_other(&face, &people()?)
+        {
+            self.target.refuse();
+        }
+        if on_trial && !self.target.is_on_trial() && !self.target.is_found() {
+            // They were somebody else, and so is the body.
+            self.body.let_go();
         }
         let before = std::mem::replace(&mut self.turned, !self.target.is_found());
         if self.turned && !before && self.body.is_followed() {

@@ -25,6 +25,9 @@ pub trait Frames {
     fn look_again(&mut self) -> bool {
         false
     }
+
+    /// Autofocus was switched on.
+    fn switched_on(&mut self) {}
 }
 
 /// Sharpness changes with every frame; nobody reads it that fast.
@@ -80,6 +83,9 @@ pub fn run<F: Frames>(
         if wanted.has_changed().unwrap_or(false) {
             let new = *wanted.borrow_and_update();
             follow(&mut engine, now, new);
+            if now.state != PowerState::On && new.state == PowerState::On {
+                frames.iter_mut().for_each(F::switched_on);
+            }
             now = new;
             continue;
         }
