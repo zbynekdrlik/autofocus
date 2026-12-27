@@ -76,6 +76,8 @@ impl Who {
         wish: (f64, f64),
         mut people: impl FnMut() -> Result<Vec<(Face, Look)>, E>,
     ) -> Result<Option<Face>, E> {
+        self.target.somebody_beside(self.body.is_beside(now));
+        let held = self.target.is_held();
         if self.turned && self.body.is_followed() {
             let people = people()?;
             self.body.follow(now, &people, self.focal_length);
@@ -86,6 +88,10 @@ impl Who {
         } else {
             self.doubtful = false;
             self.target.found(now, faces, wish.0, wish.1);
+            if held && !self.target.is_held() {
+                // Nobody knows any more whose face it is, and so not whose body.
+                self.body.let_go();
+            }
         }
         let before = std::mem::replace(&mut self.turned, !self.target.is_found());
         if self.turned && !before && self.body.is_followed() {
@@ -158,7 +164,7 @@ impl Who {
 
     /// The face to look at more closely now, and the number to tell the answer with.
     pub fn wants(&self, now: u64) -> Option<(u32, Face)> {
-        self.target.wants(now, self.body.is_crowded(now))
+        self.target.wants(now)
     }
 
     /// Whether it is known what the followed person looks like.

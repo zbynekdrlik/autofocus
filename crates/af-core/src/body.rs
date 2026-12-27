@@ -14,6 +14,9 @@ const NEAR: f64 = 0.8;
 const OTHER: f64 = 1.7;
 /// Clothes that share less than this are somebody else's.
 const ALIKE: f64 = 0.5;
+/// With somebody near, the clothes have to tell the two apart by this much. In the dark all clothes
+/// look alike (cam5, 27.12.2026: the box went to the audience for 17 s of 300).
+const APART: f64 = 0.15;
 /// Alone within this part of the width it is the same person in another light: on 22.12.2026 the
 /// preacher walked turned away from the dark into the light.
 const ALONE: f64 = 0.5;
@@ -30,61 +33,58 @@ const PLACE_WEIGHT: f64 = 0.5;
 const KEEP_MS: u64 = 1500;
 /// A face that comes back has this many times the size at most that its body tells.
 const GROWN: f64 = 1.6;
-/// Somebody else this near, in widths, may walk past in front of the followed one: a body found
-/// alone after that may be theirs. For this long the place is held until the two part.
+/// Somebody else this near, in widths, may be taken for the followed one, and for so long after.
 const CROSSING: f64 = 1.5;
-const PARTED_MS: u64 = 4000;
-/// Nobody farther away than this, in widths, is at the place of the followed one at the next look.
-const REACH: f64 = 1.0;
-/// So long they may be hidden.
-const HIDDEN_MS: u64 = 12_000;
+const CROWDED_MS: u64 = 12_000;
+/// A head this near to the followed one, in widths of the face, may be found instead of it. For so
+/// long after: bodies are looked for only once a second.
+const HEAD: f64 = 2.0;
+const BESIDE_MS: u64 = 2500;
 /// A body not really seen for this long is not measured: something else is at its place.
 const UNSEEN_MS: u64 = 600;
 /// Weight of the newest look, and of the newest width while the face is seen.
 const WEIGHT: f64 = 0.3;
 /// Turned sideways the body looks narrower, so its width is believed only slowly.
 const WIDTH_MS: f64 = 1200.0;
+/// The middle of a body is this near to its own face, in widths of the face. A body that hides most
+/// of another one is found alone, with the face of the hidden one beside its middle.
+const OWN: f64 = 0.8;
 /// Nobody walks so fast that their size changes by more than this part in a second.
 const FASTEST: f64 = 0.12;
 
 #[derive(Debug, Clone, Copy)]
 struct Followed {
-    /// When it was seen last, or was known to be hidden.
+    /// When it was seen last.
     seen: u64,
-    /// When it really was seen last.
-    there: u64,
     place: Face,
     look: Look,
     /// The smoothed width for each millimetre of focal length, and that one: a zoom changes the
     /// width and not the distance. While it is not known it counts as 1.
     width: f64,
     mm: f64,
+    /// The height that belongs to that width, in the same measure.
+    height: f64,
     /// How many times wider than the face it is, and how many times higher than wide the face.
     faces: f64,
     high: f64,
     /// The face as it was seen last.
     face: Face,
-    /// When somebody else was near last, and how many people were in the picture then.
+    /// When somebody else was near last, and when their head was beside the followed one.
     crowded: Option<u64>,
-    count: usize,
+    beside: Option<u64>,
 }
 
 impl Followed {
     fn is_crowded(&self, now: u64) -> bool {
-        self.crowded.is_some_and(|at| now < at + HIDDEN_MS)
-    }
-
-    /// Hidden for this long, somebody alike at the same place is taken for them.
-    fn may_have_parted(&self, now: u64) -> bool {
-        self.crowded.is_none_or(|at| now >= at + PARTED_MS)
+        self.crowded.is_some_and(|at| now < at + CROWDED_MS)
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Body {
     followed: Option<Followed>,
-    /// Who stood within [`REACH`] of the followed one at the last look, with them.
-    group: Vec<Face>,
+    /// Where the others around stood at the last look.
+    others: Vec<Face>,
 }
 
 /// The shared part of two looks, `0..1`.
@@ -112,38 +112,45 @@ impl Body {
         // Of two bodies one behind the other, the one that fits the face more tightly.
         let mine = people
             .iter()
-            .filter(|(p, _)| belongs(face, p))
+            .filter(|(p, _)| belongs(face, p) && (p.x - face.x).abs() < OWN * face.width)
             .min_by(|a, b| a.0.width.total_cmp(&b.0.width));
         let Some(&(place, look)) = mine else {
+            if let Some(old) = &mut self.followed
+                && people.iter().any(|(p, _)| belongs(face, p))
+            {
+                (old.beside, old.crowded) = (Some(now), Some(now));
+            }
             return false;
         };
         let mm = mm.unwrap_or(1.0);
         let new = Followed {
             seen: now,
-            there: now,
             place,
             look,
             width: place.width / mm,
             mm,
+            height: place.height / mm,
             faces: place.width / face.width,
             high: face.height / face.width,
             face: *face,
-            crowded: crowd(&place, people).then_some(now),
-            count: people.len(),
+            crowded: is_crowd(&place, people).then_some(now),
+            beside: has_head_beside(face, &place, people).then_some(now),
         };
-        self.group = around(&place, people, REACH);
+        self.others = others(&place, people);
         let old = self.followed.filter(|f| f.place.shared(&place) > 0.2);
         self.followed = Some(old.map_or(new, |old| Followed {
             look: std::array::from_fn(|i| mix(old.look[i], look[i])),
             faces: mix(old.faces, new.faces),
             high: mix(old.high, new.high),
             crowded: new.crowded.or(old.crowded),
+            beside: new.beside.or(old.beside),
             ..new
         }));
         true
     }
 
-    /// The face is not seen: find the same body among the people.
+    /// The face is not seen: find the same body among the people. It is let go when it may be
+    /// somebody else's: only the face can tell then.
     pub fn follow(&mut self, now: u64, people: &[(Face, Look)], mm: Option<f64>) {
         let Some(mut old) = self.followed else {
             return;
@@ -152,7 +159,7 @@ impl Body {
             self.let_go();
             return;
         }
-        if crowd(&old.place, people) {
+        if is_crowd(&old.place, people) {
             old.crowded = Some(now);
             self.followed = Some(old);
         }
@@ -160,89 +167,76 @@ impl Body {
         let away = |p: &Face| (p.x - old.place.x).hypot(p.y - old.place.y) / old.place.width;
         let near = if people.len() == 1 { ONLY } else { NEAR };
         let top = |p: &Face| p.y - p.height / 2.0;
-        let possible: Vec<&(Face, Look)> = people
+        if let Some(head) = self.head(now)
+            && has_head_beside(&head, &old.place, people)
+        {
+            old.beside = Some(now);
+            self.followed = Some(old);
+        }
+        let alone = !old.is_crowded(now);
+        let possible = people.iter().filter(|(p, look)| {
+            let ratio = p.width / (old.width * mm);
+            let ratio = ratio.max(1.0 / ratio);
+            let stays = alone && away(p) < ALONE;
+            away(p) < near
+                && ratio < OTHER
+                && (top(p) - top(&old.place)).abs() < RISE * old.place.width
+                && (stays || ratio < JUMPED && alike(look, &old.look) > ALIKE)
+        });
+        let cost = |(p, look): &(Face, Look)| PLACE_WEIGHT * away(p) - alike(look, &old.look);
+        let Some(&(place, look)) = possible.min_by(|a, b| cost(a).total_cmp(&cost(b))) else {
+            return;
+        };
+        // Whoever else is near and wears about the same may be them as well.
+        let mine = cost(&(place, look));
+        let either = people
             .iter()
-            .filter(|(p, look)| {
-                let ratio = p.width / (old.width * mm);
-                let ratio = ratio.max(1.0 / ratio);
-                let stays = away(p) < ALONE;
-                away(p) < near
-                    && ratio < OTHER
-                    && (top(p) - top(&old.place)).abs() < RISE * old.place.width
-                    && (stays || ratio < JUMPED && alike(look, &old.look) > ALIKE)
-            })
-            .collect();
-        // When there is one less than before they are hidden, or they hide somebody. Whoever is
-        // missed far away says nothing while they are seen at their place.
-        let same = |(p, look): &(Face, Look)| away(p) < ALONE && alike(look, &old.look) > ALIKE;
-        let still_there = possible.iter().any(|p| same(p));
-        let hidden = old.is_crowded(now)
-            && people.len() < old.count
-            && (!still_there || self.one_is_missing(people));
-        if hidden && !(old.may_have_parted(now) && still_there) {
-            // Only behind somebody. Where nobody stands, nobody is hidden.
-            let covered = people
-                .iter()
-                .any(|(p, _)| (p.x - old.place.x).abs() < 0.5 * old.place.width);
-            if covered && now < old.there + HIDDEN_MS {
-                self.followed = Some(Followed { seen: now, ..old });
-            }
+            .any(|p| p.0 != place && is_near(&p.0, &old.place) && cost(p) < mine + APART);
+        // Or one of those who stood around is not seen there any more, and this is about as near to
+        // their place.
+        let gone = |other: &Face| {
+            let near = |p: &Face| (p.x - other.x).hypot(p.y - other.y) / old.place.width;
+            let seen = people.iter().any(|(p, _)| *p != place && near(p) < ALONE);
+            !seen && near(&place) < away(&place) + ALONE
+        };
+        if either || self.others.iter().any(gone) {
+            self.let_go();
             return;
         }
-        let alone = !old.is_crowded(now)
-            && possible.len() == 1
-            && (people.len() == 1 || away(&possible[0].0) < ALONE);
-        let cost = |(p, look): &(Face, Look)| PLACE_WEIGHT * away(p) - alike(look, &old.look);
-        let mine = possible
-            .into_iter()
-            .filter(|(_, look)| alone || alike(look, &old.look) > ALIKE)
-            .min_by(|a, b| cost(a).total_cmp(&cost(b)));
-        if let Some(&(place, look)) = mine {
-            self.group = around(&place, people, REACH);
-            let dt = now.saturating_sub(old.seen) as f64;
-            let share = dt / (WIDTH_MS + dt);
-            let most = FASTEST * old.width * dt / 1000.0;
-            let wider = (share * (place.width / mm - old.width)).clamp(-most, most);
-            self.followed = Some(Followed {
-                seen: now,
-                there: now,
-                place,
-                width: old.width + wider,
-                mm,
-                // Beside somebody else it stays the old one, or it would drift to a neighbour.
-                look: if alone {
-                    std::array::from_fn(|i| mix(old.look[i], look[i]))
-                } else {
-                    old.look
-                },
-                count: people.len(),
-                ..old
-            });
-        }
-    }
-
-    /// Whether one of those who stood near is not there any more.
-    fn one_is_missing(&self, people: &[(Face, Look)]) -> bool {
-        let mut free: Vec<&Face> = people.iter().map(|(p, _)| p).collect();
-        self.group.iter().any(|then| {
-            let away = |p: &Face| (p.x - then.x).hypot(p.y - then.y);
-            let nearest = (0..free.len())
-                .filter(|i| away(free[*i]) < ALONE * then.width)
-                .min_by(|a, b| away(free[*a]).total_cmp(&away(free[*b])));
-            nearest.map(|i| free.swap_remove(i)).is_none()
-        })
+        self.others = others(&place, people);
+        let dt = now.saturating_sub(old.seen) as f64;
+        let share = dt / (WIDTH_MS + dt);
+        // Sideways a body is narrower and as high as before. Whoever goes away gets both smaller.
+        let lower = (place.height / mm) / old.height;
+        let width = (place.width / mm).max(old.width.min(old.width * lower));
+        let most = FASTEST * old.width * dt / 1000.0;
+        let wider = (share * (width - old.width)).clamp(-most, most);
+        self.followed = Some(Followed {
+            seen: now,
+            place,
+            width: old.width + wider,
+            height: old.height * (1.0 + wider / old.width),
+            mm,
+            // Beside somebody else it stays the old one, or it would drift to a neighbour.
+            look: if alone {
+                std::array::from_fn(|i| mix(old.look[i], look[i]))
+            } else {
+                old.look
+            },
+            ..old
+        });
     }
 
     /// It is not the one to follow, or not any more.
     pub fn let_go(&mut self) {
         self.followed = None;
-        self.group.clear();
+        self.others.clear();
     }
 
     /// The face at the head of the followed body, if it was seen just now: not one on somebody else's
     /// shoulders. Whose face that is, the face tells.
     pub fn at_head(&self, now: u64, faces: &[Face], people: &[(Face, Look)]) -> Option<Face> {
-        let f = self.followed.filter(|f| f.there == now)?;
+        let f = self.followed.filter(|f| f.seen == now)?;
         let width = f.width * f.mm;
         let own =
             |face: &Face, p: &Face| p.shared(&f.place) < 0.6 && belongs(face, p) && p.width < width;
@@ -265,22 +259,28 @@ impl Body {
         self.followed.is_some_and(|f| f.is_crowded(now))
     }
 
+    /// Whether somebody else's head was beside the followed one a moment ago.
+    pub fn is_beside(&self, now: u64) -> bool {
+        let at = self.followed.and_then(|f| f.beside);
+        at.is_some_and(|at| now < at + BESIDE_MS)
+    }
+
     /// The face was found again and nobody looked for the body: it goes with the face.
     pub fn go_along(&mut self, now: u64, face: &Face) {
         if let Some(f) = &mut self.followed {
             let last = f.face;
             f.place.x += face.x - last.x;
             f.place.y += face.y - last.y;
-            (f.seen, f.there) = (now, now);
+            f.seen = now;
             f.face = *face;
         }
     }
 
     /// The same head while the body is really seen, so that it can be measured.
     pub fn head_in_sight(&self, now: u64) -> Option<Face> {
-        let there = self.followed?.there;
+        let seen = self.followed?.seen;
         self.head(now)
-            .filter(|_| now.saturating_sub(there) <= UNSEEN_MS)
+            .filter(|_| now.saturating_sub(seen) <= UNSEEN_MS)
     }
 
     /// The head of the followed body as a face would be there, if it was found lately.
@@ -299,18 +299,28 @@ impl Body {
     }
 }
 
-/// The people within `reach` widths of this place.
-fn around(place: &Face, people: &[(Face, Look)], reach: f64) -> Vec<Face> {
-    let near = people.iter().map(|(p, _)| *p).filter(|p| {
-        let away = (p.x - place.x).hypot(p.y - place.y);
-        away < reach * place.width && p.width > 0.5 * place.width
-    });
-    near.collect()
+/// Whether somebody at `p` is near enough to this place to be mistaken.
+fn is_near(p: &Face, place: &Face) -> bool {
+    (p.x - place.x).hypot(p.y - place.y) < CROSSING * place.width && p.width > 0.5 * place.width
+}
+
+/// Whether somebody else than the one at `place` has the head beside this one.
+fn has_head_beside(head: &Face, place: &Face, people: &[(Face, Look)]) -> bool {
+    people.iter().any(|(p, _)| {
+        let y = p.y - p.height / 2.0 + 0.9 * head.width;
+        p.shared(place) < 0.6 && (p.x - head.x).hypot(y - head.y) < HEAD * head.width
+    })
+}
+
+/// The others around the one at `place`.
+fn others(place: &Face, people: &[(Face, Look)]) -> Vec<Face> {
+    let others = people.iter().map(|(p, _)| *p);
+    others.filter(|p| p != place && is_near(p, place)).collect()
 }
 
 /// Whether two or more people are around this place.
-fn crowd(place: &Face, people: &[(Face, Look)]) -> bool {
-    around(place, people, CROSSING).len() > 1
+fn is_crowd(place: &Face, people: &[(Face, Look)]) -> bool {
+    people.iter().filter(|(p, _)| is_near(p, place)).count() > 1
 }
 
 #[cfg(test)]
