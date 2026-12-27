@@ -21,6 +21,8 @@ StateDirectory=autofocus
 AllowedCPUs=0-1
 CPUWeight=idle
 CPUSchedulingPolicy=idle
+# A look at a face and a search together never take both cores.
+CPUQuota=100%
 MemoryMax=200M
 TasksMax=64
 OOMScoreAdjust=1000
