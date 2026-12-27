@@ -478,6 +478,13 @@ impl Target {
         }
         let likeness = self.memory.likeness(&print);
         if is_held && good && self.memory.len() < FEW && likeness < STRANGE {
+            if track.jumped && !self.memory.is_empty() {
+                // Without a gap it would be them. After a jump the memory is worth more than the
+                // place, but it is too small to say that this is somebody else.
+                track.doubt();
+                self.lose(now);
+                return;
+            }
             // The operator has chosen this one, and one look is not enough to contradict.
             self.memory.forget();
             self.memory.add(&print);
@@ -496,13 +503,17 @@ impl Target {
                 track.said = Said::Other(now);
                 track.low.clear();
                 if is_held {
-                    // Nor is their place measured any more.
-                    (self.held, self.followed) = (None, None);
-                    let old = now.saturating_sub(self.keep_ms + 1);
-                    self.last = self.last.map(|(seen, face)| (seen.min(old), face));
+                    self.lose(now);
                 }
             }
         }
+    }
+
+    /// The held face was not theirs, so its place is not measured any more either.
+    fn lose(&mut self, now: u64) {
+        (self.held, self.followed) = (None, None);
+        let old = now.saturating_sub(self.keep_ms + 1);
+        self.last = self.last.map(|(seen, face)| (seen.min(old), face));
     }
 
     /// Whether this face of the last detection is known to be somebody else's.
