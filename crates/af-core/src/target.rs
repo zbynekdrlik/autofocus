@@ -57,10 +57,11 @@ const ENOUGH: usize = 5;
 const ASK_MS: u64 = 300;
 const ASK_LATER_MS: u64 = 1000;
 const ASK_SELDOM_MS: u64 = 3000;
-/// The held one with somebody within so many widths, and alone.
+/// The held one with somebody within so many widths, and alone. With somebody beside less often is
+/// not enough: at 3 s, also when only their body is seen, two who cross were mixed up twice as often.
 const BESIDE: f64 = 3.0;
 const CHECK_BESIDE_MS: u64 = 2000;
-const CHECK_MS: u64 = 10_000;
+const CHECK_MS: u64 = 20_000;
 /// Whoever was somebody else is asked again after this: one pose in a hundred is misleading.
 const AGAIN_MS: u64 = 10_000;
 /// Before anybody's face is known, a lost one is taken again only where they were, in widths, and
@@ -125,7 +126,7 @@ impl Track {
     fn waits(&self) -> u64 {
         match self.times {
             0..3 => ASK_MS,
-            3..10 => ASK_LATER_MS,
+            3..6 => ASK_LATER_MS,
             _ => ASK_SELDOM_MS,
         }
     }
