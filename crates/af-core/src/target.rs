@@ -148,6 +148,8 @@ pub struct Target {
     /// The track of the held person.
     held: Option<u32>,
     memory: Memory,
+    /// The memory holds only a turned look.
+    provisional: bool,
     /// The faces of the last detection from left to right, and which of them is followed.
     seen: Vec<Face>,
     followed: Option<usize>,
@@ -186,6 +188,7 @@ impl Target {
             next_id: 0,
             held: None,
             memory: Memory::default(),
+            provisional: false,
             seen: Vec::new(),
             followed: None,
             seen_at: 0,
@@ -420,6 +423,7 @@ impl Target {
                     t.id != held.id && t.face.distance(last.x, last.y) < BESIDE * last.width
                 });
             let wait = match held.said {
+                _ if self.memory.is_empty() => held.waits(),
                 _ if self.memory.len() < ENOUGH => ASK_LATER_MS,
                 Said::Them(_) if !held.jumped && near => CHECK_BESIDE_MS,
                 Said::Them(_) if !held.jumped => CHECK_MS,
@@ -454,9 +458,23 @@ impl Target {
         };
         track.asked = Some(now);
         track.times += 1;
-        let Some(Portrait { print, good, .. }) = portrait else {
+        let Some(Portrait {
+            print,
+            good,
+            turned,
+        }) = portrait
+        else {
             return;
         };
+        if is_held && turned && self.memory.is_empty() {
+            self.memory.add(&print);
+            self.provisional = true;
+            return;
+        }
+        if is_held && good && std::mem::take(&mut self.provisional) {
+            // Something better to begin with.
+            self.memory.forget();
+        }
         let likeness = self.memory.likeness(&print);
         if is_held && good && self.memory.len() < FEW && likeness < STRANGE {
             // The operator has chosen this one, and one look is not enough to contradict.
