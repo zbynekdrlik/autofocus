@@ -99,7 +99,7 @@ fn a_blurred_a_turned_and_a_cut_off_face_are_not_clear() {
     };
     assert!(again(found.points));
     let mut profile = found.points;
-    profile[2][0] = profile[1][0] + 5.0;
+    profile[2][0] += 0.8 * (profile[1][0] - profile[0][0]);
     assert!(!again(profile));
     let by = found.face.x as f32 - 40.0;
     assert!(!again(found.points.map(|[x, y]| [x - by, y])));
