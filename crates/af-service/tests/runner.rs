@@ -32,6 +32,10 @@ struct World {
     most: Mutex<f64>,
     /// The face shows less detail than it did.
     dull: AtomicBool,
+    /// It shows none.
+    blank: AtomicBool,
+    /// The button is pressed, and there is nobody else.
+    again: AtomicBool,
     config: Mutex<Option<Config>>,
 }
 
@@ -55,6 +59,10 @@ impl Frames for Source {
         self.0.pressed.load(Ordering::SeqCst)
     }
 
+    fn look_again(&mut self) -> bool {
+        self.0.again.swap(false, Ordering::SeqCst)
+    }
+
     fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
         std::thread::sleep(Duration::from_millis(1));
         if self.0.no_picture.load(Ordering::SeqCst) {
@@ -65,7 +73,9 @@ impl Frames for Source {
         let away = *self.0.away.lock().unwrap();
         let frame = Frame {
             sharpness: if sized {
-                let detail = if self.0.dull.load(Ordering::SeqCst) {
+                let detail = if self.0.blank.load(Ordering::SeqCst) {
+                    0.0
+                } else if self.0.dull.load(Ordering::SeqCst) {
                     15.0
                 } else {
                     20.0
@@ -245,4 +255,51 @@ async fn who_sees_the_camera_reaches_the_lens() {
         most.push(watched.await.unwrap());
     }
     assert!(most[0] > 0.5 && most[1] <= 0.5, "{most:?} widths");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_search_in_vain_the_button_starts_another_one() {
+    let dir = std::env::temp_dir().join(format!("af-runner-again-{}", std::process::id()));
+    let machine = Machine {
+        name: "cam5".into(),
+        addresses: vec![],
+    };
+    let wanted = Wanted {
+        state: PowerState::On,
+        config: Config::default(),
+    };
+    // Nothing is saved.
+    let service = Service::new(Store::new(&dir), machine, "run".into(), wanted);
+    service.set_tally(Tally {
+        on_air: OnAir::Program,
+        ..Tally::default()
+    });
+    let world = Arc::new(World::default());
+    world.sized.store(true, Ordering::SeqCst);
+    let loop_world = world.clone();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        let lens = Focus(loop_world.clone());
+        run(&service, lens, || Ok(Source::open(&loop_world)))
+    });
+    let watched = tokio::task::spawn_blocking(move || {
+        let went = |ms| {
+            *world.most.lock().unwrap() = 0.0;
+            let from = world.time.load(Ordering::SeqCst);
+            until("pictures", || world.time.load(Ordering::SeqCst) > from + ms);
+            *world.most.lock().unwrap() / 0.015
+        };
+        went(8000);
+        world.blank.store(true, Ordering::SeqCst);
+        let first = went(9000);
+        let rest = went(20_000);
+        world.again.store(true, Ordering::SeqCst);
+        [first, rest, went(9000)]
+    });
+    let [first, rest, again] = watched.await.unwrap();
+    assert!(
+        first > 2.0 && rest < 0.5 && again > 2.0,
+        "{first:.2}, {rest:.2}, {again:.2} widths"
+    );
 }

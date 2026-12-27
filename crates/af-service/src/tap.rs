@@ -140,6 +140,10 @@ impl Frames for Tap {
         self.eye.another_person()
     }
 
+    fn look_again(&mut self) -> bool {
+        self.eye.look_again()
+    }
+
     fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
         let asked = Instant::now();
         self.note();

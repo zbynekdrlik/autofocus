@@ -70,6 +70,7 @@ pub struct Eye {
     /// Presses of the button that wait for a picture.
     presses: u32,
     another: bool,
+    again: bool,
     face_worth: f64,
     focal_length: Option<f64>,
     next_find: u64,
@@ -92,6 +93,7 @@ impl Eye {
             rounds: 0,
             presses: 0,
             another: false,
+            again: false,
             face_worth: FACE_WORTH,
             focal_length: None,
             next_find: 0,
@@ -113,7 +115,7 @@ impl Eye {
 
     /// Whether the button was pressed since the last call and nobody else could be chosen.
     pub fn look_again(&mut self) -> bool {
-        false
+        std::mem::take(&mut self.again)
     }
 
     /// Measure the picture captured at `now`.
@@ -138,6 +140,8 @@ impl Eye {
                 self.body.let_go();
                 (self.turned, self.rounds) = (false, 0);
                 self.show(now);
+            } else {
+                self.again = true;
             }
         }
         let region = if config.follow_face {
@@ -343,7 +347,7 @@ impl Eye {
 
     /// The person is turned away: measure head and shoulders as if they were the face.
     fn back(&mut self, now: u64, picture: &mut impl Picture) -> Result<Option<Sight>, String> {
-        let Some(head) = self.body.head(now) else {
+        let Some(head) = self.body.head_in_sight(now) else {
             return Ok(None);
         };
         let Some(region) = shoulders(&head) else {
@@ -365,7 +369,7 @@ impl Eye {
     fn show(&self, now: u64) {
         let (faces, followed) = self.target.faces(now);
         let held = self.target.face(now).map(Held::Face).or_else(|| {
-            let head = self.body.head(now).filter(|_| self.turned)?;
+            let head = self.body.head_in_sight(now).filter(|_| self.turned)?;
             let r = shoulders(&head)?;
             let (width, height) = (r.width as f64, r.height as f64);
             Some(Held::Back(Face {

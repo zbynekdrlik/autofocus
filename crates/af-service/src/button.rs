@@ -60,6 +60,8 @@ impl Presses {
     }
 }
 
+/// Without a reading for longer than this, a press may be from any time.
+const LONG_SILENCE: Duration = Duration::from_secs(2);
 /// Pressed again within this time means the next person.
 const TWICE: Duration = Duration::from_secs(2);
 
@@ -70,6 +72,8 @@ pub struct Buttons {
     only_hfr: bool,
     switch: Button,
     presses: Presses,
+    /// Since when no reading came.
+    silent: Option<Instant>,
     /// When HFR was pressed while autofocus was on.
     pressed: Option<Instant>,
 }
@@ -79,8 +83,11 @@ impl Buttons {
     pub fn read(&mut self, service: &Service, camera: Option<&Assist>, now: Instant) {
         let Some(camera) = camera else {
             self.presses.read(None);
+            self.silent.get_or_insert(now);
             return;
         };
+        let silent = self.silent.take();
+        let long = silent.is_some_and(|at| now.saturating_duration_since(at) > LONG_SILENCE);
         if camera.no_displays != self.only_hfr {
             // The switch is another button now, and its state is no press.
             *self = Self {
@@ -90,7 +97,7 @@ impl Buttons {
         }
         service.hfr_switches(self.only_hfr);
         if self.only_hfr {
-            self.read_hfr(service, camera.off_speed, now);
+            self.read_hfr(service, camera.off_speed, now, long);
             return;
         }
         // Off, the cameraman focuses by hand and picks nobody.
@@ -104,7 +111,8 @@ impl Buttons {
 
     /// Every press switches, whatever the page has switched since the last one. So HFR on means
     /// autofocus on only until somebody uses the page. Twice at once is the next person.
-    fn read_hfr(&mut self, service: &Service, off_speed: Option<bool>, now: Instant) {
+    /// After a long silence nobody knows when it was pressed, so it does not switch off then.
+    fn read_hfr(&mut self, service: &Service, off_speed: Option<bool>, now: Instant, long: bool) {
         if self.switch.read(off_speed).is_none() {
             return;
         }
@@ -119,6 +127,10 @@ impl Buttons {
             return;
         }
         let on = service.is_on();
+        if on && long {
+            tracing::info!("HFR was pressed while the relay was silent, autofocus stays on");
+            return;
+        }
         self.pressed = on.then_some(now);
         let state = if on { PowerState::Off } else { PowerState::On };
         switch(service, state, "camera HFR button");

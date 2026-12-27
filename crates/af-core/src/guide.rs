@@ -423,6 +423,9 @@ pub struct Guide {
     moved_on: bool,
     /// Searches in vain, in a row.
     in_vain: u32,
+    /// A whole search saw nothing that can be measured, and nothing was seen since. On air the lens
+    /// rests then: it swung to and fro for ever (cam5, 27.12.2026).
+    gave_up: bool,
     /// The operator chose the last focus, so what counts as sharp may be blurred.
     chosen: bool,
     /// Nobody knows yet how sharp this person gets.
@@ -505,6 +508,7 @@ impl Guide {
             face_offset: 0.0,
             moved_on: false,
             in_vain: 0,
+            gave_up: false,
             chosen: false,
             stranger: false,
             shift: 0.0,
@@ -552,8 +556,27 @@ impl Guide {
         self.has_looked = false;
         self.scan = None;
         self.in_vain = 0;
+        self.gave_up = false;
         self.forget();
         self.stranger = true;
+    }
+
+    /// The operator wants the same person looked at again.
+    pub fn look_again(&mut self) {
+        if std::mem::take(&mut self.gave_up) {
+            self.in_vain = 0;
+            self.lost_since = None;
+        }
+    }
+
+    /// Everybody would see the next search, and the last one saw nothing.
+    fn rests(&self) -> bool {
+        self.gave_up && self.on_air == OnAir::Program
+    }
+
+    /// Logarithm of the sharpness below which nothing is measured.
+    fn poorest(&self) -> f64 {
+        (POOREST * self.cfg.usual).ln()
     }
 
     /// The lens is at this position and not where it was sent. What was learnt still holds.
@@ -591,6 +614,7 @@ impl Guide {
         self.back = false;
         self.moved_on = false;
         self.in_vain = 0;
+        self.gave_up = false;
         self.has_looked = false;
         self.chosen = false;
         self.started_astray = false;
@@ -665,6 +689,11 @@ impl Guide {
             .usual_place()
             .map(|place| place - self.zoom.focus());
         let coarser = self.zoom.coarser();
+        if self.rests() {
+            self.gave_up = detail.is_none_or(|d| (d.max(LEAST) * coarser).ln() < self.poorest());
+            self.blind = None;
+            return None;
+        }
         let on_air = self.on_air;
         let Some(blind) = &mut self.blind else {
             self.blind = Some(Blind {
@@ -762,6 +791,7 @@ impl Guide {
     pub fn sure(&self) -> bool {
         self.on
             && !self.unsure
+            && !self.gave_up
             && !self.zoomed
             && !self.chosen
             && self.scan.is_none()
@@ -1053,6 +1083,19 @@ impl Guide {
         if let Some(content) = self.content {
             return self.stay(now, content, dt, seen);
         }
+        if self.rests() {
+            self.now_seen += (dt / SEEN_MS).min(1.0) * (seen - self.now_seen);
+            if self.now_seen < self.poorest() {
+                // Pictures that say nothing must not move the lens, only the person does.
+                self.unsure = false;
+                let target = self.offset + shift + self.zoom.focus();
+                return (now >= self.next_command)
+                    .then(|| self.command(now, target))
+                    .flatten();
+            }
+            self.forget();
+        }
+        self.gave_up = false;
         let zoomed = self.zoom.focus();
         self.learn(dt.min(200.0), shown - shift - zoomed, seen);
         let spread = self.estimate(dt.min(200.0));
@@ -1309,7 +1352,7 @@ impl Guide {
             by_size: shift,
         });
         let step = self.scan_step();
-        let poorest = (POOREST * self.cfg.usual).ln();
+        let poorest = self.poorest();
         let side = if self.back {
             SCAN_SIDE_BACK
         } else {
@@ -1361,7 +1404,12 @@ impl Guide {
             if self.chosen {
                 self.home = None;
             }
-            self.offset = self.home().map_or(self.offset, |h| h.0);
+            self.offset = if self.on_air == OnAir::Program {
+                self.possible(self.sharp_offset)
+            } else {
+                self.home().map_or(self.offset, |h| h.0)
+            };
+            self.gave_up = true;
         }
         self.forget();
         self.now_seen = peak.sharpness;

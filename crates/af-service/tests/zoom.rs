@@ -2698,7 +2698,8 @@ fn after_a_search_in_vain_it_gets_sharp_when_there_is_something_to_measure() {
 
 #[test]
 fn after_a_search_in_vain_it_searches_when_the_operator_asks_or_nobody_sees_it() {
-    let ways: [(&str, fn(&mut Rig)); 5] = [
+    type Ask = fn(&mut Rig);
+    let ways: [(&str, Ask); 5] = [
         ("another person", |rig| rig.engine.another_person()),
         ("the same person", |rig| rig.engine.look_again()),
         ("off and on", |rig| {

@@ -138,6 +138,11 @@ impl Pilot {
         self.guide.another_person();
     }
 
+    /// The operator wants the same person looked at again.
+    pub fn look_again(&mut self) {
+        self.guide.look_again();
+    }
+
     /// By how much the zoom makes the detail of a face coarser.
     pub fn zoom_coarser(&self) -> f64 {
         self.guide.zoom_coarser()

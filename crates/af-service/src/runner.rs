@@ -20,6 +20,11 @@ pub trait Frames {
     fn another_person(&mut self) -> bool {
         false
     }
+
+    /// Whether the button was pressed since the last call and there is nobody else.
+    fn look_again(&mut self) -> bool {
+        false
+    }
 }
 
 /// Sharpness changes with every frame; nobody reads it that fast.
@@ -83,6 +88,9 @@ pub fn run<F: Frames>(
             Some(source) => F::next(source, &now.config).map(|(at, sight)| {
                 if source.another_person() {
                     engine.another_person();
+                }
+                if source.look_again() {
+                    engine.look_again();
                 }
                 match sight {
                     // Only the faces are wanted. The engine would read the lens for the panels.
