@@ -727,6 +727,57 @@ mod tests {
     }
 
     #[test]
+    fn stepping_down_or_seen_only_in_part_it_is_the_same_body() {
+        let mut body = tied();
+        // The top 100 lower than at 150, and the legs are not seen.
+        let part = Face {
+            y: 500.0,
+            height: 500.0,
+            ..person(1010.0, 560.0)
+        };
+        body.follow(260, &[(part, WHITE)], None);
+        assert_eq!(body.head(260).map(|h| (h.x, h.y)), Some((1010.0, 367.0)));
+    }
+
+    #[test]
+    fn a_body_that_is_not_seen_is_soon_out_of_sight() {
+        let mut body = beside_somebody();
+        // Somebody stands in front, so it is still known where they are.
+        let other = [(person(1050.0, 560.0), DARK)];
+        for i in 2..=4 {
+            body.follow(i * 260, &other, None);
+        }
+        assert!(body.head_in_sight(860).is_some());
+        assert_eq!(body.head_in_sight(861), None);
+        assert!(body.head(861).is_some());
+    }
+
+    #[test]
+    fn in_another_light_the_face_on_the_followed_body_is_theirs() {
+        let mut body = tied();
+        let people = [(person(1020.0, 560.0), DARK)];
+        body.follow(260, &people, None);
+        assert!(body.mine(260, &[face(1020.0)], &people).is_some());
+    }
+
+    #[test]
+    fn beside_their_own_face_the_other_one_is_a_strangers() {
+        let mut body = tied();
+        let people = [(person(1000.0, 560.0), WHITE)];
+        body.follow(260, &people, None);
+        let mine = body.mine(260, &[face(1000.0), face(400.0)], &people);
+        assert_eq!(mine.map(|f| f.x), Some(1000.0));
+        // The body is missed, and both walk.
+        for i in 2..=4_u32 {
+            let (now, by) = (u64::from(i) * 260, 30.0 * f64::from(i));
+            body.follow(now, &[], None);
+            assert_eq!(body.mine(now, &[face(400.0 + by)], &[]), None);
+            let mine = body.mine(now, &[face(1000.0 + by), face(400.0 + by)], &[]);
+            assert_eq!(mine.map(|f| f.x), Some(1000.0 + by));
+        }
+    }
+
+    #[test]
     fn a_zoom_changes_the_width_and_not_the_distance() {
         let mut body = Body::default();
         let people = [(person(1000.0, 560.0), WHITE)];
