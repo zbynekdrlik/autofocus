@@ -167,6 +167,9 @@ const TRY_MS: u64 = 2000;
 const TRIED_MS: u64 = 3000;
 const TRIED_MAX_MS: u64 = 24_000;
 const TRIED_TIMES: u32 = 8;
+/// A light that comes and goes shows a sharp place as sharp now and then. When it was not for this
+/// long, the place is blurred, and the lens does not rest there any longer.
+const NEVER_SHARP_MS: u64 = 8000;
 /// So many tries that moved the lens are free: from a big blur it takes more than one.
 const TRIED_FREE: u32 = 3;
 /// So many half widths away is another place.
@@ -268,6 +271,9 @@ struct Tried {
     /// No other one before this time.
     until: u64,
     times: u32,
+    /// The end of the last one, and the sharpest picture since then.
+    ended: u64,
+    sharpest: f64,
 }
 
 /// Where the person stands, as the part of the size.
@@ -1345,6 +1351,7 @@ impl Guide {
         let rests = self.has_tried(now);
         let spread = self.estimate(dt.min(200.0), rests);
         self.now_seen += (dt / SEEN_MS).min(1.0) * (seen - self.now_seen);
+        self.shorten_rest(now, seen);
         self.lost = self.now_seen < self.best + LOST.ln();
         if self.now_seen > self.best + SHARP.ln() {
             self.sharp_offset = self.offset;
@@ -1465,6 +1472,8 @@ impl Guide {
             first: before.map_or(from - self.shift, |t| t.first),
             until: now + pause,
             times,
+            ended: now,
+            sharpest: f64::NEG_INFINITY,
         });
         moved
     }
@@ -1512,6 +1521,18 @@ impl Guide {
     /// The lens has tried here lately, so it rests.
     fn has_tried(&self, now: u64) -> bool {
         self.tried.is_some_and(|t| now < t.until) && !self.walks(now)
+    }
+
+    /// See whether the place where the lens rests is ever sharp.
+    fn shorten_rest(&mut self, now: u64, seen: f64) {
+        let least = self.best + SHARP.ln();
+        let Some(tried) = &mut self.tried else {
+            return;
+        };
+        tried.sharpest = tried.sharpest.max(seen);
+        if tried.sharpest < least && now.saturating_sub(tried.ended) >= NEVER_SHARP_MS {
+            tried.until = tried.until.min(now);
+        }
     }
 
     /// The picture is sharp.
