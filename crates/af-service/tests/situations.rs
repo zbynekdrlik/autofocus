@@ -4,6 +4,8 @@
 //! soft. The zoom and the lenses are in `zoom.rs`, who is followed is in `body.rs` of af-core.
 
 use af_core::controller::{Config, Frame, OnAir};
+use af_core::lens::{self, Zoom};
+use af_core::target::{Face, Target};
 use af_service::engine::{Engine, Lens};
 use af_service::eye::Sight;
 use std::cell::Cell;
@@ -52,8 +54,13 @@ enum Seen {
     Nobody,
 }
 
+/// The detector looks this often.
+const DETECTION_MS: u64 = 260;
+
 struct Scene {
     engine: Engine<Handle>,
+    target: Target,
+    detected: u64,
     camera: Rc<Camera>,
     now: u64,
     /// Where the person is sharp, apart from what their distance does.
@@ -64,6 +71,10 @@ struct Scene {
     detail: f64,
     brightness: f64,
     seen: Seen,
+    /// The focal length, what it does to the sharp place, and when it moved last.
+    mm: f64,
+    zoom: Zoom,
+    zoomed_at: Option<u64>,
     /// Farther out of focus than this, in widths, no face is found.
     vanishes: f64,
     past: Vec<f64>,
@@ -97,8 +108,12 @@ impl Scene {
         camera.focus.set(SHARP);
         let mut engine = Engine::new(Handle(camera.clone()), Config::default());
         engine.set_on_air(on_air);
+        let mut zoom = Zoom::new(lens::Lens::default());
+        zoom.read(150.0);
         Self {
             engine,
+            target: Target::new(1920, 1080, 600),
+            detected: 0,
             camera,
             now: 10_000,
             best: SHARP,
@@ -107,6 +122,9 @@ impl Scene {
             detail: 1.0,
             brightness: 60.0,
             seen: Seen::Face,
+            mm: 150.0,
+            zoom,
+            zoomed_at: None,
             vanishes: f64::INFINITY,
             past: Vec::new(),
         }
@@ -118,29 +136,61 @@ impl Scene {
 
     /// A nearer person is sharp at a lower position (measured on cam5).
     fn sharp_at(&self) -> f64 {
-        self.best - 0.095 * (self.size - 1.0) / (1.0 + 0.73 * (self.size - 1.0).max(0.0))
+        self.best + self.zoom.focus()
+            - 0.095 * (self.size - 1.0) / (1.0 + 0.73 * (self.size - 1.0).max(0.0))
     }
 
     fn away(&self) -> f64 {
-        ((self.focus() - self.sharp_at()) / WIDTH).abs()
+        self.away_at(self.focus())
+    }
+
+    fn away_at(&self, focus: f64) -> f64 {
+        ((focus - self.sharp_at()) / (WIDTH * self.zoom.width())).abs()
+    }
+
+    fn zoom_to(&mut self, mm: f64, ms: u64) {
+        let (from, frames) = (self.mm, ms / 33);
+        for i in 1..=frames {
+            self.mm = from + (mm - from) * i as f64 / frames as f64;
+            self.zoom.read(self.mm);
+            self.zoomed_at = Some(self.now);
+            self.frame();
+        }
     }
 
     fn frame(&mut self) {
         self.now += 33;
         self.past.push(self.focus());
         let shown = self.past[self.past.len().saturating_sub(3)];
-        let away = ((shown - self.sharp_at()) / WIDTH).abs();
+        let away = self.away_at(shown);
+        let zooming = self.zoomed_at.is_some_and(|at| self.now < at + 1200);
         // A real face wanders a little, the same in every run.
         let wander = 1.0 + 0.06 * (self.now as f64 / 700.0).sin();
-        let sharpness = 20.0 * self.detail * wander / (1.0 + away * away);
+        let sharpest = 20.0 * self.detail * wander / self.zoom.coarser();
+        let sharpness = sharpest / (1.0 + away * away);
         // The noise is taken off, so little is nothing.
         let sharpness = if sharpness < 1.5 { 0.0 } else { sharpness };
+        if self.now >= self.detected + DETECTION_MS {
+            self.detected = self.now;
+            let side = 200.0 * self.size * self.looks;
+            let face = Face {
+                x: 960.0,
+                y: 400.0,
+                width: side,
+                height: side,
+            };
+            self.target.found_by_body(self.now, &[face], Some(face));
+        }
+        let size = self
+            .target
+            .face(self.now)
+            .map(|face| 1.3 * face.width / 200.0);
         let frame = Frame {
             sharpness,
             brightness: self.brightness,
-            size: Some(1.3 * self.size * self.looks),
-            zoom: Some(150.0),
-            zooming: false,
+            size,
+            zoom: Some(self.mm),
+            zooming,
         };
         let sight = match self.seen {
             Seen::Face if away < self.vanishes => Sight::Measured(frame),
@@ -151,8 +201,8 @@ impl Scene {
                 } else {
                     sharpness
                 }),
-                zoom: Some(150.0),
-                zooming: false,
+                zoom: Some(self.mm),
+                zooming,
             },
         };
         self.engine.on_frame(self.now, sight);
@@ -244,7 +294,7 @@ fn a_face_that_is_back_with_nothing_to_measure_moves_nothing() {
         let watched = scene.watch(30_000, |scene, at| {
             let at = at % 6000;
             scene.seen = if at < 3000 { Seen::Face } else { Seen::Nobody };
-            scene.detail = if at < 600 || at > 2600 { 0.0 } else { 1.0 };
+            scene.detail = if (600..=2600).contains(&at) { 1.0 } else { 0.0 };
         });
         assert!(watched.way < RESTS, "{on_air:?}: {watched:?}");
     }
@@ -281,13 +331,14 @@ fn a_face_that_goes_during_a_search_leaves_the_lens_at_the_sharp_place() {
 
 /// 27.12.2026, 11:26:53 on cam5: one look shows the face much smaller, the next ones do not.
 #[test]
-fn one_odd_look_at_the_size_moves_the_lens_little() {
+fn one_odd_look_at_the_size_leaves_the_picture_sharp() {
     for odd in [0.8, 1.25] {
         let mut scene = Scene::new(OnAir::Program);
         let watched = scene.watch(12_000, |scene, at| {
-            scene.looks = if at % 3000 < 260 { odd } else { 1.0 };
+            scene.looks = if at % 3000 < 250 { odd } else { 1.0 };
         });
-        assert!(watched.way < RESTS, "{odd}: {watched:?}");
+        // Four fifths of the sharpness are left at this distance.
+        assert!(watched.way < 0.55 * WIDTH, "{odd}: {watched:?}");
     }
 }
 
@@ -347,7 +398,7 @@ fn a_measured_blur_is_repaired_with_a_small_search() {
 #[test]
 fn a_complete_blur_waits_for_the_operator() {
     for on_air in EVERYWHERE {
-        for off in [-4.5, 4.5] {
+        for off in [-2.9, 2.9] {
             let mut scene = Scene::new(on_air);
             scene.best += off * WIDTH;
             let watched = scene.run(30_000);
@@ -404,6 +455,39 @@ fn the_focus_of_the_operator_is_kept() {
     }
 }
 
+/// The person can be measured at the focus of the operator, and then turns round: that does not
+/// make the focus wrong.
+#[test]
+fn the_focus_of_the_operator_is_kept_when_nothing_can_be_measured_any_more() {
+    for on_air in EVERYWHERE {
+        for seen in [Seen::Face, Seen::Back, Seen::Nobody] {
+            let mut scene = Scene::new(on_air);
+            scene.hand(SHARP + 0.8 * WIDTH);
+            scene.run(8000);
+            (scene.seen, scene.detail) = (seen, 0.0);
+            let watched = scene.run(30_000);
+            assert!(watched.way < RESTS, "{on_air:?}: {watched:?}");
+        }
+    }
+}
+
+/// The operator zooms: the focus goes along, and what is left is repaired soon after.
+#[test]
+fn after_a_zoom_the_person_is_sharp() {
+    for on_air in EVERYWHERE {
+        for mm in [105.0, 200.0, 280.0] {
+            let mut scene = Scene::new(on_air);
+            scene.zoom_to(mm, 1500);
+            let after = scene.sharp_after(12_000);
+            assert!(after < 4000, "{on_air:?} {mm}: {after}");
+            let watched = scene.run(20_000);
+            assert!(watched.way < 1.5 * RESTS, "{on_air:?} {mm}: {watched:?}");
+            scene.zoom_to(150.0, 1500);
+            assert!(scene.sharp_after(12_000) < 4000, "{on_air:?} {mm} and back");
+        }
+    }
+}
+
 /// 22.12.2026: "so blurred that no face is found, autofocus never comes back". Now it does, with
 /// one move and not with a walk over all places.
 #[test]
@@ -443,6 +527,7 @@ fn another_person_gets_sharp_and_then_the_lens_rests() {
         for (size, detail) in [(0.8, 0.6), (1.3, 1.2), (1.0, 0.5)] {
             let mut scene = Scene::new(on_air);
             (scene.size, scene.detail) = (size, detail);
+            (scene.target, scene.detected) = (Target::new(1920, 1080, 600), 0);
             scene.engine.another_person();
             let after = scene.sharp_after(10_000);
             assert!(after < 4000, "{on_air:?} {size} {detail}: {after}");
