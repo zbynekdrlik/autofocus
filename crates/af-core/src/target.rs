@@ -61,6 +61,17 @@ fn size_ratio(a: &Face, b: &Face) -> f64 {
     ratio.max(1.0 / ratio)
 }
 
+/// `new` with its size on the way from the `old` one. With the sizes as they are found the lens
+/// moved 42 times a minute on the walks of 20.12.2026 and swung back 18 times, instead of 22 and 3.
+fn smooth(old: Face, new: Face) -> Face {
+    let size = |old: f64, new: f64| old + SIZE_WEIGHT * (new - old);
+    Face {
+        width: size(old.width, new.width),
+        height: size(old.height, new.height),
+        ..new
+    }
+}
+
 impl Target {
     /// For pictures of `width` x `height`. A face is kept for `keep_ms` after it was last seen.
     pub fn new(width: usize, height: usize, keep_ms: u64) -> Self {
@@ -118,13 +129,7 @@ impl Target {
             return;
         };
         if new.distance(x, y) <= NEAR * old.width {
-            let size = |old: f64, new: f64| old + SIZE_WEIGHT * (new - old);
-            let face = Face {
-                width: size(old.width, new.width),
-                height: size(old.height, new.height),
-                ..new
-            };
-            self.follow(now, new, face);
+            self.follow(now, new, smooth(old, new));
         }
     }
 
@@ -135,7 +140,10 @@ impl Target {
         self.seen_at = now;
         self.followed = None;
         if let Some(face) = mine {
-            self.follow(now, face, face);
+            let old = self
+                .last
+                .filter(|(seen, _)| now.saturating_sub(*seen) <= LOYAL_MS);
+            self.follow(now, face, old.map_or(face, |(_, old)| smooth(old, face)));
         }
     }
 
@@ -378,6 +386,26 @@ mod tests {
         };
         t.found(200, &[big], 960.0, 540.0);
         assert_eq!(t.region(200).unwrap().width, 165);
+    }
+
+    #[test]
+    fn the_size_follows_as_slowly_when_the_body_is_known() {
+        // cam5, 27.12.2026, 11:26:53: one look at 144 instead of 184 pixels.
+        let mut t = target();
+        let usual = face(1000.0, 300.0);
+        t.found_by_body(0, &[usual], Some(usual));
+        let odd = Face {
+            width: 156.0,
+            x: 1100.0,
+            ..usual
+        };
+        t.found_by_body(260, &[odd], Some(odd));
+        let seen = t.face(260).unwrap();
+        assert_eq!((seen.x, seen.width.round()), (1100.0, 185.0));
+        assert_eq!(t.faces(260).1, Some(0));
+        // After a long time away the old size says nothing.
+        t.found_by_body(4000, &[odd], Some(odd));
+        assert_eq!(t.face(4000).unwrap().width, 156.0);
     }
 
     #[test]

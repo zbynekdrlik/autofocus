@@ -40,6 +40,7 @@ impl Pilot {
         // The zoom may have moved while it was off, and nobody knows from where.
         self.guide.forget_zoom();
         self.take_over(focus);
+        self.guide.ask();
     }
 
     /// The operator chose this focus position.
@@ -140,7 +141,7 @@ impl Pilot {
 
     /// The operator wants the same person looked at again.
     pub fn look_again(&mut self) {
-        self.guide.look_again();
+        self.guide.another_person();
     }
 
     /// By how much the zoom makes the detail of a face coarser.
