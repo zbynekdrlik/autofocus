@@ -1279,3 +1279,63 @@ fn when_the_light_returns_a_sharp_place_is_not_left() {
         }
     }
 }
+
+/// The light goes up and down while somebody stands still. The focus changes only when the person
+/// moves, so a few tries are enough. Second review of 27.12.2026: 20 to 93 moves a minute.
+#[test]
+fn a_light_that_changes_slowly_moves_little() {
+    for on_air in EVERYWHERE {
+        for depth in [0.5, 0.7, 0.9] {
+            for period in [1500.0, 4000.0, 8000.0, 15_000.0] {
+                let mut scene = Scene::new(on_air);
+                let watched = scene.watch(120_000, |scene, at| {
+                    let turn = at as f64 / period * std::f64::consts::TAU;
+                    scene.detail = 1.0 - depth * (0.5 - 0.5 * turn.cos());
+                });
+                let case = format!("{on_air:?} {depth} every {period}: {watched:?}");
+                assert!(watched.moves <= 40, "{case}");
+                assert!(watched.soft < 3000, "{case}");
+            }
+        }
+    }
+}
+
+/// The other side of it: what the light did is forgotten when the picture was sharp for a while.
+#[test]
+fn a_blur_after_changing_light_is_still_repaired() {
+    for on_air in EVERYWHERE {
+        for off in [-1.6, 1.6] {
+            let mut scene = Scene::new(on_air);
+            scene.watch(60_000, |scene, at| {
+                let turn = at as f64 / 8000.0 * std::f64::consts::TAU;
+                scene.detail = 1.0 - 0.7 * (0.5 - 0.5 * turn.cos());
+            });
+            scene.detail = 1.0;
+            scene.run(25_000);
+            scene.best += off * WIDTH;
+            let after = scene.sharp_after(20_000);
+            assert!(after < 10_000, "{on_air:?} {off}: {after}");
+        }
+    }
+}
+
+/// Switched on, and at once the relay is away for a moment: the operator still wants the person
+/// sharp. Second review of 27.12.2026: equally blurred a minute later.
+#[test]
+fn a_short_break_right_after_switching_on_does_not_lose_the_search() {
+    for on_air in EVERYWHERE {
+        for off in [-3.3, 3.0, 3.3, 4.0] {
+            for cut in [100, 400, 700, 1000, 1300, 1600] {
+                let mut scene = Scene::off(on_air);
+                scene.camera.focus.set(SHARP + off * WIDTH);
+                scene.switch(true);
+                scene.run(cut);
+                scene.camera.silent.set(true);
+                scene.run(1500);
+                scene.camera.silent.set(false);
+                let after = scene.sharp_after(20_000);
+                assert!(after < 12_000, "{on_air:?} {off} {cut}: {after}");
+            }
+        }
+    }
+}

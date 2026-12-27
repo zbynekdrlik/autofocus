@@ -36,6 +36,8 @@ struct World {
     blank: AtomicBool,
     /// The button is pressed, and there is nobody else.
     again: AtomicBool,
+    /// How often the source heard that nobody who is gone has to be waited for.
+    begun: AtomicUsize,
     config: Mutex<Option<Config>>,
 }
 
@@ -61,6 +63,10 @@ impl Frames for Source {
 
     fn look_again(&mut self) -> bool {
         self.0.again.swap(false, Ordering::SeqCst)
+    }
+
+    fn switched_on(&mut self) {
+        self.0.begun.fetch_add(1, Ordering::SeqCst);
     }
 
     fn next(&mut self, config: &Config) -> Result<(u64, Option<Sight>), String> {
@@ -152,6 +158,10 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
         wanted.state = PowerState::On;
         service.want(wanted);
         until("holding", || activity() == Activity::Holding);
+        // The source was opened after the switch and has to hear of it too: it may know somebody
+        // from before.
+        let begun = || world.begun.load(Ordering::SeqCst);
+        assert_eq!(begun(), 1);
 
         wanted.config.area.x = 100;
         service.want(wanted);
@@ -170,6 +180,7 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
         assert_eq!(activity(), Activity::Waiting);
         world.no_picture.store(false, Ordering::SeqCst);
         until("holding again", || activity() == Activity::Holding);
+        assert_eq!(begun(), 1, "a break is no new beginning");
 
         // As long as the button chooses somebody else, nobody knows what a hundred percent is.
         world.sized.store(true, Ordering::SeqCst);
@@ -184,6 +195,7 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
         service.want(wanted);
         until("off", || activity() == Activity::Off);
         until("source closed", || world.open.load(Ordering::SeqCst) == 0);
+        assert_eq!(begun(), 2, "let go on purpose, so nobody is waited for");
 
         // Somebody has the panels on the screen: it measures, but it stays off.
         service.watch();
