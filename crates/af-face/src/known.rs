@@ -29,9 +29,13 @@ const BRIGHT: f32 = 120.0;
 const CONTRAST: f32 = 50.0;
 /// Only such a look shows what somebody looks like: surely a face, the nose at most this part of the
 /// distance of the eyes beside their middle, and this much difference from pixel to pixel.
+/// In a soft face the even contrast raises that too, so it has to be this part of the difference
+/// over 8 pixels, which a blur leaves: 0.19 to 0.33 in sharp faces of 27.12.2026, at most 0.16 after
+/// a blur of 4 pixels.
 const SURE: f32 = 0.85;
 const FRONT: f32 = 0.3;
 const SHARP: f32 = 4.0;
+const FINE: f32 = 0.175;
 /// Turned up to here a sharp face still resembles its own looks as often, and nobody else.
 const TURNED: f32 = 0.6;
 
@@ -138,7 +142,9 @@ impl Cut {
 
     /// Whole, surely a face and sharp.
     fn shows(&self, face: &[f32]) -> bool {
-        self.whole && self.found.score >= SURE && detail(face) > SHARP
+        let fine = detail(face, 1);
+        let sharp = fine > SHARP && fine > FINE * detail(face, 8);
+        self.whole && self.found.score >= SURE && sharp
     }
 
     /// The mean around a point of the picture, over a square of `step` pixels.
@@ -193,15 +199,15 @@ impl Cut {
     }
 }
 
-/// The mean difference of neighbours.
-fn detail(face: &[f32]) -> f32 {
-    let columns = COLUMNS.start..COLUMNS.end - 1;
+/// The mean difference of two pixels so far apart in a row.
+fn detail(face: &[f32], apart: usize) -> f32 {
+    let columns = COLUMNS.start..COLUMNS.end - apart;
     let count = (ROWS.len() * columns.len()) as f32;
     let row = |y: usize| {
         let at = move |x: usize| y * SIDE + x;
         columns
             .clone()
-            .map(move |x| (face[at(x + 1)] - face[at(x)]).abs())
+            .map(move |x| (face[at(x + apart)] - face[at(x)]).abs())
     };
     ROWS.flat_map(row).sum::<f32>() / count
 }
