@@ -7,6 +7,7 @@
 use af_core::body::Look;
 use af_core::controller::{Config, Frame, OnAir};
 use af_core::lens::{self, Zoom};
+use af_core::memory::{Portrait, Print};
 use af_core::target::Face;
 use af_service::engine::{Engine, Lens};
 use af_service::eye::Sight;
@@ -81,6 +82,13 @@ struct Person {
     looks: f64,
     detail: f64,
     seen: Seen,
+    /// This part of the looks misses the face, and how wide the body looks (sideways less).
+    missed: f64,
+    wide: f64,
+    /// How much of the face shows who it is: 1 from the front, 0.4 in profile.
+    shows: f64,
+    /// How much they resemble the first person: 0.5 is a brother or sister.
+    kin: f64,
 }
 
 impl Person {
@@ -105,7 +113,7 @@ impl Person {
         let height = 6.9 * face.width;
         Face {
             y: face.y - 0.9 * face.width + height / 2.0,
-            width: 4.3 * face.width,
+            width: 4.3 * self.wide * face.width,
             height,
             ..face
         }
@@ -131,6 +139,9 @@ struct Scene {
     /// Farther out of focus than this, in widths, nobody is found.
     vanishes: f64,
     past: Vec<f64>,
+    chance: u64,
+    /// The face that is looked at, whose it is, and when the answer is there.
+    looks_at: Option<(u32, Option<Portrait>, u64)>,
 }
 
 impl Deref for Scene {
@@ -168,8 +179,15 @@ fn person(x: f64, clothes: Look) -> Person {
         looks: 1.0,
         detail: 1.0,
         seen: Seen::Face,
+        missed: 0.0,
+        wide: 1.0,
+        shows: 1.0,
+        kin: 0.0,
     }
 }
+
+/// The face of a person takes this long to be looked at: 0.31 s on an N100, and the picture.
+const LOOK_MS: u64 = 400;
 
 impl Scene {
     fn new(on_air: OnAir) -> Self {
@@ -206,6 +224,8 @@ impl Scene {
             zoomed_at: None,
             vanishes: f64::INFINITY,
             past: Vec::new(),
+            chance: 7,
+            looks_at: None,
         }
     }
 
@@ -254,6 +274,51 @@ impl Scene {
         self.engine.set_on(on);
         if on {
             self.who.switched_on(self.now);
+        } else {
+            self.who.switched_off();
+        }
+    }
+
+    /// The next number by chance, `0..1`, the same ones in every run.
+    fn chance(&mut self) -> f64 {
+        self.chance ^= self.chance << 13;
+        self.chance ^= self.chance >> 7;
+        self.chance ^= self.chance << 17;
+        (self.chance >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    /// What a look at this person's face says: more or less of who they are, and something else
+    /// every time. Out of focus and in the dark it says little.
+    fn portrait(&mut self, who: usize) -> Portrait {
+        let person = self.people[who];
+        let away = self.away_from(&person, self.shown());
+        let clear = away < 1.0 && person.detail > 0.3 && self.brightness > 35.0;
+        let shows = 0.87 * person.shows * if clear { 1.0 } else { 0.25 };
+        let mut print: Print = [0.0; 128];
+        print[who] = (shows * (1.0 - person.kin * person.kin).sqrt()) as f32;
+        print[0] += (shows * person.kin) as f32;
+        for value in &mut print[64..] {
+            *value = (self.chance() - 0.5) as f32;
+        }
+        let rest = (1.0 - shows * shows).sqrt() as f32;
+        let length = print[64..].iter().map(|v| v * v).sum::<f32>().sqrt();
+        print[64..].iter_mut().for_each(|v| *v *= rest / length);
+        Portrait {
+            print,
+            good: clear && person.shows > 0.8,
+        }
+    }
+
+    /// The recogniser: one face at a time, and the answer comes later.
+    fn look_closely(&mut self) {
+        if let Some((track, portrait, _)) = self.looks_at.take_if(|l| l.2 <= self.now) {
+            self.who.told(self.now, track, portrait);
+        }
+        if self.looks_at.is_none()
+            && let Some((track, face)) = self.who.wants(self.now)
+        {
+            let portrait = self.at(&face).map(|who| self.portrait(who));
+            self.looks_at = Some((track, portrait, self.now + LOOK_MS));
         }
     }
 
@@ -261,13 +326,16 @@ impl Scene {
         self.detected = self.now;
         let by = self.mm / 150.0;
         let shown = self.shown();
+        let missed: Vec<bool> = (0..self.people.len())
+            .map(|i| self.people[i].missed > 0.0 && self.chance() < self.people[i].missed)
+            .collect();
         let found = |p: &&Person| self.away_from(p, shown) < self.vanishes;
         let faces: Vec<Face> = self
             .people
             .iter()
-            .filter(found)
-            .filter(|p| p.seen == Seen::Face)
-            .map(|p| {
+            .zip(&missed)
+            .filter(|(p, missed)| found(p) && !**missed && p.seen == Seen::Face)
+            .map(|(p, _)| {
                 let face = p.face(by);
                 Face {
                     width: face.width * p.looks,
@@ -294,6 +362,16 @@ impl Scene {
         }
     }
 
+    /// Who is followed in each picture of this time.
+    fn follows(&mut self, ms: u64, mut change: impl FnMut(&mut Self, u64)) -> Vec<Option<usize>> {
+        let look = |i| {
+            change(self, i * 33);
+            self.frame();
+            self.followed()
+        };
+        (0..ms / 33).map(look).collect()
+    }
+
     /// The focus that the picture of now was taken with.
     fn shown(&self) -> f64 {
         let past = &self.past;
@@ -318,6 +396,7 @@ impl Scene {
         if self.now >= self.detected + DETECTION_MS {
             self.detect();
         }
+        self.look_closely();
         let (now, zooming) = (
             self.now,
             self.zoomed_at.is_some_and(|at| self.now < at + 1200),
@@ -1367,6 +1446,262 @@ fn a_short_break_right_after_switching_on_does_not_lose_the_search() {
                 scene.camera.silent.set(false);
                 let after = scene.sharp_after(20_000);
                 assert!(after < 12_000, "{on_air:?} {off} {cut}: {after}");
+            }
+        }
+    }
+}
+
+/// How long somebody else was followed, in milliseconds: the longest time.
+fn wrong(followed: &[Option<usize>]) -> u64 {
+    let (mut longest, mut now) = (0, 0);
+    for who in followed {
+        now = if who.is_some_and(|who| who != 0) {
+            now + 33
+        } else {
+            0
+        };
+        longest = longest.max(now);
+    }
+    longest
+}
+
+/// The part of the pictures in which the first person was followed.
+fn held(followed: &[Option<usize>]) -> f64 {
+    followed.iter().filter(|who| **who == Some(0)).count() as f64 / followed.len() as f64
+}
+
+/// Second review of 27.12.2026: two people stand beside each other, and faces are missed as on cam5.
+/// By place and size alone the other one was taken in 20 of 20 runs.
+#[test]
+fn side_by_side_nobody_is_mistaken() {
+    for apart in [1.2, 1.45, 1.8, 2.5] {
+        for missed in [0.1, 0.2, 0.3, 0.5] {
+            for clothes in [WHITE, DARK] {
+                let mut scene = Scene::new(OnAir::Program);
+                let mut other = person(960.0 + apart * 170.0, clothes);
+                (other.size, other.missed) = (1.1, missed);
+                scene.people.push(other);
+                scene.missed = missed;
+                let followed = scene.follows(120_000, |_, _| {});
+                let case = format!("{apart} apart, {missed} missed");
+                assert_eq!(wrong(&followed), 0, "{case}");
+                assert!(held(&followed) > 0.9, "{case}: {}", held(&followed));
+            }
+        }
+    }
+}
+
+/// Somebody walks past at the same height, in front of the speaker or behind.
+#[test]
+fn whoever_walks_past_is_not_followed() {
+    for on_air in [OnAir::Program, OnAir::Preview] {
+        for size in [0.8, 1.0, 1.3] {
+            for speed in [150.0, 300.0, 600.0] {
+                for missed in [0.0, 0.3] {
+                    let mut scene = Scene::new(on_air);
+                    let mut other = person(-200.0, WHITE);
+                    (other.size, other.missed) = (size, missed);
+                    scene.people.push(other);
+                    scene.missed = missed;
+                    let ms = (2300.0 / speed * 1000.0) as u64;
+                    let mut followed = scene.follows(ms, |scene, at| {
+                        scene.people[1].x = -200.0 + speed * at as f64 / 1000.0;
+                        // The nearer one hides the other.
+                        let near = (scene.people[1].x - 960.0).abs() < 110.0;
+                        let hidden = usize::from(size <= 1.0);
+                        for (i, person) in scene.people.iter_mut().enumerate() {
+                            let gone = near && i == hidden;
+                            person.seen = if gone { Seen::Nobody } else { Seen::Face };
+                        }
+                    });
+                    let case = format!("{on_air:?} {size} {speed} {missed}");
+                    let after = scene.follows(8000, |_, _| {});
+                    followed.extend(&after);
+                    assert!(wrong(&followed) <= 700, "{case}: {}", wrong(&followed));
+                    assert!(held(&after[90..]) > 0.95, "{case}: {}", held(&after[90..]));
+                    assert!(scene.away() < 0.6, "{case}: {}", scene.away());
+                }
+            }
+        }
+    }
+}
+
+/// The speaker is away for a while and comes back somewhere else: it is them, wherever that is.
+#[test]
+fn the_speaker_is_known_again_anywhere() {
+    for (x, y, size) in [
+        (960.0, 340.0, 1.0),
+        (1640.0, 340.0, 1.0),
+        (300.0, 480.0, 1.0),
+        (1100.0, 300.0, 1.5),
+        (900.0, 380.0, 0.65),
+    ] {
+        for (away, missed) in [(3000, 0.0), (8000, 0.3), (60_000, 0.5)] {
+            let mut scene = Scene::new(OnAir::Program);
+            scene.people.push(person(1300.0, WHITE));
+            scene.run(3000);
+            scene.seen = Seen::Nobody;
+            let followed = scene.follows(away, |_, _| {});
+            assert_eq!(wrong(&followed), 0, "{x} {y} {size} {away}");
+            (scene.x, scene.y, scene.size, scene.missed) = (x, y, size, missed);
+            scene.seen = Seen::Face;
+            scene.people[1].x = 100.0;
+            let followed = scene.follows(12_000, |_, _| {});
+            let first = followed.iter().position(|who| *who == Some(0));
+            let case = format!("{x} {y} {size} {away} {missed}: {first:?}");
+            assert!(first.is_some_and(|i| i * 33 < 3500), "{case}");
+            assert_eq!(wrong(&followed), 0, "{case}");
+        }
+    }
+}
+
+/// Second review: lost for a moment, taken again and then nearer, they were let go for good.
+#[test]
+fn the_speaker_may_come_nearer_after_a_gap() {
+    let mut scene = Scene::new(OnAir::Program);
+    scene.seen = Seen::Nobody;
+    scene.run(3000);
+    scene.seen = Seen::Face;
+    scene.run(1500);
+    let followed = scene.follows(15_000, |scene, at| {
+        scene.size = 1.0 + 0.05 * at as f64 / 1000.0;
+    });
+    assert!(held(&followed) > 0.95, "{}", held(&followed));
+    assert!(scene.away() < 0.6, "{}", scene.away());
+}
+
+/// Second review: sideways for a while, then away for 2 s, and never taken again.
+#[test]
+fn after_standing_sideways_the_speaker_is_known_again() {
+    for wide in [0.6, 0.8] {
+        let mut scene = Scene::new(OnAir::Program);
+        (scene.seen, scene.wide) = (Seen::Back, wide);
+        scene.run(6000);
+        scene.seen = Seen::Nobody;
+        scene.run(2000);
+        (scene.seen, scene.wide) = (Seen::Face, 1.0);
+        let followed = scene.follows(5000, |_, _| {});
+        assert!(held(&followed[60..]) > 0.95, "{wide}");
+        assert!(scene.away() < 0.6, "{wide}: {}", scene.away());
+    }
+}
+
+/// In profile nobody can be known. While it goes on without a gap it is the same person, also with
+/// somebody beside them; after a gap the lens rests until they look at the camera.
+#[test]
+fn in_profile_the_speaker_is_held_and_nobody_is_guessed() {
+    let mut scene = Scene::new(OnAir::Program);
+    scene.people.push(person(1400.0, WHITE));
+    scene.shows = 0.4;
+    let followed = scene.follows(30_000, |_, _| {});
+    assert!(held(&followed) > 0.95, "{}", held(&followed));
+    assert_eq!(wrong(&followed), 0);
+    scene.seen = Seen::Nobody;
+    scene.run(4000);
+    (scene.seen, scene.x) = (Seen::Face, 700.0);
+    let watched = scene.run(5000);
+    assert!(watched.way < RESTS, "{watched:?}");
+    assert_eq!(scene.followed(), None);
+    scene.shows = 1.0;
+    let followed = scene.follows(3000, |_, _| {});
+    assert_eq!(followed.last(), Some(&Some(0)));
+}
+
+/// Somebody who resembles the speaker, but not enough: unknown is not the speaker.
+#[test]
+fn somebody_alike_is_not_taken_for_the_speaker() {
+    let mut scene = Scene::new(OnAir::Program);
+    scene.seen = Seen::Nobody;
+    scene.run(3000);
+    let mut sister = person(1000.0, WHITE);
+    sister.kin = 0.45;
+    scene.people.push(sister);
+    let followed = scene.follows(60_000, |_, _| {});
+    assert_eq!(wrong(&followed), 0);
+    (scene.seen, scene.x) = (Seen::Face, 500.0);
+    let followed = scene.follows(4000, |_, _| {});
+    assert_eq!(followed.last(), Some(&Some(0)));
+}
+
+/// In the dark nobody can be known: the held one stays held, and nobody new is taken.
+#[test]
+fn in_the_dark_the_held_one_stays_and_nobody_new_is_taken() {
+    let mut scene = Scene::new(OnAir::Program);
+    scene.people.push(person(1400.0, WHITE));
+    scene.brightness = 25.0;
+    let followed = scene.follows(20_000, |_, _| {});
+    assert!(held(&followed) > 0.95 && wrong(&followed) == 0);
+    scene.seen = Seen::Nobody;
+    let followed = scene.follows(10_000, |scene, at| {
+        scene.people[1].x = 1400.0 - 440.0 * (at as f64 / 5000.0).min(1.0);
+    });
+    assert_eq!(wrong(&followed), 0);
+}
+
+/// Second review: a break in the pictures chose a new person. Somebody else is in the middle after it.
+#[test]
+fn after_a_break_of_the_pictures_it_is_the_same_person() {
+    for ms in [2500, 20_000] {
+        let mut scene = Scene::new(OnAir::Program);
+        scene.now += ms;
+        scene.x = 500.0;
+        scene.people.push(person(960.0, WHITE));
+        let followed = scene.follows(4000, |_, _| {});
+        assert_eq!(wrong(&followed), 0, "{ms}");
+        assert_eq!(followed.last(), Some(&Some(0)), "{ms}");
+    }
+}
+
+/// HFR goes over to another person, and from then on it is their face that is known.
+#[test]
+fn after_hfr_the_other_person_is_the_known_one() {
+    let mut scene = Scene::new(OnAir::Program);
+    scene.people.push(person(1400.0, WHITE));
+    scene.run(1000);
+    scene.press();
+    scene.run(8000);
+    assert_eq!(scene.followed(), Some(1));
+    scene.people.iter_mut().for_each(|p| p.seen = Seen::Nobody);
+    scene.run(4000);
+    // They have changed their places.
+    (scene.people[0].x, scene.people[1].x) = (1400.0, 960.0);
+    scene.people.iter_mut().for_each(|p| p.seen = Seen::Face);
+    let followed = scene.follows(4000, |_, _| {});
+    assert!(!followed.contains(&Some(0)), "the first one again");
+    assert_eq!(followed.last(), Some(&Some(1)));
+}
+
+/// Nobody's face is remembered after autofocus was switched off.
+#[test]
+fn switched_off_it_forgets_the_face() {
+    let mut scene = Scene::new(OnAir::Program);
+    scene.seen = Seen::Nobody;
+    scene.run(4000);
+    scene.switch(false);
+    scene.run(4000);
+    scene.people.push(person(1000.0, WHITE));
+    scene.switch(true);
+    scene.run(4000);
+    assert_eq!(scene.followed(), Some(1));
+    (scene.seen, scene.x) = (Seen::Face, 400.0);
+    let followed = scene.follows(4000, |_, _| {});
+    assert!(!followed.contains(&Some(0)), "the first one is still known");
+}
+
+/// Marked by the owner on 27.12.2026, 11:22:32: the face was missed for two seconds, and after it the
+/// lens made three test moves in front of a picture that was as sharp as before.
+#[test]
+fn a_short_miss_is_no_reason_for_a_test_move() {
+    for on_air in EVERYWHERE {
+        for seen in [Seen::Back, Seen::Nobody] {
+            for ms in [400, 1000, 2000, 3000] {
+                let mut scene = Scene::new(on_air);
+                scene.run(4000);
+                scene.seen = seen;
+                scene.run(ms);
+                scene.seen = Seen::Face;
+                let watched = scene.run(6000);
+                assert_eq!(watched.moves, 0, "{on_air:?} {seen:?} {ms}: {watched:?}");
             }
         }
     }

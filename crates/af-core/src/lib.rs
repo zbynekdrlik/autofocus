@@ -8,6 +8,7 @@ pub mod body;
 pub mod controller;
 pub mod guide;
 pub mod lens;
+pub mod memory;
 pub mod peak;
 pub mod sharpness;
 pub mod target;

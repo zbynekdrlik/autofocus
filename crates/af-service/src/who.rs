@@ -2,6 +2,7 @@
 //! pictures or detectors, so that the tests can ask it with any people.
 
 use af_core::body::{Body, Look};
+use af_core::memory::Portrait;
 use af_core::sharpness::Region;
 use af_core::target::{Face, Target};
 
@@ -154,6 +155,17 @@ impl Who {
     pub fn look_everywhere(&mut self) {
         self.rounds = 0;
     }
+
+    /// The face to look at more closely now, and the number to tell the answer with.
+    pub fn wants(&self, _now: u64) -> Option<(u32, Face)> {
+        None
+    }
+
+    /// The answer to [`Who::wants`]. `None`: the face could not be looked at.
+    pub fn told(&mut self, _now: u64, _track: u32, _portrait: Option<Portrait>) {}
+
+    /// Autofocus was switched off: nobody's face is remembered.
+    pub fn switched_off(&mut self) {}
 
     /// The faces seen lately from left to right, and which of them is followed.
     pub fn faces(&self, now: u64) -> (&[Face], Option<usize>) {
