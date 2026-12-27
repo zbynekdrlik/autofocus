@@ -653,6 +653,40 @@ mod tests {
     }
 
     #[test]
+    fn somebody_far_away_who_is_missed_hides_nobody() {
+        // Review of 27.12.2026: the preacher beside a neighbour was dropped after 1.5 s.
+        let mut body = Body::default();
+        let neighbour = (person(1500.0, 560.0), DARK);
+        let far = (person(100.0, 560.0), DARK);
+        body.tie(
+            0,
+            &face(1010.0),
+            &[(person(1000.0, 560.0), WHITE), neighbour, far],
+            None,
+        );
+        for i in 1..=16_u32 {
+            let (now, x) = (u64::from(i) * 260, 1000.0 - 25.0 * f64::from(i));
+            body.follow(now, &[(person(x, 560.0), WHITE), neighbour], None);
+            assert_eq!(body.head_in_sight(now).map(|h| h.x), Some(x), "{i}");
+        }
+    }
+
+    #[test]
+    fn the_face_of_a_neighbour_stays_a_strangers_after_a_while() {
+        // Review of 27.12.2026: looked away for 1.8 s and then taken for the preacher.
+        for unseen in [2, 6, 9, 12] {
+            let mut body = beside_somebody();
+            for i in 2..=unseen + 8 {
+                let people = [(person(1050.0, 560.0), DARK)];
+                body.follow(i * 260, &people, None);
+                let faces = [face(1500.0)];
+                let faces = if i < unseen { &[][..] } else { &faces[..] };
+                assert_eq!(body.mine(i * 260, faces, &people), None, "{unseen}: {i}");
+            }
+        }
+    }
+
+    #[test]
     fn nobody_is_hidden_for_ever() {
         let mut body = beside_somebody();
         let two = [(person(1050.0, 560.0), DARK), (person(1500.0, 560.0), DARK)];
