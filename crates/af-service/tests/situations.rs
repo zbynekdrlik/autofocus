@@ -72,6 +72,7 @@ const DARK: Look = [0.6, 0.3, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0];
 struct Person {
     /// Where the face is at 150 mm.
     x: f64,
+    y: f64,
     clothes: Look,
     /// Where they are sharp, apart from what their distance does.
     best: f64,
@@ -93,7 +94,7 @@ impl Person {
         let width = 170.0 * self.size * by;
         Face {
             x: 960.0 + (self.x - 960.0) * by,
-            y: 540.0 - 200.0 * by,
+            y: 540.0 + (self.y - 540.0) * by,
             width,
             height: 1.32 * width,
         }
@@ -160,6 +161,7 @@ struct Watched {
 fn person(x: f64, clothes: Look) -> Person {
     Person {
         x,
+        y: 340.0,
         clothes,
         best: SHARP,
         size: 1.0,
@@ -1110,6 +1112,100 @@ fn after_a_zoom_the_returning_person_is_known() {
             let after = scene.sharp_after(6000);
             assert_eq!(scene.followed(), Some(0), "{on_air:?} {mm} {x}");
             assert!(after < 3000, "{on_air:?} {mm} {x}: {after}");
+        }
+    }
+}
+
+/// 27.12.2026 on cam5, 12:34:54 to 12:35:18, from the log: seconds, place and size of the faces. The
+/// speaker (`true`) leaves the picture, somebody walks to the camera, and the speaker is back.
+const CAM5: [(f64, bool, [f64; 4]); 20] = [
+    (0.0, true, [566.0, 169.0, 173.0, 231.0]),
+    (1.0, true, [701.0, 150.0, 157.0, 209.0]),
+    (2.1, true, [1005.0, 118.0, 159.0, 207.0]),
+    (5.2, false, [738.0, 355.0, 191.0, 246.0]),
+    (6.3, false, [1091.0, 325.0, 195.0, 261.0]),
+    (7.3, false, [1414.0, 380.0, 200.0, 267.0]),
+    (8.3, false, [1221.0, 381.0, 247.0, 329.0]),
+    (9.3, false, [849.0, 418.0, 292.0, 378.0]),
+    (10.4, false, [1054.0, 588.0, 366.0, 480.0]),
+    (11.4, false, [1080.0, 406.0, 164.0, 210.0]),
+    (12.5, false, [448.0, 321.0, 149.0, 199.0]),
+    (17.3, true, [630.0, 138.0, 159.0, 220.0]),
+    (18.4, true, [632.0, 119.0, 147.0, 214.0]),
+    (19.4, true, [835.0, 200.0, 199.0, 259.0]),
+    (20.4, true, [942.0, 177.0, 196.0, 267.0]),
+    (21.5, true, [1013.0, 157.0, 198.0, 263.0]),
+    (22.5, true, [852.0, 160.0, 200.0, 261.0]),
+    (23.5, true, [791.0, 165.0, 193.0, 250.0]),
+    (24.6, true, [748.0, 163.0, 190.0, 257.0]),
+    (25.6, true, [898.0, 150.0, 199.0, 265.0]),
+];
+
+/// Marked by the owner: "somebody walked towards the camera and autofocus went over to them".
+#[test]
+fn on_cam5_the_one_who_walks_to_the_camera_is_not_taken_and_the_speaker_is_again() {
+    let mut who = Who::new(1920, 1080);
+    let (mut back_after, mut steps) = (None, 0);
+    for now in (0..25_600).step_by(260) {
+        let at = now as f64 / 1000.0;
+        let next = CAM5.iter().position(|s| s.0 > at).unwrap();
+        let (from, to) = (CAM5[next - 1], CAM5[next]);
+        // Between two samples of the same person they are on the way, else nobody is there.
+        let share = (at - from.0) / (to.0 - from.0);
+        let face = |[x, y, width, height]: [f64; 4]| Face {
+            x,
+            y,
+            width,
+            height,
+        };
+        let shown = if from.1 == to.1 && to.0 - from.0 < 2.0 {
+            let on = |i: usize| from.2[i] + share * (to.2[i] - from.2[i]);
+            vec![face([on(0), on(1), on(2), on(3)])]
+        } else {
+            Vec::new()
+        };
+        let nobody = || Ok::<_, ()>(Vec::new());
+        who.found(now, &shown, (960.0, 540.0), nobody).unwrap();
+        let taken = who.faces(now).1.is_some();
+        if from.1 && at > 17.0 {
+            if taken {
+                back_after.get_or_insert(at - 17.3);
+            }
+        } else if at > 2.1 {
+            assert!(!taken, "somebody else is taken at {at}: {shown:?}");
+            steps += 1;
+        }
+    }
+    assert!(steps > 40, "{steps}");
+    assert!(back_after.is_some_and(|s| s < 1.5), "{back_after:?}");
+}
+
+/// The same with bodies: the stranger has other clothes or the same, and grows from about the size
+/// of the speaker. They come at another height in the picture, or at the same one.
+#[test]
+fn somebody_who_walks_to_the_camera_is_not_followed_for_the_lost_speaker() {
+    for on_air in EVERYWHERE {
+        for (clothes, lower) in [(WHITE, 170.0), (DARK, 170.0), (DARK, 0.0)] {
+            let mut scene = Scene::new(on_air);
+            scene.seen = Seen::Nobody;
+            scene.run(3000);
+            scene.people.push(Person {
+                y: scene.y + lower,
+                size: 1.15,
+                ..person(1050.0, clothes)
+            });
+            let watched = scene.watch(6000, |scene, at| {
+                scene.people[1].size = 1.15 * 1.17_f64.powf(at as f64 / 1000.0);
+                let who = scene.followed();
+                assert!(who.is_none(), "{on_air:?} {lower}: {who:?} at {at}");
+            });
+            assert!(watched.way < RESTS, "{on_air:?} {lower}: {watched:?}");
+            scene.people.truncate(1);
+            // The camera has turned meanwhile.
+            (scene.seen, scene.x) = (Seen::Face, 960.0 - 300.0);
+            let after = scene.sharp_after(6000);
+            assert_eq!(scene.followed(), Some(0), "{on_air:?} {lower}");
+            assert!(after < 2000, "{on_air:?} {lower}: {after}");
         }
     }
 }
