@@ -2719,3 +2719,95 @@ fn after_a_search_in_vain_it_searches_when_the_operator_asks_or_nobody_sees_it()
         assert!(most > 2.0, "{name}: {most:.2} widths");
     }
 }
+
+/// On air the lens is on a test place of a search. Returns also the sharp place.
+fn in_the_middle_of_a_search(why: fn(&mut Rig)) -> (Rig, f64) {
+    let mut rig = soft(OnAir::Program, 1.0);
+    let sharp = rig.lens.get();
+    why(&mut rig);
+    let until = rig.now + 9000;
+    while (rig.lens.get() - sharp).abs() < 1.5 * rig.width() {
+        rig.frame();
+        assert!(rig.now < until, "it never searches");
+    }
+    (rig, sharp)
+}
+
+#[test]
+fn on_air_the_lens_does_not_stay_on_a_test_place_when_the_face_goes() {
+    // cam5, 27.12.2026, 11:24:38 (#1).
+    let whys: [fn(&mut Rig); 2] = [
+        |rig| rig.detail = 0.0,
+        |rig| {
+            rig.detail = 0.0;
+            rig.engine.another_person();
+        },
+    ];
+    for (i, why) in whys.into_iter().enumerate() {
+        let (mut rig, sharp) = in_the_middle_of_a_search(why);
+        rig.face = false;
+        rig.run(300);
+        for _ in 0..150 {
+            rig.frame();
+            let off = (rig.lens.get() - sharp).abs() / rig.width();
+            assert!(off < 0.5, "{i}: {off:.2} widths from the sharp place");
+        }
+        // The face is back and sharp there.
+        (rig.face, rig.detail) = (true, 1.0);
+        rig.run(8000);
+        assert!(rig.away() < 0.5, "{i}: {:.2} away", rig.away());
+    }
+}
+
+#[test]
+fn on_air_a_face_that_comes_back_with_nothing_to_measure_starts_no_search() {
+    // cam5, 27.12.2026, 11:24:29 and 11:24:37 (#1).
+    for looks in [1, 2] {
+        let mut rig = soft(OnAir::Program, 1.0);
+        let sharp = rig.lens.get();
+        for round in 0..6 {
+            // The face walks away: its old place is still measured, then there is no face.
+            rig.detail = 0.0;
+            for (face, ms) in [(true, 600), (false, 3000), (true, 260 * looks)] {
+                rig.face = face;
+                rig.run(ms);
+            }
+            rig.detail = 1.0;
+            for _ in 0..30 {
+                rig.frame();
+                let off = (rig.lens.get() - sharp).abs() / rig.width();
+                assert!(off < 0.5, "{looks} looks, round {round}: {off:.2} widths");
+            }
+        }
+    }
+}
+
+#[test]
+fn on_air_a_blur_is_repaired_although_the_face_went_during_the_search() {
+    for off in [-2.0, -1.3, 1.3, 2.0] {
+        let mut rig = soft(OnAir::Program, 1.0);
+        rig.offset += off * rig.width();
+        let from = rig.lens.get();
+        while (rig.lens.get() - from).abs() < 0.7 * rig.width() {
+            rig.frame();
+            assert!(rig.now < 60_000, "{off}: it never searches");
+        }
+        rig.face = false;
+        rig.run(1000);
+        rig.face = true;
+        rig.run(12_000);
+        assert!(rig.away() < 0.6, "{off}: {:.2} away", rig.away());
+    }
+}
+
+#[test]
+fn resting_after_a_search_in_vain_a_face_that_comes_and_goes_moves_nothing() {
+    let (mut rig, _) = nothing_to_measure(OnAir::Program);
+    let from = rig.lens.get();
+    for i in 0..20 {
+        rig.face = i % 2 == 1;
+        let (most, _) = wanders(&mut rig, 2700);
+        let off = (rig.lens.get() - from).abs() / rig.width();
+        assert!(most < 0.3 && off < 0.3, "{i}: {most:.2}, {off:.2} widths");
+    }
+}
