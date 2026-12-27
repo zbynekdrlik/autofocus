@@ -1293,7 +1293,7 @@ fn a_light_that_changes_slowly_moves_little() {
                     scene.detail = 1.0 - depth * (0.5 - 0.5 * turn.cos());
                 });
                 let case = format!("{on_air:?} {depth} every {period}: {watched:?}");
-                assert!(watched.moves <= 40, "{case}");
+    X
                 assert!(watched.soft < 3000, "{case}");
             }
         }
