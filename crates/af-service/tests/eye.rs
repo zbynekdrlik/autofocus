@@ -323,3 +323,17 @@ fn the_button_finds_somebody_who_walks_and_waits_for_a_picture() {
     assert!(eye.another_person(), "nobody is told");
     assert!(!eye.another_person(), "told twice");
 }
+
+#[test]
+fn the_button_with_only_one_person_asks_to_look_again() {
+    let faces = Faces::default();
+    let (mut eye, mut photo) = (Eye::new(faces.clone()).unwrap(), photo());
+    let config = Config::default();
+    eye.look(0, &mut photo, &config).unwrap();
+    assert!(!eye.look_again());
+    faces.press();
+    eye.look(33, &mut photo, &config).unwrap();
+    assert!(!eye.another_person(), "there is only one");
+    assert!(eye.look_again(), "the press is lost");
+    assert!(!eye.look_again(), "told twice");
+}

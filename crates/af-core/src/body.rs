@@ -546,26 +546,18 @@ mod tests {
     }
 
     #[test]
-    fn behind_somebody_only_a_face_with_their_clothes_is_theirs() {
-        for (clothes, theirs) in [(WHITE, true), (DARK, false)] {
-            for body_found in [true, false] {
-                let mut body = beside_somebody();
-                let mut mine = None;
-                for i in 2..=8 {
-                    // Somebody stands where the preacher was, and there is a new face.
-                    let mut people = vec![(person(1050.0, 560.0), DARK)];
-                    if body_found {
-                        people.push((person(400.0, 560.0), clothes));
-                    }
-                    body.follow(i * 260, &people[..1], None);
-                    mine = mine.or(body.mine(i * 260, &[face(400.0)], &people));
-                }
-                assert_eq!(
-                    mine.is_some(),
-                    theirs && body_found,
-                    "{theirs} {body_found}"
-                );
+    fn a_new_face_is_theirs_unless_its_body_wears_other_clothes() {
+        for (body_there, theirs) in [(Some(WHITE), true), (Some(DARK), false), (None, true)] {
+            let mut body = beside_somebody();
+            let mut mine = None;
+            for i in 2..=6 {
+                // Somebody stands where the preacher was, and there is a new face.
+                let mut people = vec![(person(1050.0, 560.0), DARK)];
+                people.extend(body_there.map(|clothes| (person(400.0, 560.0), clothes)));
+                body.follow(i * 260, &people, None);
+                mine = mine.or(body.mine(i * 260, &[face(400.0)], &people));
             }
+            assert_eq!(mine.is_some(), theirs, "{body_there:?}");
         }
     }
 
@@ -595,6 +587,63 @@ mod tests {
             body.follow(i * 260, &people, None);
         }
         assert_eq!(body.head(60 * 260), None);
+    }
+
+    #[test]
+    fn somebody_who_stands_in_front_does_not_get_the_focus_by_a_jump() {
+        // cam5, 27.12.2026, 10:54: each time the face was missed, the box went to somebody whose
+        // head was 300 to 400 lower, and the lens with it (#1).
+        let low = |x: f64, width: f64| Face {
+            x,
+            y: 950.0,
+            width,
+            height: 900.0,
+        };
+        let others = [
+            ("lower", low(1000.0, 560.0), WHITE),
+            ("lower and beside", low(700.0, 560.0), WHITE),
+            ("lower, in other clothes", low(1100.0, 560.0), DARK),
+            ("far, in other clothes", person(500.0, 560.0), DARK),
+            ("far and bigger", person(500.0, 850.0), WHITE),
+            ("much bigger", person(1000.0, 1300.0), WHITE),
+        ];
+        for (name, other, clothes) in others {
+            for more in [false, true] {
+                let mut body = tied();
+                let mut people = vec![(other, clothes)];
+                if more {
+                    people.push((person(1800.0, 300.0), DARK));
+                }
+                for i in 1..=5 {
+                    body.follow(i * 260, &people, None);
+                    let head = body.head(i * 260).unwrap();
+                    assert_eq!((head.x, head.y), (1000.0, 267.0), "{name}, {more}, {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_face_near_the_last_one_wins_over_the_body() {
+        // Somebody alike was found instead, and the preacher walks on with the face to the camera.
+        let mut body = tied();
+        let other = [(person(760.0, 560.0), WHITE)];
+        body.follow(260, &other, None);
+        let mine = body.mine(260, &[face(1130.0)], &other);
+        assert_eq!(mine.map(|f| f.x), Some(1130.0));
+        // Not a face of another size, nor one that was there before.
+        let mut body = tied();
+        body.others(0, &[face(1130.0)]);
+        body.follow(260, &other, None);
+        assert_eq!(body.mine(260, &[face(1130.0)], &other), None);
+        let big = Face {
+            width: 230.0,
+            height: 300.0,
+            ..face(1130.0)
+        };
+        let mut body = tied();
+        body.follow(260, &other, None);
+        assert_eq!(body.mine(260, &[big], &other), None);
     }
 
     #[test]

@@ -111,6 +111,11 @@ impl Eye {
         std::mem::take(&mut self.another)
     }
 
+    /// Whether the button was pressed since the last call and nobody else could be chosen.
+    pub fn look_again(&mut self) -> bool {
+        false
+    }
+
     /// Measure the picture captured at `now`.
     pub fn look(
         &mut self,

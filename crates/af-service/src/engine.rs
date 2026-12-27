@@ -314,6 +314,9 @@ impl<L: Lens> Engine<L> {
         }
     }
 
+    /// The button was pressed, and there is nobody else: the operator wants this person sharp.
+    pub fn look_again(&mut self) {}
+
     /// Pictures come, but the box was too busy to read any for a while. That says nothing about the
     /// person, so the lens rests and nothing is forgotten.
     pub fn unread(&mut self, now: u64) {

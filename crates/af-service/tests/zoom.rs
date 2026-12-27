@@ -2635,3 +2635,86 @@ fn coming_to_preview_a_face_that_is_lost_in_the_blur_is_searched_at_once() {
         "{preview}, else {no}"
     );
 }
+
+/// On air a face shows nothing at any place (cam5, 27.12.2026, 10:47, #1), and one search is over.
+fn nothing_to_measure(on_air: OnAir) -> (Rig, f64) {
+    let mut rig = soft(on_air, 1.0);
+    let sharp = rig.lens.get();
+    rig.detail = 0.0;
+    let (most, _) = wanders(&mut rig, 9000);
+    assert!(most > 2.0, "{on_air:?}: {most:.2}, it never searched");
+    (rig, sharp)
+}
+
+#[test]
+fn on_air_one_search_in_vain_is_enough() {
+    let (mut rig, sharp) = nothing_to_measure(OnAir::Program);
+    let back = (rig.lens.get() - sharp).abs() / rig.width();
+    assert!(back < 0.5, "{back:.2} widths from the last sharp place");
+    let (most, _) = wanders(&mut rig, 60_000);
+    assert!(most < 0.3, "{most:.2} widths");
+    // Nor does it look around when the face goes too.
+    rig.face = false;
+    let (most, _) = wanders(&mut rig, 60_000);
+    assert!(most < 0.3, "{most:.2} widths without a face");
+}
+
+#[test]
+fn on_air_one_search_in_vain_for_another_person_is_enough() {
+    let mut rig = soft(OnAir::Program, 1.0);
+    let sharp = rig.lens.get();
+    rig.detail = 0.0;
+    rig.engine.another_person();
+    let (most, _) = wanders(&mut rig, 5000);
+    assert!(most > 2.0, "{most:.2}, it never searched");
+    let back = (rig.lens.get() - sharp).abs() / rig.width();
+    assert!(back < 0.5, "{back:.2} widths from the last sharp place");
+    let (most, _) = wanders(&mut rig, 60_000);
+    assert!(most < 0.3, "{most:.2} widths");
+}
+
+#[test]
+fn resting_after_a_search_in_vain_it_still_goes_with_the_person() {
+    let (mut rig, _) = nothing_to_measure(OnAir::Program);
+    for _ in 0..90 {
+        rig.nearer += 0.003;
+        rig.frame();
+    }
+    rig.run(1000);
+    assert!(rig.away() < 0.7, "{:.2} away", rig.away());
+}
+
+#[test]
+fn after_a_search_in_vain_it_gets_sharp_when_there_is_something_to_measure() {
+    for off in [-1.4, 0.0, 1.4] {
+        let (mut rig, _) = nothing_to_measure(OnAir::Program);
+        rig.run(20_000);
+        rig.offset += off * rig.width();
+        rig.detail = 1.0;
+        rig.run(8000);
+        assert!(rig.away() < 0.6, "{off}: {:.2} away", rig.away());
+    }
+}
+
+#[test]
+fn after_a_search_in_vain_it_searches_when_the_operator_asks_or_nobody_sees_it() {
+    let ways: [(&str, fn(&mut Rig)); 5] = [
+        ("another person", |rig| rig.engine.another_person()),
+        ("the same person", |rig| rig.engine.look_again()),
+        ("off and on", |rig| {
+            rig.engine.set_on(false);
+            rig.run(1000);
+            rig.engine.set_on(true);
+        }),
+        ("not on air", |rig| rig.engine.set_on_air(OnAir::No)),
+        ("in preview", |rig| rig.engine.set_on_air(OnAir::Preview)),
+    ];
+    for (name, ask) in ways {
+        let (mut rig, _) = nothing_to_measure(OnAir::Program);
+        let (most, _) = wanders(&mut rig, 20_000);
+        assert!(most < 0.3, "{name}: {most:.2} widths before");
+        ask(&mut rig);
+        let (most, _) = wanders(&mut rig, 20_000);
+        assert!(most > 2.0, "{name}: {most:.2} widths");
+    }
+}
