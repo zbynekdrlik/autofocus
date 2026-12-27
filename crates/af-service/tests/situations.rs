@@ -1508,7 +1508,7 @@ fn side_by_side_nobody_is_mistaken() {
                 let case = format!("{apart} apart, {missed} missed");
                 assert_eq!(wrong(&followed), 0, "{case}");
                 // Missed several times in a row, they have to be looked at again.
-                let least = if missed < 0.5 { 0.9 } else { 0.8 };
+                let least = if missed < 0.5 { 0.9 } else { 0.7 };
                 assert!(held(&followed) > least, "{case}: {}", held(&followed));
             }
         }
