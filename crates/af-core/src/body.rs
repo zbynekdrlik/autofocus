@@ -627,7 +627,8 @@ mod tests {
 
     #[test]
     fn a_new_face_is_theirs_unless_its_body_wears_other_clothes() {
-        for (body_there, theirs) in [(Some(WHITE), true), (Some(DARK), false), (None, true)] {
+        // Without a body it can be the one who stood beside them: not sure, so nobody.
+        for (body_there, theirs) in [(Some(WHITE), true), (Some(DARK), false), (None, false)] {
             let mut body = beside_somebody();
             let mut mine = None;
             for i in 2..=6 {

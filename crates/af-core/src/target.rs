@@ -264,15 +264,19 @@ mod tests {
     }
 
     #[test]
-    fn it_takes_another_person_only_when_the_first_is_gone_for_long() {
+    fn only_the_operator_takes_another_person_when_the_first_is_gone() {
         let mut t = target();
         t.found(0, &[face(400.0, 300.0)], 400.0, 300.0);
         t.found(200, &[face(1500.0, 300.0)], 400.0, 300.0);
         assert_eq!(middle(&t, 200), Some((400, 300)));
         t.found(600, &[face(1500.0, 300.0)], 400.0, 300.0);
         assert_eq!(middle(&t, 600), None);
-        t.found(3001, &[face(1500.0, 300.0)], 400.0, 300.0);
-        assert_eq!(middle(&t, 3001), Some((1500, 300)));
+        for now in (800..60_000).step_by(200) {
+            t.found(now, &[face(1500.0, 300.0)], 400.0, 300.0);
+            assert_eq!(middle(&t, now), None, "{now}");
+        }
+        assert!(t.next(60_000));
+        assert_eq!(middle(&t, 60_000), Some((1500, 300)));
     }
 
     #[test]
@@ -296,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_face_that_is_gone_gives_way_to_the_own_choice() {
+    fn a_picked_face_that_is_gone_is_waited_for() {
         let mut t = target();
         let (left, right) = (face(900.0, 300.0), face(1500.0, 300.0));
         t.found(0, &[left, right], 960.0, 540.0);
@@ -304,7 +308,9 @@ mod tests {
         t.found(200, &[left], 960.0, 540.0);
         assert_eq!(t.faces(200), (&[left][..], None));
         t.found(3001, &[left], 960.0, 540.0);
-        assert_eq!(t.faces(3001).1, Some(0));
+        assert_eq!(t.faces(3001).1, None);
+        t.found(6000, &[left, right], 960.0, 540.0);
+        assert_eq!(t.faces(6000).1, Some(1));
     }
 
     #[test]
