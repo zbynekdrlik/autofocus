@@ -572,6 +572,8 @@ pub struct Guide {
     /// The picture is sharp since then.
     calm_since: Option<u64>,
     stood: Option<Stood>,
+    /// The offset with the part of the size where it was sure of a sharp face last.
+    proven: Option<f64>,
     unsure: bool,
     content: Option<Content>,
     zoomed: bool,
@@ -659,6 +661,7 @@ impl Guide {
             tried: None,
             calm_since: None,
             stood: None,
+            proven: None,
             unsure: true,
             content: None,
             zoomed: false,
@@ -695,6 +698,7 @@ impl Guide {
         self.chosen = false;
         self.has_looked = false;
         self.scan = None;
+        self.proven = None;
         self.forget();
         self.stranger = true;
         if self.by_hand.take().is_some() {
@@ -802,6 +806,7 @@ impl Guide {
         self.permit(Asked::No);
         self.tried = None;
         self.stood = None;
+        self.proven = None;
         self.measured_at = None;
         self.as_good_as_it_gets = None;
         (self.nothing_since, self.went_back) = (None, false);
@@ -1084,6 +1089,7 @@ impl Guide {
         if self.zoom.read(focal_length) && self.zoom.width() != width {
             self.known = self.known.max(PASSES * self.cfg.half_width * width);
             // What was learnt in widths of the old zoom does not fit any more.
+            self.proven = None;
             self.forget();
         }
         if first && self.sized && !self.chosen {
@@ -1349,6 +1355,9 @@ impl Guide {
             if self.sized && !self.stranger && seen > self.best + SHARP.ln() {
                 self.permit(Asked::No);
             }
+            if !self.back && spread < UNSURE * self.half_width() {
+                self.proven = Some(self.offset + shift);
+            }
             if self.sized && !self.back && spread < UNSURE * self.half_width() {
                 let share = (dt / HOME_MS).min(1.0);
                 let home = self.home.get_or_insert(self.offset);
@@ -1395,7 +1404,14 @@ impl Guide {
             return self.search(now, self.offset, true);
         }
 
-        self.unsure = self.lost || (!self.back && spread > UNSURE * self.half_width());
+        // After a gap the estimate begins anew. Where a sharp face was proven and one is sharp now,
+        // there is nothing to test.
+        let proven = self.now_seen > self.best + SHARP.ln()
+            && self.proven.is_some_and(|place| {
+                (self.offset + shift - place).abs() < ELSEWHERE * self.half_width()
+            });
+        let wide = spread > UNSURE * self.half_width();
+        self.unsure = self.lost || (!self.back && wide && !proven);
         if now < self.next_command {
             return None;
         }
@@ -1650,6 +1666,7 @@ impl Guide {
         }
         self.as_good_as_it_gets = None;
         self.tried = None;
+        self.proven = None;
         if let Some(content) = &mut self.content {
             // Good enough before the zoom may be blurred after it.
             (content.good_since, content.measured) = (None, false);
