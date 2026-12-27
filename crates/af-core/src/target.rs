@@ -626,6 +626,32 @@ mod tests {
         assert_eq!(middle(&t, 800), Some((1400, 300)));
     }
 
+    /// 27.12.2026, 10:37 on cam5, replayed: after one look at the speaker the face jumped to somebody
+    /// who walked past. Their face was remembered instead, and followed from then on.
+    #[test]
+    fn after_a_jump_an_unlike_face_is_not_learnt_instead() {
+        let portrait = |who: usize| Portrait {
+            print: std::array::from_fn(|i| if i == who { 1.0 } else { 0.0 }),
+            good: true,
+            turned: false,
+        };
+        let mut t = target();
+        t.found(0, &[face(1000.0, 300.0)], 960.0, 540.0);
+        let (id, _) = t.wants(0, false).unwrap();
+        t.told(300, id, Some(portrait(0)));
+        // Only somebody beside is found now.
+        t.found(260, &[face(1180.0, 300.0)], 960.0, 540.0);
+        let (id, _) = t.wants(2000, false).unwrap();
+        t.told(2300, id, Some(portrait(1)));
+        assert!(!t.is_found(), "somebody else is followed");
+        // The speaker is known as before.
+        t.found(6000, &[face(400.0, 300.0)], 960.0, 540.0);
+        let (id, _) = t.wants(6000, false).unwrap();
+        t.told(6300, id, Some(portrait(0)));
+        t.found(6500, &[face(400.0, 300.0)], 960.0, 540.0);
+        assert!(t.is_found(), "the speaker is forgotten");
+    }
+
     #[test]
     fn a_missed_detection_keeps_the_face_for_a_while() {
         let mut t = target();
