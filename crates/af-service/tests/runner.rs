@@ -258,7 +258,7 @@ async fn who_sees_the_camera_reaches_the_lens() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn after_a_search_in_vain_the_button_starts_another_one() {
+async fn with_nothing_to_measure_only_the_button_starts_a_search() {
     let dir = std::env::temp_dir().join(format!("af-runner-again-{}", std::process::id()));
     let machine = Machine {
         name: "cam5".into(),
@@ -299,7 +299,7 @@ async fn after_a_search_in_vain_the_button_starts_another_one() {
     });
     let [first, rest, again] = watched.await.unwrap();
     assert!(
-        first > 2.0 && rest < 0.5 && again > 2.0,
+        first < 0.5 && rest < 0.5 && again > 2.0,
         "{first:.2}, {rest:.2}, {again:.2} widths"
     );
 }

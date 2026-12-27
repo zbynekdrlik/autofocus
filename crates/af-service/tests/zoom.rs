@@ -370,8 +370,9 @@ fn once_the_place_is_known_a_long_zoom_is_searched_no_farther_than_usual() {
     rig.zoom_to(105.0, 1500);
     rig.run(120_000);
     let from = rig.lens.get();
-    // The face shows no detail anywhere.
+    // The face shows no detail anywhere, and the operator asks for them.
     rig.detail = 0.05;
+    rig.engine.look_again();
     let mut farthest = 0.0_f64;
     for _ in 0..200 {
         rig.run(100);
@@ -987,6 +988,7 @@ fn the_next_person_with_an_unusual_head_does_not_stay_blurred() {
                 let mut rig = Rig::new(mm, 0.0);
                 rig.run(phase * 66);
                 (rig.nearer, rig.head) = (nearer, head);
+                rig.engine.another_person();
                 rig.run(9000);
                 let case = format!("{mm} mm, {nearer} nearer, head {head}, phase {phase}");
                 assert!(rig.away() < FOUND, "{case}: {:.2}", rig.away());
@@ -1938,13 +1940,19 @@ fn turned_sideways_on_the_spot_the_lens_comes_back_soon() {
                 let (_, blurred) = jumps(&mut rig, 15_000, |rig, t| {
                     rig.back = Some(-narrower * (t * 10.0).min(1.0));
                 });
-                if blurred > 8.0 {
+                // Too blurred to measure anything: the lens rests, and is sharp when asked.
+                let rests = blurred > 8.0;
+                if rests {
+                    rig.engine.look_again();
+                    rig.run(5000);
+                }
+                if rests && rig.away() > 1.0 {
                     long.push(format!("{mm} {narrower} {off}: {blurred:.1}"));
                 }
             }
         }
     }
-    // One of the 36 stays long, in 0.9.0 it was three with the same one among them.
+    // One of the 36 stays long, as in 0.9.0.
     assert!(long.len() <= 1, "{long:?}");
 }
 
@@ -2173,6 +2181,7 @@ fn looking_around_it_waits_at_each_place_until_the_picture_shows_it() {
         }
         // Nobody is there any more.
         (rig.face, rig.detail) = (false, 0.02);
+        rig.engine.look_again();
         let (mut moved, mut last) = (Vec::new(), rig.lens.get());
         for _ in 0..400 {
             rig.frame();
@@ -2488,13 +2497,17 @@ fn in_preview_it_looks_sooner() {
     assert!(preview + 700 < other, "{preview} ms, else {other} ms");
 }
 
-/// When the lens first looks around for a person who is too blurred to be found.
+/// When the lens first looks around for a person who is too blurred to be found, after the operator
+/// has asked. Before that it rests at the last sharp place.
 fn looks_around(on_air: OnAir) -> u64 {
     let mut rig = Rig::new(150.0, 0.0);
     rig.run(6000);
     rig.engine.set_on_air(on_air);
     rig.vanishes = 1.5;
     rig.offset -= 3.0 * rig.width();
+    let (most, _) = wanders(&mut rig, 60_000);
+    assert!(most < 0.3, "{on_air:?}: {most:.2} widths");
+    rig.engine.look_again();
     let first = wanders(&mut rig, 20_000).1.unwrap();
     rig.run(12_000);
     assert!(rig.away() < 0.6, "{on_air:?}: {:.2} away", rig.away());
@@ -2502,26 +2515,27 @@ fn looks_around(on_air: OnAir) -> u64 {
 }
 
 #[test]
-fn without_a_face_it_looks_around_late_on_air_and_soon_in_preview() {
+fn without_a_face_it_looks_around_only_when_asked_and_soonest_in_preview() {
     let (unknown, no) = (looks_around(OnAir::Unknown), looks_around(OnAir::No));
     assert_eq!(unknown, no);
-    assert!((4000..5000).contains(&no), "{no} ms");
-    let program = looks_around(OnAir::Program);
-    assert!((10_000..11_000).contains(&program), "{program} ms");
+    assert!(no < 5000, "{no} ms");
+    // Asked for: the operator does not wait longer because it is on air.
+    assert_eq!(looks_around(OnAir::Program), no);
     let preview = looks_around(OnAir::Preview);
     assert!(preview < 2500, "{preview} ms");
 }
 
 #[test]
-fn coming_to_preview_a_long_wait_is_over() {
+fn asked_after_a_long_time_without_anybody_it_finds_the_person() {
     let mut rig = Rig::new(150.0, 0.0);
     rig.run(6000);
-    // Nobody is there and everything is blurred, so it waits longer and longer.
+    // Nobody is there and everything is blurred.
     rig.vanishes = 1.5;
     rig.offset += 30.0 * rig.width();
     rig.run(90_000);
     rig.offset = -3.0 * rig.width();
     rig.engine.set_on_air(OnAir::Preview);
+    rig.engine.look_again();
     rig.run(8000);
     assert!(rig.away() < 0.6, "{:.2} away", rig.away());
 }
@@ -2558,6 +2572,7 @@ fn a_person_found_by_looking_around_is_kept() {
             rig.run(6000);
             rig.vanishes = vanishes;
             rig.offset += off * rig.width();
+            rig.engine.look_again();
             rig.run(9000);
             let blur = longest_blur(&mut rig, 30_000);
             assert_eq!(blur, 0, "{vanishes} {off}");
@@ -2578,6 +2593,7 @@ fn a_person_found_by_their_back_stays_sharp_when_they_turn_round() {
                 rig.run(1000);
                 rig.vanishes = vanishes;
                 rig.offset += off * rig.width();
+                rig.engine.look_again();
                 rig.run(20_000);
                 let case = format!("{on_air:?} {vanishes} {off}");
                 assert!(rig.away() < 0.8, "{case}: {:.2} away", rig.away());
@@ -2606,7 +2622,7 @@ fn a_look_beside_ends_on_air_also_when_the_face_goes_at_that_moment() {
     }
 }
 
-/// How long a face stays blurred that comes back into reach after many searches in vain.
+/// How long a face stays blurred that comes back into reach after nothing was sharp for a while.
 fn blurred_after_searches_in_vain(on_air: OnAir) -> u64 {
     let mut rig = Rig::new(150.0, 0.0);
     rig.run(6000);
@@ -2628,19 +2644,21 @@ fn blurred_after_searches_in_vain(on_air: OnAir) -> u64 {
 }
 
 #[test]
-fn coming_to_preview_a_face_that_is_lost_in_the_blur_is_searched_at_once() {
-    let [preview, no] = [OnAir::Preview, OnAir::No].map(blurred_after_searches_in_vain);
-    assert!(
-        preview < 3000 && preview + 1000 < no,
-        "{preview}, else {no}"
-    );
+fn a_face_that_comes_back_into_reach_is_searched_soon() {
+    // There were no searches in vain before, so nothing has to wait.
+    for on_air in [OnAir::Preview, OnAir::No, OnAir::Program] {
+        let blurred = blurred_after_searches_in_vain(on_air);
+        assert!(blurred < 3000, "{on_air:?}: {blurred} ms");
+    }
 }
 
-/// On air a face shows nothing at any place (cam5, 27.12.2026, 10:47, #1), and one search is over.
+/// A face shows nothing at any place (cam5, 27.12.2026, 10:47, #1), and the one search that the
+/// operator has asked for is over.
 fn nothing_to_measure(on_air: OnAir) -> (Rig, f64) {
     let mut rig = soft(on_air, 1.0);
     let sharp = rig.lens.get();
     rig.detail = 0.0;
+    rig.engine.look_again();
     let (most, _) = wanders(&mut rig, 9000);
     assert!(most > 2.0, "{on_air:?}: {most:.2}, it never searched");
     (rig, sharp)
@@ -2697,26 +2715,29 @@ fn after_a_search_in_vain_it_gets_sharp_when_there_is_something_to_measure() {
 }
 
 #[test]
-fn after_a_search_in_vain_it_searches_when_the_operator_asks_or_nobody_sees_it() {
+fn after_a_search_in_vain_it_searches_only_when_the_operator_asks() {
     type Ask = fn(&mut Rig);
-    let ways: [(&str, Ask); 5] = [
-        ("another person", |rig| rig.engine.another_person()),
-        ("the same person", |rig| rig.engine.look_again()),
-        ("off and on", |rig| {
+    let ways: [(&str, bool, Ask); 5] = [
+        ("another person", true, |rig| rig.engine.another_person()),
+        ("the same person", true, |rig| rig.engine.look_again()),
+        ("off and on", true, |rig| {
             rig.engine.set_on(false);
             rig.run(1000);
             rig.engine.set_on(true);
         }),
-        ("not on air", |rig| rig.engine.set_on_air(OnAir::No)),
-        ("in preview", |rig| rig.engine.set_on_air(OnAir::Preview)),
+        ("not on air", false, |rig| rig.engine.set_on_air(OnAir::No)),
+        ("in preview", false, |rig| {
+            rig.engine.set_on_air(OnAir::Preview)
+        }),
     ];
-    for (name, ask) in ways {
+    for (name, asked, ask) in ways {
         let (mut rig, _) = nothing_to_measure(OnAir::Program);
         let (most, _) = wanders(&mut rig, 20_000);
         assert!(most < 0.3, "{name}: {most:.2} widths before");
         ask(&mut rig);
         let (most, _) = wanders(&mut rig, 20_000);
-        assert!(most > 2.0, "{name}: {most:.2} widths");
+        let right = if asked { most > 2.0 } else { most < 0.3 };
+        assert!(right, "{name}: {most:.2} widths");
     }
 }
 
@@ -2737,7 +2758,10 @@ fn in_the_middle_of_a_search(why: fn(&mut Rig)) -> (Rig, f64) {
 fn on_air_the_lens_does_not_stay_on_a_test_place_when_the_face_goes() {
     // cam5, 27.12.2026, 11:24:38 (#1).
     let whys: [fn(&mut Rig); 2] = [
-        |rig| rig.detail = 0.0,
+        |rig| {
+            rig.detail = 0.0;
+            rig.engine.look_again();
+        },
         |rig| {
             rig.detail = 0.0;
             rig.engine.another_person();
@@ -2814,7 +2838,10 @@ fn resting_after_a_search_in_vain_a_face_that_comes_and_goes_moves_nothing() {
 
 #[test]
 fn on_air_the_lens_leaves_the_test_place_also_when_the_back_is_held_then() {
-    let (mut rig, sharp) = in_the_middle_of_a_search(|rig| rig.detail = 0.0);
+    let (mut rig, sharp) = in_the_middle_of_a_search(|rig| {
+        rig.detail = 0.0;
+        rig.engine.look_again();
+    });
     (rig.back, rig.detail) = (Some(0.0), 1.0);
     rig.run(300);
     for _ in 0..150 {

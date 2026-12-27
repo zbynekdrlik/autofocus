@@ -347,7 +347,7 @@ fn with_the_face_size_the_operator_and_a_lost_face_are_respected() {
 }
 
 #[test]
-fn a_person_who_turned_away_and_moved_far_is_found_again() {
+fn a_person_who_turned_away_and_moved_far_is_found_when_asked() {
     for away in [-0.07, -0.05, 0.05] {
         let mut rig = Rig::new();
         (rig.sizes, rig.visible) = (true, 2.5);
@@ -358,6 +358,10 @@ fn a_person_who_turned_away_and_moved_far_is_found_again() {
         rig.subject = 0.5 + away;
         rig.run(1000);
         rig.face = true;
+        // Nothing can be measured there, so the lens rests until the operator asks.
+        rig.run(8000);
+        assert!((rig.lens.focus.get() - 0.5).abs() < 0.006, "{away}");
+        rig.engine.look_again();
         rig.run(8000);
         let focus = rig.lens.focus.get();
         assert!((focus - rig.subject).abs() < 0.006, "{away}: {focus}");
@@ -445,6 +449,7 @@ fn the_operator_ends_a_look_around() {
     rig.visible = 1.0;
     rig.face = false;
     rig.subject = 0.8;
+    rig.engine.look_again();
     let moves = rig.moves();
     while rig.moves() < moves + 2 {
         rig.run(33);
@@ -460,7 +465,7 @@ fn the_operator_ends_a_look_around() {
 }
 
 #[test]
-fn a_face_without_any_detail_is_searched_and_not_ignored() {
+fn a_face_without_any_detail_is_searched_when_asked() {
     // Their head may be a third bigger or smaller than usual, not more.
     for jump in [0.04, -0.03, 0.025] {
         let mut rig = guided();
@@ -469,6 +474,7 @@ fn a_face_without_any_detail_is_searched_and_not_ignored() {
         rig.sizes = true;
         rig.zoom = 1.3 / size_at(jump, -0.095);
         rig.subject = 0.5 + jump;
+        rig.engine.look_again();
         rig.run(12_000);
         let focus = rig.lens.focus.get();
         assert!((focus - rig.subject).abs() < 0.0075, "{jump}: {focus}");
@@ -476,10 +482,11 @@ fn a_face_without_any_detail_is_searched_and_not_ignored() {
 }
 
 #[test]
-fn a_face_that_comes_and_goes_is_found_again() {
+fn a_face_that_comes_and_goes_is_found_when_asked() {
     let mut rig = guided();
     rig.zoom = 1.3 / size_at(0.04, -0.095);
     rig.subject = 0.54;
+    rig.engine.look_again();
     for _ in 0..20 {
         rig.face = true;
         rig.run(900);
