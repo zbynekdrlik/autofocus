@@ -426,9 +426,15 @@ impl Scene {
                 zooming,
             }
         };
+        let guess = self.who.guess(now);
         let sight = match (self.who.face(now), self.who.head(now)) {
             (Some(face), _) => Sight::Measured(measured(&face)),
             (_, Some(head)) => Sight::Back(measured(&head)),
+            _ if guess.is_some() => Sight::Guess {
+                size: guess.map_or(0.0, |f| (f.width * f.height).sqrt()) / self.mm,
+                zoom: Some(self.mm),
+                zooming,
+            },
             _ => Sight::NoFace {
                 detail: Some(self.background),
                 zoom: Some(self.mm),
@@ -1888,8 +1894,15 @@ fn whoever_looks_down_and_walks_gets_sharp_again() {
 /// and whoever is told to be somebody else is not looked at in this way at all.
 #[test]
 fn a_blurred_stranger_gets_one_look_and_no_focus() {
+    let mut looked = 0;
     for on_air in EVERYWHERE {
-        for (size, kin) in [(1.4, 0.0), (1.4, 0.3), (0.7, 0.3), (1.0, 0.3)] {
+        for (size, kin) in [
+            (1.4, 0.0),
+            (1.4, 0.45),
+            (1.2, 0.45),
+            (0.83, 0.45),
+            (1.0, 0.45),
+        ] {
             let mut scene = Scene::new(on_air);
             scene.run(12_000);
             scene.seen = Seen::Nobody;
@@ -1905,11 +1918,13 @@ fn a_blurred_stranger_gets_one_look_and_no_focus() {
                 away += u32::from((scene.place() - from).abs() > RESTS);
             });
             let case = format!("{on_air:?} {size} {kin}: {watched:?}, {away} pictures");
+            looked += u32::from(watched.moves > 0);
             assert!(watched.moves <= 2 && away * 33 < 3500, "{case}");
             assert!((scene.place() - from).abs() < RESTS, "{case}");
             assert_eq!(scene.followed(), None, "{case}");
         }
     }
+    assert!(looked > 0, "no blurred face was looked at");
 }
 
 /// Fourth review: alone in profile after a gap, so not proven for a while. Somebody passed behind, and

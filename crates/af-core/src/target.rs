@@ -69,12 +69,21 @@ const ASK_SELDOM_MS: u64 = 3000;
 const BESIDE: f64 = 2.0;
 const CHECK_BESIDE_MS: u64 = 2000;
 const CHECK_MS: u64 = 3000;
-/// With somebody beside, the held one is let go when no look has known them for so long: after a gap
+/// With somebody beside for so long, the held one is let go when no look has known them: after a gap
 /// or a jump, and without one.
 const PROVE_MS: u64 = 2000;
 const STALE_MS: u64 = 5000;
 /// Whoever was somebody else is asked again after this: one pose in a hundred is misleading.
 const AGAIN_MS: u64 = 10_000;
+/// A lost person who is too blurred to be known is looked for once with the lens: so near to their last
+/// place, in widths, with a size that has changed by at most this much, and so long after the loss.
+/// Before that so many looks have shown a blurred face that is not unlike them.
+const GUESS_NEAR: f64 = 0.75;
+const GUESS_SIZE: f64 = 1.6;
+const GUESS_AFTER_MS: u64 = 20_000;
+const GUESS_LOOKS: u32 = 2;
+/// The lens goes there within 0.3 s, and two or three looks fit in.
+const GUESS_MS: u64 = 2500;
 /// Before anybody's face is known, a lost one is taken again only where they were, in widths, and
 /// with nearly the same size.
 const SAME_PLACE: f64 = 0.5;
@@ -111,11 +120,21 @@ struct Track {
     /// Since then somebody else may have taken the place: it has jumped, was missed, or was taken
     /// because of the body.
     open: Option<u64>,
-    /// Somebody was beside while it was open, so it has to be proven soon.
-    crossed: bool,
+    /// Since when somebody was beside while it was open: it has to be proven soon.
+    crossed: Option<u64>,
     /// When it was looked at last, and how often since it was unknown.
     asked: Option<u64>,
     times: u32,
+    /// So many looks in a row were blurred and not unlike the lost person.
+    blurred: u32,
+}
+
+/// A face that may be the lost person, too blurred to be known.
+#[derive(Debug, Clone, Copy)]
+struct Guess {
+    id: u32,
+    since: u64,
+    face: Face,
 }
 
 impl Track {
@@ -128,9 +147,10 @@ impl Track {
             low: Vec::new(),
             proven: now,
             open: None,
-            crossed: false,
+            crossed: None,
             asked: None,
             times: 0,
+            blurred: 0,
         }
     }
 
@@ -149,7 +169,7 @@ impl Track {
     }
 
     fn ask_anew(&mut self, id: u32) {
-        (self.id, self.asked, self.times) = (id, None, 0);
+        (self.id, self.asked, self.times, self.blurred) = (id, None, 0, 0);
     }
 
     fn waits(&self) -> u64 {
@@ -188,6 +208,11 @@ pub struct Target {
     head: Option<(u64, Face)>,
     /// Somebody is near the held person, although their face may not be seen.
     beside: bool,
+    /// Since when somebody is beside, and when that was seen last. A short gap does not count.
+    company: Option<(u64, u64)>,
+    guess: Option<Guess>,
+    /// They were known since the last guess.
+    may_guess: bool,
 }
 
 /// The bigger size divided by the smaller one.
@@ -226,6 +251,9 @@ impl Target {
             seen_at: 0,
             head: None,
             beside: false,
+            company: None,
+            guess: None,
+            may_guess: false,
         }
     }
 
@@ -260,6 +288,7 @@ impl Target {
         self.last.iter_mut().for_each(|(_, face)| zoom(face));
         self.head.iter_mut().for_each(|(_, face)| zoom(face));
         self.tracks.iter_mut().for_each(|t| zoom(&mut t.face));
+        self.guess.iter_mut().for_each(|g| zoom(&mut g.face));
     }
 
     /// The operator starts anew: whoever is nearest to the wish.
@@ -272,6 +301,7 @@ impl Target {
     pub fn forget_face(&mut self) {
         self.memory.forget();
         self.provisional = false;
+        (self.guess, self.may_guess) = (None, false);
         for track in &mut self.tracks {
             let id = self.next_id;
             self.next_id = id.wrapping_add(1);
@@ -331,8 +361,12 @@ impl Target {
                     return false;
                 }
                 match taken[k] {
-                    // Who is known to be somebody else and is not seen may be behind this face.
-                    None => swapped < mine + EITHER,
+                    // Whoever is not seen may be this face. For one that is not held only when they
+                    // were there a moment ago: otherwise answers to looks are lost for nothing.
+                    None => {
+                        let lately = other.seen == before || self.held == Some(self.tracks[i].id);
+                        lately && swapped < mine + EITHER
+                    }
                     Some(theirs) => {
                         let back = away(&self.tracks[i], &self.seen[theirs]);
                         swapped + back < mine + away(other, &self.seen[theirs]) + EITHER
@@ -362,6 +396,25 @@ impl Target {
             .enumerate()
             .map(|(i, j)| j.is_some_and(|j| covers(i, j)))
             .collect();
+        // How far all the faces went together, when the camera was turned.
+        let mut ways = Vec::new();
+        for (track, j) in self.tracks.iter().zip(&taken) {
+            if let Some(face) = j.map(|j| self.seen[j]) {
+                ways.push((
+                    face.x - track.face.x,
+                    face.y - track.face.y,
+                    track.face.width,
+                ));
+            }
+        }
+        let count = ways.len().max(1) as f64;
+        let (x, y) = ways
+            .iter()
+            .fold((0.0, 0.0), |sum, w| (sum.0 + w.0, sum.1 + w.1));
+        let mean = (x / count, y / count);
+        let together = |w: &(f64, f64, f64)| (w.0 - mean.0).hypot(w.1 - mean.1) <= JUMP / 2.0 * w.2;
+        // One face alone tells nothing: it may be somebody else's.
+        let pan = ways.len() > 1 && ways.iter().all(together);
         for (i, track) in self.tracks.iter_mut().enumerate() {
             let Some(j) = taken[i] else {
                 continue;
@@ -370,7 +423,9 @@ impl Target {
             let unknown = either[i] || gap > LONG_MS;
             let is_held = self.held == Some(track.id);
             let gone = is_held && (gap > missed || covered[i] && track.open.is_none());
-            if unknown || gone || away(track, &self.seen[j]) > JUMP {
+            // For the held one a pan is a jump like any other: it is looked at soon anyway.
+            let jumped = away(track, &self.seen[j]) > JUMP && (is_held || !pan);
+            if unknown || gone || jumped {
                 let id = self.next_id;
                 self.next_id = id.wrapping_add(1);
                 if unknown || !is_held {
@@ -407,6 +462,11 @@ impl Target {
         wish: (f64, f64),
         at_head: Option<Face>,
     ) {
+        self.take(now, faces, wish, at_head);
+        self.make_a_guess(now);
+    }
+
+    fn take(&mut self, now: u64, faces: &[Face], wish: (f64, f64), at_head: Option<Face>) {
         self.go_on(now, faces);
         self.rest_unless_sure(now);
         // The last sight of the body counts as one of the face, when that is not kept any more.
@@ -468,18 +528,27 @@ impl Target {
     /// With somebody beside, the held one is followed only while the looks go on to know them. The
     /// place alone does not tell the two apart.
     fn rest_unless_sure(&mut self, now: u64) {
+        let (held, beside) = (self.held, self.is_beside());
+        let since = |at: u64| now.saturating_sub(at);
+        let company = self.company.filter(|c| since(c.1) <= STALE_MS);
+        self.company = if beside {
+            Some((company.map_or(now, |c| c.0), now))
+        } else {
+            company
+        };
         // Before that nobody could prove it.
         if self.memory.is_empty() {
             return;
         }
-        let (held, beside) = (self.held, self.is_beside());
+        let came = self.company.map_or(now, |c| c.0);
         let Some(track) = self.tracks.iter_mut().find(|t| held == Some(t.id)) else {
             return;
         };
-        track.crossed = track.open.is_some() && (track.crossed || beside);
-        let since = |at: u64| now.saturating_sub(at);
-        let unproven = track.crossed && track.open.is_some_and(|at| since(at) > PROVE_MS);
-        let stale = beside && since(track.proven) > STALE_MS;
+        // The time counts from when somebody came: before that nobody else could be it.
+        let crossed = track.crossed.or(beside.then_some(now));
+        track.crossed = crossed.filter(|_| track.open.is_some());
+        let unproven = track.crossed.is_some_and(|at| since(at) > PROVE_MS);
+        let stale = beside && since(track.proven) > STALE_MS && since(came) > PROVE_MS;
         if unproven || stale {
             track.said = Said::Unknown;
             self.lose(now);
@@ -511,6 +580,51 @@ impl Target {
         self.followed = self.seen.iter().position(|f| *f == face);
     }
 
+    /// Nobody is held, and one blurred face is where they were: it may be them. Only once, until they
+    /// are known again.
+    fn make_a_guess(&mut self, now: u64) {
+        let Some((lost, last)) = self.last.filter(|_| self.followed.is_none()) else {
+            self.guess = None;
+            return;
+        };
+        if let Some(mut guess) = self.guess.take() {
+            let kept = |t: &&Track| now.saturating_sub(t.seen) <= self.keep_ms;
+            let track = self.track(guess.id).filter(kept).map(|t| t.face);
+            if let Some(face) = track
+                && now.saturating_sub(guess.since) < GUESS_MS
+            {
+                guess.face = smooth(guess.face, face);
+                self.guess = Some(guess);
+            }
+            return;
+        }
+        if !self.may_guess || now.saturating_sub(lost) > GUESS_AFTER_MS {
+            return;
+        }
+        let near = |t: &&Track| {
+            self.is_here(t) && t.face.distance(last.x, last.y) < GUESS_NEAR * last.width
+        };
+        let mut near = self.tracks.iter().filter(near);
+        let (Some(track), None) = (near.next(), near.next()) else {
+            return;
+        };
+        if track.blurred < GUESS_LOOKS || size_ratio(&track.face, &last) > GUESS_SIZE {
+            return;
+        }
+        let (id, face) = (track.id, track.face);
+        let since = now;
+        (self.guess, self.may_guess) = (Some(Guess { id, since, face }), false);
+        if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+            (track.asked, track.times) = (None, 0);
+        }
+    }
+
+    /// A face that may be the lost person, too blurred to be known. Where somebody of this size is
+    /// sharp a look can tell.
+    pub fn guess(&self) -> Option<Face> {
+        self.guess.map(|g| g.face)
+    }
+
     /// The face to look at closely now, one of the last detection, and the number of its track.
     pub fn wants(&self, now: u64) -> Option<(u32, Face)> {
         let (_, last) = self.last?;
@@ -531,6 +645,11 @@ impl Target {
         }
         if self.memory.is_empty() {
             return None;
+        }
+        if let Some(track) = self.guess.and_then(|g| self.track(g.id))
+            && self.is_here(track)
+        {
+            return due(track, ASK_MS).then_some((track.id, track.face));
         }
         let asks = |t: &&Track| {
             self.is_here(t)
@@ -572,17 +691,28 @@ impl Target {
                 self.memory.add(&print);
                 self.provisional = !good;
                 (track.said, track.proven, track.open) = (Said::Them(1.0), now, None);
+                self.may_guess = true;
             }
             return;
         }
         let mut likeness = self.memory.likeness(&print);
-        if is_held && good && self.provisional && (likeness >= KNOWN || !mistaken) {
+        let better = likeness >= KNOWN || !mistaken && likeness >= STRANGE;
+        if is_held && good && self.provisional && better {
             // Something better to begin with.
             self.memory.forget();
             self.memory.add(&print);
             (self.provisional, likeness) = (false, 1.0);
         }
+        track.blurred = if !sharp && likeness >= STRANGE {
+            track.blurred + 1
+        } else {
+            0
+        };
+        if sharp && likeness < STRANGE && self.guess.is_some_and(|g| g.id == id) {
+            self.guess = None;
+        }
         if likeness >= KNOWN {
+            self.may_guess = true;
             track.said = Said::Them(likeness);
             (track.proven, track.open, track.times) = (now, None, 0);
             track.low.clear();

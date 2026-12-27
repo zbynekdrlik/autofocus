@@ -5,6 +5,9 @@
 /// has 24 s at most, the 40 % that vstack#114 allows.
 const SHARE: f64 = 0.38;
 const MOST_MS: f64 = 1200.0;
+/// More debt than this is forgotten: the detectors go on without asking, and on a slow box nobody would
+/// be known for minutes afterwards.
+const DEBT_MS: f64 = 2000.0;
 /// A clock that jumps gives no more than this.
 const STEP_MS: u64 = 60_000;
 
@@ -30,7 +33,8 @@ impl Budget {
     pub fn used(&mut self, now: u64, used: u64) {
         let (at, before) = self.last.replace((now, used)).unwrap_or((now, used));
         let came = SHARE * now.saturating_sub(at).min(STEP_MS) as f64;
-        self.left = (self.left + came - used.saturating_sub(before) as f64).min(MOST_MS);
+        self.left =
+            (self.left + came - used.saturating_sub(before) as f64).clamp(-DEBT_MS, MOST_MS);
     }
 
     /// Whether something that can wait may be done now.

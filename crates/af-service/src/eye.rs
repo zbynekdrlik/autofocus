@@ -21,6 +21,12 @@ pub enum Sight {
     Measured(Frame),
     /// The person is turned away: head and shoulders, as if they were the face.
     Back(Frame),
+    /// Nobody is known, but the lost person may be a blurred face of this size.
+    Guess {
+        size: f64,
+        zoom: Option<f64>,
+        zooming: bool,
+    },
     /// No face. `detail` is the sharpness around the place where it was last.
     NoFace {
         detail: Option<f64>,
@@ -263,6 +269,13 @@ impl Eye {
                 None => {
                     if let Some(back) = self.back(now, picture)? {
                         return Ok(back);
+                    }
+                    if let Some(face) = self.who.guess(now) {
+                        return Ok(Sight::Guess {
+                            size: (face.width * face.height).sqrt(),
+                            zoom: None,
+                            zooming: false,
+                        });
                     }
                     let detail = match self.place {
                         Some(place) => self.measure(picture, place)?.map(|(detail, _)| detail),

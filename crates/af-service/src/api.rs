@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -45,6 +45,8 @@ pub struct Service {
     machine: Machine,
     run_id: String,
     wanted: watch::Sender<Wanted>,
+    /// How often autofocus was switched off. Off and on again at once leaves no other trace.
+    times_off: AtomicU64,
     report: watch::Sender<Report>,
     /// What does not work beside the engine, by its source.
     notes: watch::Sender<BTreeMap<&'static str, String>>,
@@ -72,6 +74,7 @@ impl Service {
             machine,
             run_id,
             wanted: watch::Sender::new(wanted),
+            times_off: AtomicU64::default(),
             report: watch::Sender::new(Report::default()),
             notes: watch::Sender::default(),
             tally: watch::Sender::default(),
@@ -183,7 +186,20 @@ impl Service {
 
     /// Change what the operator wants, without saving it.
     pub fn want(&self, wanted: Wanted) {
+        self.count_off(wanted.state);
         self.wanted.send_replace(wanted);
+    }
+
+    /// Before the engine can see the change.
+    fn count_off(&self, state: PowerState) {
+        if state == PowerState::Off {
+            self.times_off.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// How often autofocus was switched off since the start.
+    pub fn times_off(&self) -> u64 {
+        self.times_off.load(Ordering::SeqCst)
     }
 
     /// What the engine is doing.
@@ -264,6 +280,7 @@ impl Service {
             saved.clone()?;
         }
         let before = self.wanted.borrow().state;
+        self.count_off(state);
         self.wanted.send_modify(|w| w.state = state);
         tracing::info!(
             caller,

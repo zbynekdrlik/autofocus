@@ -137,6 +137,18 @@ impl Pilot {
         }
     }
 
+    /// The lost person may be a blurred face of this size. Returns where the lens should go to see.
+    pub fn guess(&mut self, now: u64, size: f64, zooming: bool) -> Option<f64> {
+        if !self.guided {
+            return self.controller.pause();
+        }
+        let next = self.guide.guess(now, size, zooming);
+        if next.is_some() {
+            tracing::info!(next, size, "is it the lost person?");
+        }
+        next
+    }
+
     /// There is something to measure again, with the lens at this position.
     pub fn resume(&mut self, focus: f64) {
         // The guide remembers the person, the controller has to look again.

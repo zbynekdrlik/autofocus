@@ -369,15 +369,17 @@ impl<L: Lens> Engine<L> {
                         .read_by_hand(now, &frame, self.lens_in_picture(now), self.kind);
                 }
                 // The operator sees a back, and only a face shows how sharp it can be.
-                Sight::Back(_) | Sight::NoFace { .. } => self.meter.no_face(now),
+                Sight::Back(_) | Sight::NoFace { .. } | Sight::Guess { .. } => {
+                    self.meter.no_face(now);
+                }
             }
             return;
         }
         self.sharpness = match sight {
             Sight::Measured(frame) | Sight::Back(frame) => Some(frame.sharpness),
-            Sight::NoFace { .. } => None,
+            Sight::NoFace { .. } | Sight::Guess { .. } => None,
         };
-        self.lost = matches!(sight, Sight::NoFace { .. });
+        self.lost = matches!(sight, Sight::NoFace { .. } | Sight::Guess { .. });
         self.turned = matches!(sight, Sight::Back(_));
         let back = self.last_frame.is_some_and(|last| now < last);
         let gap = self.last_frame.map_or(0, |last| now.abs_diff(last));
@@ -393,7 +395,7 @@ impl<L: Lens> Engine<L> {
         self.unread_since = None;
         let zoom = match sight {
             Sight::Measured(frame) | Sight::Back(frame) => frame.zoom,
-            Sight::NoFace { zoom, .. } => zoom,
+            Sight::NoFace { zoom, .. } | Sight::Guess { zoom, .. } => zoom,
         };
         if let Some(zoom) = zoom {
             self.read_zoom(now, zoom);
@@ -415,7 +417,7 @@ impl<L: Lens> Engine<L> {
                 }
             }
             Sight::Back(frame) => self.meter.read_back(now, &frame),
-            Sight::NoFace { .. } => self.meter.no_face(now),
+            Sight::NoFace { .. } | Sight::Guess { .. } => self.meter.no_face(now),
         }
         if now < self.hands_off_until {
             self.forgive_drift(now);
@@ -477,6 +479,10 @@ impl<L: Lens> Engine<L> {
                     self.pilot.resume(self.waiting.unwrap_or(focus));
                 }
                 self.pilot.on_back(now, frame)
+            }
+            Sight::Guess { size, zooming, .. } => {
+                self.no_face = true;
+                self.pilot.guess(now, size, zooming || ignored)
             }
             Sight::NoFace {
                 detail, zooming, ..

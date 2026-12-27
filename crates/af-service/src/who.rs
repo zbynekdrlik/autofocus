@@ -167,6 +167,12 @@ impl Who {
         self.target.wants(now)
     }
 
+    /// A blurred face that may be the lost person, when nobody is followed.
+    pub fn guess(&self, now: u64) -> Option<Face> {
+        let nobody = self.face(now).is_none() && self.head(now).is_none();
+        self.target.guess().filter(|_| nobody)
+    }
+
     /// Whether it is known what the followed person looks like.
     pub fn knows_them(&self) -> bool {
         self.target.knows_them()

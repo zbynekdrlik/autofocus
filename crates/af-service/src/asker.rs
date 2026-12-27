@@ -5,11 +5,16 @@
 use af_core::memory::Portrait;
 use af_face::known::{Cut, Recogniser};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// A look that is not back after this time is a fault: also on a busy box it takes a few seconds.
 const HANGS: Duration = Duration::from_secs(20);
+
+/// Held by the thread that has a recogniser: two of them do not fit into the memory. After off and on
+/// again during a look the new thread waits until the old one has ended.
+static ONLY_ONE: Mutex<()> = Mutex::new(());
 
 /// What came of a look.
 pub struct Answer {
@@ -47,6 +52,8 @@ impl Asker {
         thread::Builder::new()
             .name("recogniser".into())
             .spawn(move || {
+                // Let go after the recogniser, which is made later.
+                let _only = ONLY_ONE.lock().unwrap_or_else(PoisonError::into_inner);
                 let mut look = match make() {
                     Ok(look) => look,
                     Err(why) => {

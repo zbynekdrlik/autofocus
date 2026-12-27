@@ -74,6 +74,7 @@ pub fn run<S: Source>(service: &Arc<Service>, lens: impl Lens, mut camera: S) ->
         camera.switched(true);
     }
     let mut was_measured = false;
+    let mut times_off = service.times_off();
     let mut shown: Option<(Instant, Report)> = None;
     loop {
         let report = engine.report();
@@ -107,6 +108,13 @@ pub fn run<S: Source>(service: &Arc<Service>, lens: impl Lens, mut camera: S) ->
         }
         if wanted.has_changed().unwrap_or(false) {
             let new = *wanted.borrow_and_update();
+            let before = std::mem::replace(&mut times_off, service.times_off());
+            if before != times_off && now.state == PowerState::On && new.state == PowerState::On {
+                // Off and on again while it waited for a picture: the operator starts anew.
+                now.state = PowerState::Off;
+                engine.set_on(false);
+                camera.switched(false);
+            }
             follow(&mut engine, now, new);
             if now.state != new.state {
                 camera.switched(new.state == PowerState::On);

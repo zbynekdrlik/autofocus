@@ -523,6 +523,8 @@ pub struct Guide {
     face_at: u64,
     places: Places,
     blind: Option<Blind>,
+    /// The lens is where the lost person may be sharp.
+    guessed: bool,
     /// A face was measured since the start. Before that the operator knows better where to look.
     met: bool,
     /// The offset is known together with the size of a face.
@@ -636,6 +638,7 @@ impl Guide {
             face_at: 0,
             places: Places::default(),
             blind: None,
+            guessed: false,
             met: false,
             sized: false,
             home: None,
@@ -860,10 +863,38 @@ impl Guide {
         self.on.then(|| self.command(now, rest)).flatten()
     }
 
+    /// Nobody is known, but the lost person may be this blurred face. The lens goes once to where
+    /// somebody of this size is sharp, so that a look can tell. Nothing is learnt from the picture,
+    /// and without an answer the lens goes back.
+    pub fn guess(&mut self, now: u64, size: f64, zooming: bool) -> Option<f64> {
+        let by_hand = self.chosen || self.content.is_some();
+        if !self.on || zooming || by_hand || !self.sized || self.scan.is_some() {
+            return self.look_around(now, None, zooming);
+        }
+        self.expire(now);
+        self.gap.get_or_insert(now);
+        self.last = None;
+        self.miss(now);
+        self.guessed = true;
+        let offset = if self.back && !self.moved_on {
+            self.face_offset
+        } else {
+            self.offset
+        };
+        let wanted = self.cfg.lens.by_size(size, self.cfg.size_gain);
+        self.send(now, self.possible(offset) + wanted + self.zoom.focus())
+    }
+
     /// There is no face, since a while. `detail` is the sharpness of the place where it was last.
     /// When that place is blurred too, the lens looks where faces usually were sharp: a face that
     /// is blurred enough is not found, so nothing else would ever bring it back.
     pub fn look_around(&mut self, now: u64, detail: Option<f64>, zooming: bool) -> Option<f64> {
+        if std::mem::take(&mut self.guessed) {
+            let back = self.pause(now, zooming);
+            // Too soon after the last command: it goes back with the next picture.
+            self.guessed = back.is_none() && now < self.next_command;
+            return back;
+        }
         self.expire(now);
         if self.on && zooming {
             self.blind = None;

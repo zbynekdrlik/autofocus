@@ -249,6 +249,17 @@ impl Frames for Tap {
                             (frame.zoom, frame.zooming) = (mm, moving);
                         }
                         Sight::NoFace { zoom, zooming, .. } => (*zoom, *zooming) = (mm, moving),
+                        Sight::Guess { size, .. } => {
+                            // Without the zoom the size does not tell where they are sharp.
+                            measured = match mm {
+                                Some(mm) => Sight::Guess {
+                                    size: *size / mm,
+                                    zoom: Some(mm),
+                                    zooming: moving,
+                                },
+                                None => Sight::no_face(None),
+                            }
+                        }
                     }
                     return Ok((now, Some(measured)));
                 }
