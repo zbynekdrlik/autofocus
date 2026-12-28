@@ -399,25 +399,29 @@ impl Target {
                 new && away(track, face) < near && size_ratio(face, &track.face) < OTHER
             })
         };
+        // The camera turns sideways: a face much higher or lower is no reason to doubt.
+        let level = |t: &Track, f: &Face| (t.face.y - f.y).abs() < f.width;
         // Whoever appeared while the held one was not seen may be them, and this somebody else: the
         // camera was turned (cam5, 27.12.2026: the next singer stood where the first one had been).
-        // It turns sideways, so a face much higher or lower is no reason to doubt.
         let instead = |i: usize| {
             let mine = &self.tracks[i];
-            let level = |t: &Track| (t.face.y - mine.face.y).abs() < mine.face.width;
             self.held == Some(mine.id)
                 && self.tracks.iter().any(|t| {
-                    t.born > mine.seen && level(t) && size_ratio(&t.face, &mine.face) < OTHER
+                    t.born > mine.seen
+                        && level(t, &mine.face)
+                        && size_ratio(&t.face, &mine.face) < OTHER
                 })
         };
         // Whoever was seen later than the held one, and is not now, may have come to their place while
         // the camera was turned. The size tells which of the two fits better.
         let later = |i: usize, j: usize| {
             let (mine, face) = (&self.tracks[i], &self.seen[j]);
-            let better = |t: &Track| size_ratio(&t.face, face) < size_ratio(&mine.face, face);
+            let fits = |t: &Track| {
+                level(t, face) && size_ratio(&t.face, face) < size_ratio(&mine.face, face)
+            };
             self.held == Some(mine.id)
                 && self.tracks.iter().zip(&taken).any(|(t, j)| {
-                    j.is_none() && t.seen > mine.seen && away(t, face) < CAME && better(t)
+                    j.is_none() && t.seen > mine.seen && away(t, face) < CAME && fits(t)
                 })
         };
         let either: Vec<bool> = taken
