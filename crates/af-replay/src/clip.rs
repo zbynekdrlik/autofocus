@@ -32,8 +32,10 @@ pub struct Limits {
     pub mean: f64,
     pub longest: f64,
     /// Percent of the time in which the held person is seen and has the square, in the mean of all
-    /// plays: in a single one it is luck (`turned-among-singers` 6 to 57 %).
+    /// plays: in a single one it is luck (`turned-among-singers` 6 to 57 %). And in the worst play: one
+    /// that loses the person completely is not seen in the mean.
     pub right: f64,
+    pub least: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +90,7 @@ impl Clip {
             mean: 0.0,
             longest: 0.0,
             right: 100.0,
+            least: 100.0,
         };
         let mut clip = Self {
             name: name.to_owned(),
@@ -129,6 +132,7 @@ impl Clip {
                     mean: value(words)?,
                     longest: value(words)?,
                     right: value(words)?,
+                    least: value(words)?,
                 };
                 if first == "numbers" {
                     self.numbers = limits;

@@ -52,11 +52,20 @@ struct Original {
 }
 
 fn row(name: &str, plays: &Plays, l: &Limits) -> String {
-    let (r, (least, most)) = (plays.reached(), plays.spread());
+    let (r, most) = (plays.reached(), plays.most());
     format!(
         "{name:22} on others at most {:4.1} s ({:4.1}), mean {:4.1} ({:4.1}), in one piece {:3.1} ({:3.1}) | \
-         held {:5.1} % (at least {:5.1}), {least:.0} to {most:.0}",
-        r.others, l.others, r.mean, l.mean, r.longest, l.longest, r.right, l.right
+         held {:5.1} % (at least {:5.1}), {:.1} ({:.1}) to {most:.1}",
+        r.others,
+        l.others,
+        r.mean,
+        l.mean,
+        r.longest,
+        l.longest,
+        r.right,
+        l.right,
+        r.least,
+        l.least
     )
 }
 

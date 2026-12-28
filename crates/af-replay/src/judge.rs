@@ -59,13 +59,13 @@ impl Plays {
             mean: self.mean(|o| o.others),
             longest: self.worst(|o| o.longest),
             right: self.mean(|o| o.right),
+            least: self.0.iter().map(|o| o.right).fold(100.0, f64::min),
         }
     }
 
-    /// The least and the most percent held.
-    pub fn spread(&self) -> (f64, f64) {
-        let least = self.0.iter().map(|o| o.right).fold(100.0, f64::min);
-        (least, self.worst(|o| o.right))
+    /// The most percent held.
+    pub fn most(&self) -> f64 {
+        self.worst(|o| o.right)
     }
 
     /// What is worse than allowed.
@@ -83,6 +83,12 @@ impl Plays {
         if r.right < l.right - 0.05 {
             let (is, least) = (r.right, l.right);
             faults.push(format!("held {is:.1} % of the time, at least {least:.1}"));
+        }
+        if r.least < l.least - 0.05 {
+            let (is, least) = (r.least, l.least);
+            faults.push(format!(
+                "held {is:.1} % of the time in the worst play, at least {least:.1}"
+            ));
         }
         let missing = self.worst(|o| o.missing);
         if missing > ENDS {
@@ -183,7 +189,7 @@ pub fn judge(clip: &Clip, states: &[State]) -> Outcome {
 mod tests {
     use super::*;
 
-    const TEXT: &str = "held P\nhead 100\nstep 1\npress 6 W\npictures 1 1 1 50\n\
+    const TEXT: &str = "held P\nhead 100\nstep 1\npress 6 W\npictures 1 1 1 50 40\n\
         0 P 100 200 v\n1 P 100 200 v\n2 P 200 200 v\n3 P 200 200 v\n4 P -1 -1 h\n5 P 200 200 p\n\
         2 W 600 200 v\n3 W 600 200 v\n4 W 600 200 v\n7 W 600 200 v\n8 W 600 200 v\n";
 
@@ -226,9 +232,9 @@ mod tests {
         assert_eq!(outcome.wrong, [3.0, 4.0, 8.0]);
         assert_eq!((outcome.others, outcome.longest), (3.0, 2.0));
         assert!((outcome.right - 100.0 / 3.0).abs() < 0.1);
-        assert_eq!(Plays(vec![outcome.clone()]).faults(&clip.pictures).len(), 4);
+        assert_eq!(Plays(vec![outcome.clone()]).faults(&clip.pictures).len(), 5);
 
-        // The seconds of the worst play count and those of the mean, the percent of the mean.
+        // The worst play counts and the mean of all: one that loses the person is not hidden by others.
         let plays = Plays(vec![good.clone(), outcome, good]);
         let reached = plays.reached();
         assert_eq!(
@@ -237,7 +243,8 @@ mod tests {
         );
         assert!((reached.right - 700.0 / 9.0).abs() < 0.1);
         let faults = plays.faults(&clip.pictures);
-        assert_eq!(faults.len(), 2, "{faults:?}");
+        assert_eq!(faults.len(), 3, "{faults:?}");
+        assert!(faults[2].contains("held 33.3 % of the time in the worst play"));
         assert_eq!(Plays::default().faults(&clip.pictures).len(), 2);
     }
 

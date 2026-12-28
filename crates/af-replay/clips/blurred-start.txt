@@ -3,8 +3,8 @@
 held M
 head 140
 step 0.5
-pictures 0.5 0.4 0.5 84.4
-numbers 0.5 0.3 0.5 65.7
+pictures 0.5 0.4 0.5 84.4 66.7
+numbers 0.5 0.3 0.5 65.7 13.9
 0 M 1014 188 v
 0.5 M 975 248 v
 1 M 992 215 v

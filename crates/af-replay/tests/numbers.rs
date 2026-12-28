@@ -11,10 +11,10 @@ fn everyone_is_held_as_well_as_before() {
     for name in names {
         let clip = Clip::load(&name).unwrap();
         let plays = numbers::play(&clip).unwrap();
-        let (r, spread) = (plays.reached(), plays.spread());
+        let (r, most) = (plays.reached(), plays.most());
         println!(
-            "{name}: numbers {:.1} {:.1} {:.1} {:.1}, held {:.1} to {:.1} %",
-            r.others, r.mean, r.longest, r.right, spread.0, spread.1
+            "{name}: numbers {:.1} {:.1} {:.1} {:.1} {:.1}, held up to {most:.1} %",
+            r.others, r.mean, r.longest, r.right, r.least
         );
         let new = plays.faults(&clip.numbers);
         faults.extend(new.into_iter().map(|f| format!("{name}: {f}")));

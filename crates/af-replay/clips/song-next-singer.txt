@@ -4,8 +4,8 @@ held W
 head 140
 step 0.5
 press 10 B
-pictures 1.0 0.8 0.5 96.8
-numbers 5.0 4.1 3.0 89.7
+pictures 1.0 0.8 0.5 96.8 94.6
+numbers 5.0 4.1 3.0 89.7 82.1
 0 W 834 220 v
 0.5 W 951 205 v
 1 W 1047 215 v

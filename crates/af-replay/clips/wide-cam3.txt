@@ -3,8 +3,8 @@
 held P
 head 80
 step 1
-pictures 2.0 0.4 1.0 81.6
-numbers 0.0 0.0 0.0 94.7
+pictures 2.0 0.4 1.0 81.6 57.9
+numbers 0.0 0.0 0.0 94.7 92.1
 0 P 1298 300 v
 1 P 1300 297 v
 2 P 1291 294 v
