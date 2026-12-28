@@ -13,6 +13,8 @@ const BEGINS: f64 = 1.5;
 const NEARER: f64 = 0.15;
 /// A little rounding: the pictures come every 0.13 s.
 const SOON: f64 = 0.07;
+/// The list may go on for so long after the last picture.
+const ENDS: f64 = 1.0;
 
 /// The square after a picture.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,6 +65,9 @@ impl Outcome {
             more(l.right, o.right),
             format!("held {:.1} % of the time, at least {:.1}", o.right, l.right),
         );
+        if o.missing > ENDS {
+            faults.push(format!("{:.1} s of the list have no picture", o.missing));
+        }
         faults
     }
 }
@@ -108,7 +113,9 @@ pub fn judge(clip: &Clip, states: &[State]) -> Outcome {
     let mut times: Vec<f64> = clip.marks.iter().map(|m| m.at).collect();
     times.sort_by(f64::total_cmp);
     times.dedup();
-    let end = states.last().map_or(0.0, |s| s.at) + 0.2;
+    let last = states.last().map_or(0.0, |s| s.at);
+    outcome.missing = (times.last().copied().unwrap_or_default() - last).max(0.0);
+    let end = last + 0.2;
     let (mut run, mut right) = (0.0, 0.0);
     for at in times {
         let begun = clip.presses.iter().map(|p| p.0).chain([0.0]);
