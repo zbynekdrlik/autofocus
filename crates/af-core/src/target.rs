@@ -1180,7 +1180,8 @@ mod tests {
         assert!(!t.is_found(), "the neighbour is held");
         // The speaker themselves, as big as before, is taken.
         let mut t = known();
-        for now in (4260..5300).step_by(260) {
+        t.found(4260, &[neighbour(660.0), face(1000.0, 300.0)], 960.0, 540.0);
+        for now in (4520..5300).step_by(260) {
             t.found(now, &[neighbour(660.0)], 960.0, 540.0);
         }
         t.found(5300, &[face(980.0, 300.0)], 960.0, 540.0);
