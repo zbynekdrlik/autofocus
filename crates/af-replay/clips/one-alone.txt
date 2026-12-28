@@ -1,4 +1,5 @@
-# cam5, 27.12.2026 10:47:30, the preacher alone
+# cam5, 27.12.2026 10:47:30 CET, the preacher alone
+# cut from cam5-3.mkv, from second 0, 30 s long
 held P
 head 150
 step 1

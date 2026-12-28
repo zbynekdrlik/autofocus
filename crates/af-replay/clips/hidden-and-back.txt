@@ -1,4 +1,5 @@
-# cam5, 27.12.2026 10:38:23, the preacher is hidden by hands and heads and comes back
+# cam5, 27.12.2026 10:38:23 CET, the preacher is hidden by hands and heads and comes back
+# cut from cam5-2.mkv, from second 65, 55 s long
 held P
 head 180
 step 0.5

@@ -1,4 +1,5 @@
-# cam5, 27.12.2026 10:54:08, the preacher walks behind people
+# cam5, 27.12.2026 10:54:08 CET, the preacher walks behind people
+# cut from cam5-4.mkv, from second 0, 33 s long
 held P
 head 170
 step 1

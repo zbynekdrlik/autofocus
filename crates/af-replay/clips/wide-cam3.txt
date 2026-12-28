@@ -1,4 +1,5 @@
-# cam3, 27.12.2026 10:40, a wide picture: a small head and a hall of backs
+# cam3, 27.12.2026 12:15:00 CET, a wide picture: a small head and a hall of backs
+# cut from cam3-1.mkv, from second 52, 40 s long
 held P
 head 80
 step 1
