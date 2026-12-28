@@ -39,34 +39,63 @@ pub struct Outcome {
     pub missing: f64,
 }
 
-impl Outcome {
+/// The same clip in several plays, which differ in how soon the answers come and where it begins.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Plays(pub Vec<Outcome>);
+
+impl Plays {
+    fn worst(&self, value: impl Fn(&Outcome) -> f64) -> f64 {
+        self.0.iter().map(value).fold(0.0, f64::max)
+    }
+
+    fn mean(&self, value: impl Fn(&Outcome) -> f64) -> f64 {
+        self.0.iter().map(value).sum::<f64>() / self.0.len().max(1) as f64
+    }
+
+    /// What this version reaches.
+    pub fn reached(&self) -> Limits {
+        Limits {
+            others: self.worst(|o| o.others),
+            mean: self.mean(|o| o.others),
+            longest: self.worst(|o| o.longest),
+            right: self.mean(|o| o.right),
+            least: self.0.iter().map(|o| o.right).fold(100.0, f64::min),
+        }
+    }
+
+    /// The most percent held.
+    pub fn most(&self) -> f64 {
+        self.worst(|o| o.right)
+    }
+
     /// What is worse than allowed.
     pub fn faults(&self, limits: &Limits) -> Vec<String> {
         let mut faults = Vec::new();
-        let mut worse = |bad: bool, text: String| {
-            if bad {
-                faults.push(text);
+        let (r, l) = (self.reached(), limits);
+        let mut most = |what: &str, is: f64, allowed: f64| {
+            if is > allowed + 0.05 {
+                faults.push(format!("{is:.1} s {what}, allowed {allowed:.1}"));
             }
         };
-        let (o, l) = (self, limits);
-        let more = |a: f64, b: f64| a > b + 0.05;
-        worse(
-            more(o.others, l.others),
-            format!("{:.1} s on others, allowed {:.1}", o.others, l.others),
-        );
-        worse(
-            more(o.longest, l.longest),
-            format!(
-                "{:.1} s on others in one piece, allowed {:.1}",
-                o.longest, l.longest
-            ),
-        );
-        worse(
-            more(l.right, o.right),
-            format!("held {:.1} % of the time, at least {:.1}", o.right, l.right),
-        );
-        if o.missing > ENDS {
-            faults.push(format!("{:.1} s of the list have no picture", o.missing));
+        most("on others", r.others, l.others);
+        most("on others in the mean", r.mean, l.mean);
+        most("on others in one piece", r.longest, l.longest);
+        if r.right < l.right - 0.05 {
+            let (is, least) = (r.right, l.right);
+            faults.push(format!("held {is:.1} % of the time, at least {least:.1}"));
+        }
+        if r.least < l.least - 0.05 {
+            let (is, least) = (r.least, l.least);
+            faults.push(format!(
+                "held {is:.1} % of the time in the worst play, at least {least:.1}"
+            ));
+        }
+        let missing = self.worst(|o| o.missing);
+        if missing > ENDS {
+            faults.push(format!("{missing:.1} s of the list have no picture"));
+        }
+        if self.0.is_empty() {
+            faults.push("not played".to_owned());
         }
         faults
     }
@@ -160,7 +189,7 @@ pub fn judge(clip: &Clip, states: &[State]) -> Outcome {
 mod tests {
     use super::*;
 
-    const TEXT: &str = "held P\nhead 100\nstep 1\npress 6 W\npictures 1 1 50\n\
+    const TEXT: &str = "held P\nhead 100\nstep 1\npress 6 W\npictures 1 1 1 50 40\n\
         0 P 100 200 v\n1 P 100 200 v\n2 P 200 200 v\n3 P 200 200 v\n4 P -1 -1 h\n5 P 200 200 p\n\
         2 W 600 200 v\n3 W 600 200 v\n4 W 600 200 v\n7 W 600 200 v\n8 W 600 200 v\n";
 
@@ -187,7 +216,8 @@ mod tests {
         // The first 1.5 s after the start and after the press are not judged.
         assert_eq!((outcome.judged, outcome.others), (5.0, 0.0));
         assert_eq!((outcome.seen, outcome.right), (3.0, 100.0));
-        assert!(outcome.faults(&clip.pictures).is_empty());
+        let good = outcome.clone();
+        assert!(Plays(vec![outcome]).faults(&clip.pictures).is_empty());
 
         // On W from 3 s on, also while P is hidden, and on P again after the press.
         let wrong = [
@@ -202,7 +232,20 @@ mod tests {
         assert_eq!(outcome.wrong, [3.0, 4.0, 8.0]);
         assert_eq!((outcome.others, outcome.longest), (3.0, 2.0));
         assert!((outcome.right - 100.0 / 3.0).abs() < 0.1);
-        assert_eq!(outcome.faults(&clip.pictures).len(), 3);
+        assert_eq!(Plays(vec![outcome.clone()]).faults(&clip.pictures).len(), 5);
+
+        // The worst play counts and the mean of all: one that loses the person is not hidden by others.
+        let plays = Plays(vec![good.clone(), outcome, good]);
+        let reached = plays.reached();
+        assert_eq!(
+            (reached.others, reached.mean, reached.longest),
+            (3.0, 1.0, 2.0)
+        );
+        assert!((reached.right - 700.0 / 9.0).abs() < 0.1);
+        let faults = plays.faults(&clip.pictures);
+        assert_eq!(faults.len(), 3, "{faults:?}");
+        assert!(faults[2].contains("held 33.3 % of the time in the worst play"));
+        assert_eq!(Plays::default().faults(&clip.pictures).len(), 2);
     }
 
     #[test]
@@ -220,7 +263,7 @@ mod tests {
         let clip = Clip::parse("test", TEXT).unwrap();
         let outcome = judge(&clip, &states(&[(0.0, Some(100.0)), (2.5, Some(200.0))]));
         assert_eq!(outcome.others, 0.0);
-        let faults = outcome.faults(&clip.pictures);
+        let faults = Plays(vec![outcome]).faults(&clip.pictures);
         assert_eq!(faults, ["5.5 s of the list have no picture"]);
     }
 

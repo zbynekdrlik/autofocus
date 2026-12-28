@@ -102,7 +102,8 @@ async fn the_status_follows_the_contract() {
             "machine": {"name": "cam5", "addresses": ["192.0.2.5"]},
             "state": "off",
             "switchable": true,
-            "autofocus": {"activity": "off", "focus": null, "sharpness": null, "quality": null, "turned": false, "moves": 0, "problem": null},
+            "hint": null,
+            "autofocus": {"activity": "off", "focus": null, "sharpness": null, "quality": null, "turned": false, "unknown": false, "moves": 0, "problem": null},
             "load": {"minute": 0.0, "average": 0.0, "highest": 0.0, "looks": 0, "look_ms": null},
             "on_air": null,
             "links": [{"id": "vswitcher", "to": "strih", "kind": "tally", "direction": "up",
@@ -136,6 +137,28 @@ async fn a_problem_makes_the_service_bad_only_while_it_is_on() {
     assert_eq!(on.body["state"], "on");
     assert_eq!(on.body["health"], "bad");
     assert_eq!(on.body["problems"], json!(["camera gone"]));
+}
+
+/// Sixth review: the held person was never learnt, and nobody could see it. Nothing is wrong then.
+#[tokio::test]
+async fn who_is_not_known_by_the_face_is_a_hint_and_no_problem() {
+    let dir = Dir::new("hint");
+    let service = service(&dir);
+    service.publish(Report {
+        activity: Activity::Holding,
+        unknown: true,
+        ..Report::default()
+    });
+    let off = call(&service, "GET", "/api/status", None, "").await.body;
+    assert_eq!(off["hint"], Value::Null);
+    let on = call(&service, "PUT", "/api/state", None, r#"{"state":"on"}"#).await;
+    let hint = on.body["hint"].as_str().unwrap();
+    assert!(hint.contains("not known by the face"), "{hint}");
+    assert_eq!(on.body["autofocus"]["unknown"], true);
+    assert_eq!(
+        (&on.body["health"], &on.body["problems"]),
+        (&json!("ok"), &json!([]))
+    );
 }
 
 #[tokio::test]

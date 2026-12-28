@@ -4,8 +4,8 @@ held W
 head 150
 step 0.5
 press 45 P
-pictures 3.0 1.0 92.9
-numbers 3.0 1.0 95.7
+pictures 3.0 2.2 1.0 87.7 84.3
+numbers 3.0 2.3 1.0 95.2 92.9
 0 B 1056 313 v
 0 W 1210 248 p
 0.5 B 1037 313 v

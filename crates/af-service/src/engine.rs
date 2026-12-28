@@ -644,6 +644,8 @@ impl<L: Lens> Engine<L> {
             sharpness: self.sharpness,
             quality: self.meter.quality(),
             turned: self.turned,
+            // Only the source of the frames can tell.
+            unknown: false,
             moves: self.moves,
             problem: self.problem.clone(),
         }

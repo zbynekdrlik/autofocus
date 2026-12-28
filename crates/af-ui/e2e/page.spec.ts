@@ -98,6 +98,23 @@ test("the switch starts and stops the lens", async ({ page, request }) => {
   expect((await status(request)).autofocus.moves).toBe(moves);
 });
 
+test("says when the followed person is not known by the face yet", async ({ page, request }) => {
+  await open(page);
+  const line = page.locator("#unknown");
+  await expect(line).toHaveCount(0);
+  await page.getByRole("switch").click();
+  await expect(line).toHaveText(
+    "Tohto človeka si ešte nepamätám. Keď je otočený ku kamere, vyber ho znova tlačidlom HFR.",
+    { timeout: 8_000 },
+  );
+  const s = await status(request);
+  expect(s.hint).toContain("not known by the face");
+  expect(s.health).not.toBe("bad");
+  await expect(page.locator("#problem")).toHaveCount(0);
+  // Known now, and the line goes by itself.
+  await expect(line).toHaveCount(0, { timeout: 8_000 });
+});
+
 test("a dragged area is saved and stays after a reload", async ({ page, request }) => {
   await open(page);
   await page.locator("#centre").click();

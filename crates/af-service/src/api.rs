@@ -32,6 +32,9 @@ const SILENT: Duration = Duration::from_millis(800);
 /// faces about once a second.
 const WATCHED: Duration = Duration::from_secs(3);
 const MINUTE: Duration = Duration::from_secs(60);
+/// What the operator can do about a person who is not known by the face.
+const NOT_KNOWN: &str = "The followed person is not known by the face yet and would not be found again. \
+    Choose them with the button while they face the camera.";
 
 /// What the operator wants. The engine follows every change of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -318,6 +321,8 @@ impl Service {
             PowerState::Off => Vec::new(),
         };
         let works = problems.is_empty();
+        // Nothing is wrong with autofocus, so the health stays as it is.
+        let hint = (state == PowerState::On && report.unknown).then_some(NOT_KNOWN);
         problems.extend(self.notes.borrow().values().cloned());
         let health = match (works, problems.is_empty()) {
             (false, _) => "bad",
@@ -334,6 +339,7 @@ impl Service {
             "machine": self.machine,
             "state": state,
             "switchable": true,
+            "hint": hint,
             "autofocus": report,
             "load": self.load().load(),
             "on_air": tally.on_air_name(),

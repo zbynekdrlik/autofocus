@@ -14,6 +14,7 @@ button:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 #activity.holding::before { background: var(--good); }
 #activity.searching::before { background: var(--warn); }
 #activity.waiting::before, #activity.lost::before { background: var(--bad); }
+#unknown { margin: 0; }
 #problem, #message.bad { color: var(--bad); margin: 0; }
 #message { margin: 0; min-height: 1.45em; }
 h2 { font-size: 16px; margin: 0 0 4px; }

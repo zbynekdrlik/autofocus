@@ -31,6 +31,11 @@ pub trait Frames {
         None
     }
 
+    /// Whether the followed person is seen for long and still not known by the face.
+    fn is_unknown(&self) -> bool {
+        false
+    }
+
     /// How long the closer looks at faces since the last call took.
     fn looked(&mut self) -> Vec<Duration> {
         Vec::new()
@@ -73,14 +78,27 @@ pub fn run<S: Source>(service: &Arc<Service>, lens: impl Lens, mut camera: S) ->
     if now.state == PowerState::On {
         camera.switched(true);
     }
-    let mut was_measured = false;
+    let (mut was_measured, mut was_unknown) = (false, false);
     let mut times_off = service.times_off();
     let mut shown: Option<(Instant, Report)> = None;
     loop {
-        let report = engine.report();
+        let is_on = now.state == PowerState::On && now.config.follow_face;
+        let unknown = is_on && frames.as_ref().is_some_and(Frames::is_unknown);
+        if std::mem::replace(&mut was_unknown, unknown) != unknown {
+            if unknown {
+                tracing::warn!("the followed person is still not known by the face");
+            } else {
+                tracing::info!("nobody is followed without being known by the face any more");
+            }
+        }
+        let report = Report {
+            unknown,
+            ..engine.report()
+        };
         let due = shown.as_ref().is_none_or(|(at, old)| {
             at.elapsed() >= REPORT_EVERY
-                || (old.activity, &old.problem) != (report.activity, &report.problem)
+                || (old.activity, old.unknown, &old.problem)
+                    != (report.activity, report.unknown, &report.problem)
         });
         engine.set_on_air(service.on_air());
         if due {

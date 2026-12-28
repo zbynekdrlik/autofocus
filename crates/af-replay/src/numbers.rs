@@ -3,7 +3,7 @@
 //! known by it, and it may be in the repository. Played through the real [`Who`], which decides.
 
 use crate::clip::{Clip, Seen};
-use crate::judge::State;
+use crate::judge::{Plays, State, judge};
 use crate::pictures::{Luma, Reader};
 use crate::{PICTURES_PER_SECOND, time};
 use af_api::config::{HEIGHT, WIDTH};
@@ -21,8 +21,10 @@ use std::path::PathBuf;
 
 /// Faces are looked for in every second picture, as the eye does.
 const EVERY: usize = 2;
-/// An answer about a face takes this long on an N100.
-const ANSWER_MS: u64 = 400;
+/// How soon an answer about a face is there, in milliseconds: with the next detection or one or two
+/// later. And with which detection a play begins.
+const ANSWERS_MS: [u64; 3] = [200, 400, 700];
+const BEGINS: usize = 4;
 /// Two places of the same face share this much.
 const SAME: f64 = 0.3;
 
@@ -274,17 +276,23 @@ fn made_up(seeing: &Seeing, look: usize) -> Option<Portrait> {
     })
 }
 
-/// Play the numbers of a clip.
-pub fn play(clip: &Clip) -> Result<Vec<State>, String> {
+/// Play the numbers of a clip in every way.
+pub fn play(clip: &Clip) -> Result<Plays, String> {
     let path = path(&clip.name);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{path:?}: {e}"))?;
     let moments = read(&text).map_err(|e| format!("{path:?}: {e}"))?;
+    let ways = (0..BEGINS).flat_map(|begins| ANSWERS_MS.map(|answer| (answer, begins)));
+    let outcome = |way| judge(clip, &play_once(clip, &moments, way));
+    Ok(Plays(ways.map(outcome).collect()))
+}
+
+fn play_once(clip: &Clip, moments: &[Moment], (answer_ms, begins): (u64, usize)) -> Vec<State> {
     let mut who = Who::new(WIDTH, HEIGHT);
     let mut presses = clip.presses.iter().peekable();
     let mut answer: Option<(u64, u32, Option<Portrait>)> = None;
     let (mut states, mut looks) = (Vec::new(), 0);
     who.switched_on(time(0));
-    for (i, moment) in moments.iter().enumerate() {
+    for (i, moment) in moments.iter().enumerate().skip(begins) {
         let now = time(i * EVERY);
         if let Some((_, track, portrait)) = answer.take_if(|a| a.0 <= now) {
             who.told(now, track, portrait);
@@ -318,7 +326,8 @@ pub fn play(clip: &Clip) -> Result<Vec<State>, String> {
             if portrait.is_none() {
                 who.told(now, track, None);
             } else if who.knows_them() || clear {
-                answer = Some((now + ANSWER_MS, track, portrait));
+                answer = Some((now + answer_ms, track, portrait));
+                who.asked(track);
             }
         }
         let head = who.face(now);
@@ -328,7 +337,7 @@ pub fn play(clip: &Clip) -> Result<Vec<State>, String> {
             head: head.map(|h| (h.x, h.y)),
         });
     }
-    Ok(states)
+    states
 }
 
 #[cfg(test)]

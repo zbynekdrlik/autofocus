@@ -45,9 +45,10 @@ impl Who {
     pub fn switched_on(&mut self, now: u64) {
         if self.target.face(now).is_none() && self.head(now).is_none() {
             self.target.forget();
-            self.body.let_go();
+            self.body.forget();
             (self.turned, self.rounds) = (false, 0);
         }
+        self.body.chosen();
         self.target.forget_face();
     }
 
@@ -60,7 +61,7 @@ impl Who {
     pub fn next(&mut self, now: u64) -> bool {
         let changed = self.target.next(now);
         if changed {
-            self.body.let_go();
+            self.body.forget();
             (self.turned, self.rounds) = (false, 0);
         }
         changed
@@ -140,6 +141,9 @@ impl Who {
 
     /// Tie the body to the face that [`Who::found`] returned. Returns whether it was found.
     pub fn tie(&mut self, now: u64, face: &Face, people: &[(Face, Look)]) -> bool {
+        if !self.target.is_sure() {
+            self.body.is_not_sure();
+        }
         let tied = self.body.tie(now, face, people, self.focal_length);
         if tied {
             self.rounds = BODY_EVERY - 1;
@@ -176,6 +180,16 @@ impl Who {
     /// Whether it is known what the followed person looks like.
     pub fn knows_them(&self) -> bool {
         self.target.knows_them()
+    }
+
+    /// Whether they are seen for long and nobody knows yet what they look like.
+    pub fn is_unknown(&self) -> bool {
+        self.target.is_unknown()
+    }
+
+    /// The face of [`Who::wants`] is looked at now.
+    pub fn asked(&mut self, track: u32) {
+        self.target.asked(track);
     }
 
     /// The answer to [`Who::wants`]. `None`: the face could not be looked at.

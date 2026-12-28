@@ -34,6 +34,10 @@ pub struct Report {
     /// The followed person is turned away, so the focus goes by the body.
     #[serde(default)]
     pub turned: bool,
+    /// The followed person is seen for long and still not known by the face: gone, they will not be
+    /// found again. The operator can choose them anew.
+    #[serde(default)]
+    pub unknown: bool,
     /// Lens moves since the service started.
     pub moves: u64,
     /// Why autofocus cannot work now.

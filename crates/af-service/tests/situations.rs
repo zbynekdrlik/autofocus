@@ -82,6 +82,8 @@ struct Person {
     looks: f64,
     detail: f64,
     seen: Seen,
+    /// Somebody stands in front of the body, and only the head may be seen.
+    covered: bool,
     /// This part of the looks misses the face, and how wide the body looks (sideways less).
     missed: f64,
     wide: f64,
@@ -179,6 +181,7 @@ fn person(x: f64, clothes: Look) -> Person {
         looks: 1.0,
         detail: 1.0,
         seen: Seen::Face,
+        covered: false,
         missed: 0.0,
         wide: 1.0,
         shows: 1.0,
@@ -327,6 +330,7 @@ impl Scene {
         {
             let portrait = self.at(&face).map(|who| self.portrait(who));
             self.looks_at = Some((track, portrait, self.now + LOOK_MS));
+            self.who.asked(track);
         }
     }
 
@@ -356,7 +360,7 @@ impl Scene {
             .people
             .iter()
             .filter(found)
-            .filter(|p| p.seen != Seen::Nobody)
+            .filter(|p| p.seen != Seen::Nobody && !p.covered)
             .map(|p| (p.body(by), p.clothes))
             .collect();
         self.who.zoomed(Some(self.mm));
@@ -1949,4 +1953,225 @@ fn somebody_who_passes_behind_ends_no_hold_at_once() {
     let first = followed.iter().position(Option::is_none).unwrap_or(999);
     let near = (1900.0 - 960.0 - 2.0 * 170.0) / 240.0 * 1000.0 / 33.0;
     assert!(first as f64 * 33.0 > near * 33.0 + 1500.0, "{first}");
+}
+
+/// cam5, 27.12.2026, 10:38: the preacher moved from the first moment on. Every answer came when his
+/// face had a new number, so nobody knew him, and for 27 s he was not found again.
+#[test]
+fn whoever_moves_from_the_start_is_known_by_the_first_look() {
+    for on_air in EVERYWHERE {
+        let mut scene = Scene::off(on_air);
+        scene.switch(true);
+        // To and fro by more than half a face from one detection to the next.
+        let moves = |scene: &mut Scene, at: u64| {
+            scene.x = if at / DETECTION_MS % 2 == 0 {
+                900.0
+            } else {
+                1020.0
+            };
+        };
+        scene.follows(4000, moves);
+        scene.seen = Seen::Nobody;
+        scene.follows(5000, |_, _| {});
+        scene.seen = Seen::Face;
+        scene.x = 1500.0;
+        let followed = scene.follows(5000, |_, _| {});
+        let held = held(&followed[90..]);
+        assert!(held > 0.95, "{on_air:?}: {held}");
+    }
+}
+
+/// cam5, 27.12.2026, 10:03:29: the camera turned from one singer to the next, who then stood where
+/// the first one had been, and was held for 3 s.
+#[test]
+fn after_a_turn_of_the_camera_the_next_one_is_not_the_held_one() {
+    for on_air in EVERYWHERE {
+        for apart in [600.0, 750.0] {
+            let mut scene = Scene::new(on_air);
+            scene.people.push(Person {
+                best: SHARP - 0.03,
+                ..person(960.0 - 2.0 * apart, DARK)
+            });
+            scene.run(1000);
+            let followed = scene.follows(4000, |scene, at| {
+                // One detection on the way, and then the next one is in the middle.
+                let turned = if at < 300 { apart } else { 2.0 * apart };
+                scene.people[0].x = 960.0 + turned;
+                scene.people[1].x = 960.0 - 2.0 * apart + turned;
+                for person in &mut scene.people {
+                    let inside = (0.0..1920.0).contains(&person.x);
+                    person.seen = if inside { Seen::Face } else { Seen::Nobody };
+                }
+            });
+            let wrong = wrong(&followed);
+            assert!(wrong <= 350, "{on_air:?} {apart}: {wrong}");
+        }
+    }
+}
+
+/// cam5, 27.12.2026, 11:24: a boy stood in front of the speaker. His body was the only one that was
+/// found, so it was tied to her face, and when he hid that too, his head was measured.
+#[test]
+fn whoever_covers_the_speaker_is_not_measured() {
+    for on_air in EVERYWHERE {
+        for clothes in [DARK, WHITE] {
+            let mut scene = Scene::new(on_air);
+            scene.people.push(Person {
+                best: SHARP - 0.03,
+                size: 1.6,
+                seen: Seen::Back,
+                ..person(1400.0, clothes)
+            });
+            scene.run(1500);
+            (scene.people[1].x, scene.covered) = (1060.0, true);
+            scene.run(3000);
+            scene.people[1].x = 1000.0;
+            scene.seen = Seen::Nobody;
+            let followed = scene.follows(6000, |_, _| {});
+            let wrong = wrong(&followed);
+            assert!(wrong <= 700, "{on_air:?}: {wrong}");
+            assert!(scene.away() < 0.6, "{on_air:?}: {}", scene.away());
+        }
+    }
+}
+
+/// Fifth review of #31: the held face jumps beside a neighbour while autofocus is off. After switching
+/// on nobody was ever known, and the neighbour who came to the place was held for 18 of 20 s. The same
+/// after a press to the neighbour and one back.
+#[test]
+fn what_was_in_doubt_before_the_choice_is_known_after_it() {
+    for on_air in EVERYWHERE {
+        for pressed in [false, true] {
+            let mut scene = Scene::off(on_air);
+            scene.people.push(person(1260.0, DARK));
+            if pressed {
+                scene.switch(true);
+            }
+            scene.run(300);
+            scene.x = 1080.0;
+            scene.run(2 * DETECTION_MS);
+            if pressed {
+                scene.press();
+                scene.run(500);
+                scene.press();
+            } else {
+                scene.switch(true);
+            }
+            scene.run(6000);
+            assert!(scene.who.knows_them(), "{on_air:?} {pressed}: not known");
+            scene.seen = Seen::Nobody;
+            scene.follows(2000, |scene, at| {
+                scene.people[1].x = 1260.0 - 0.09 * at as f64;
+            });
+            let wrong = wrong(&scene.follows(20_000, |_, _| {}));
+            assert!(wrong <= 1000, "{on_air:?} {pressed}: {wrong}");
+        }
+    }
+}
+
+/// Fifth review of #31: the speaker, seen from the side, is hidden for 3 s and comes back behind a boy
+/// whose body is the only one found. When he hides the face too, the square stayed on him.
+#[test]
+fn whoever_covers_the_speaker_after_a_gap_is_not_measured() {
+    for on_air in EVERYWHERE {
+        for (size, clothes) in [(1.25, DARK), (1.25, WHITE), (1.6, DARK), (1.6, WHITE)] {
+            let mut scene = Scene::off(on_air);
+            scene.wide = 0.55;
+            scene.switch(true);
+            scene.run(10_000);
+            scene.people.push(Person {
+                best: SHARP - 0.02,
+                size,
+                seen: Seen::Back,
+                ..person(960.0, clothes)
+            });
+            scene.seen = Seen::Nobody;
+            scene.run(3000);
+            (scene.seen, scene.covered) = (Seen::Face, true);
+            scene.run(5000);
+            scene.seen = Seen::Nobody;
+            let wrong = wrong(&scene.follows(8000, |_, _| {}));
+            assert!(wrong <= 700, "{on_air:?} {size} {clothes:?}: {wrong}");
+        }
+    }
+}
+
+/// Sixth review: the speaker was tied from the side first, and is then seen from the front, wider than
+/// five faces or in other light. Turned away later, they were lost at once, also when alone.
+#[test]
+fn who_was_seen_from_the_side_first_is_held_when_they_turn_away() {
+    for alone in [true, false] {
+        for (first, wide) in [(0.55, 1.0), (0.55, 1.2), (0.7, 1.2)] {
+            for before in [WHITE, DARK] {
+                let mut scene = Scene::off(OnAir::No);
+                (scene.wide, scene.people[0].clothes) = (first, before);
+                if !alone {
+                    scene.people.push(Person {
+                        seen: Seen::Back,
+                        ..person(1700.0, DARK)
+                    });
+                }
+                scene.switch(true);
+                scene.run(8000);
+                (scene.wide, scene.people[0].clothes) = (wide, WHITE);
+                scene.run(30_000);
+                scene.seen = Seen::Back;
+                let held = held(&scene.follows(8000, |_, _| {}));
+                assert!(held > 0.95, "{alone} {first} {wide} {before:?}: {held}");
+            }
+        }
+    }
+}
+
+/// Sixth review: switched on while the speaker looks down, with singers behind whose faces come and go.
+/// In nine of twenty runs they were never learnt.
+#[test]
+fn the_speaker_is_learnt_with_a_choir_behind() {
+    for singers in [1, 3] {
+        for seed in 0..20 {
+            let mut scene = Scene::off(OnAir::No);
+            scene.chance = 1000 + seed * 7919;
+            for x in [500.0, 1420.0, 1750.0].into_iter().take(singers) {
+                scene.people.push(Person {
+                    size: 0.85,
+                    missed: 0.6,
+                    y: 300.0,
+                    ..person(x, DARK)
+                });
+            }
+            (scene.missed, scene.shows) = (0.3, 0.4);
+            scene.switch(true);
+            scene.run(3000);
+            scene.shows = 1.0;
+            scene.run(5000);
+            assert!(scene.who.knows_them(), "{singers} singers, run {seed}");
+        }
+    }
+}
+
+/// Sixth review: somebody in the same clothes stands in front for a while and the face is seen above them.
+/// Four looks were enough to take their body for the speaker's.
+#[test]
+fn whoever_stands_in_front_for_some_seconds_is_not_measured() {
+    for size in [1.0, 1.1, 1.3] {
+        for clothes in [WHITE, DARK] {
+            for stays in [3000, 5000, 8000] {
+                let mut scene = Scene::off(OnAir::No);
+                scene.wide = 0.55;
+                scene.switch(true);
+                scene.run(10_000);
+                scene.people.push(Person {
+                    best: SHARP + 0.02,
+                    size,
+                    seen: Seen::Back,
+                    ..person(990.0, clothes)
+                });
+                scene.covered = true;
+                scene.run(stays);
+                scene.seen = Seen::Nobody;
+                let wrong = wrong(&scene.follows(8000, |_, _| {}));
+                assert!(wrong <= 700, "{size} {clothes:?} {stays}: {wrong}");
+            }
+        }
+    }
 }

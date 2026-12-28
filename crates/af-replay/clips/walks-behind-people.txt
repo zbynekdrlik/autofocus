@@ -3,8 +3,8 @@
 held P
 head 170
 step 1
-pictures 0.0 0.0 69.2
-numbers 0.0 0.0 65.4
+pictures 1.0 0.2 1.0 60.0 42.3
+numbers 0.0 0.0 0.0 61.5 53.8
 0 P 653 216 v
 1 P 634 216 v
 2 P 835 227 v
