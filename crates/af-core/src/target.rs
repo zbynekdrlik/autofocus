@@ -1202,6 +1202,27 @@ mod tests {
         assert!(t.is_found());
     }
 
+    /// cam5, 27.12.2026, 10:54:26 (`walks-behind-people`): a head far below the speaker was seen a moment
+    /// before they came back, and they were doubted for it.
+    #[test]
+    fn whoever_is_much_lower_did_not_come_to_the_place() {
+        let mut t = known();
+        let low = Face {
+            width: 220.0,
+            height: 220.0,
+            ..face(900.0, 560.0)
+        };
+        t.found(4260, &[low, face(1000.0, 300.0)], 960.0, 540.0);
+        t.found(4520, &[low], 960.0, 540.0);
+        let back = Face {
+            width: 180.0,
+            height: 220.0,
+            ..face(990.0, 310.0)
+        };
+        t.found(4780, &[back], 960.0, 540.0);
+        assert!(t.is_found());
+    }
+
     /// Fourth review: only a turned look is known, and somebody else stands there without a jump. Their
     /// look replaced it, and they were followed for good.
     #[test]
