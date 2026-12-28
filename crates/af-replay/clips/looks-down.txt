@@ -3,8 +3,8 @@
 held P
 head 150
 step 0.5
-pictures 0.0 0.0 96.3
-numbers 0.0 0.0 100.0
+pictures 0.0 0.0 0.0 97.0
+numbers 0.0 0.0 0.0 98.5
 0 P 1119 228 v
 0.5 P 1035 228 v
 1 P 983 227 v

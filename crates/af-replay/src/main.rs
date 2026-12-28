@@ -1,5 +1,5 @@
-use af_replay::clip::Clip;
-use af_replay::judge::{Outcome, judge};
+use af_replay::clip::{Clip, Limits};
+use af_replay::judge::{Plays, judge};
 use af_replay::pictures::{Reader, Recording};
 use af_replay::{numbers, pictures};
 use clap::{Args, Parser, Subcommand};
@@ -24,12 +24,15 @@ enum What {
         #[arg(long, default_value_t = 3)]
         jobs: usize,
     },
-    /// Play one clip.
+    /// Play one clip in every way.
     One {
         name: String,
         /// Tell every moment too.
         #[arg(long)]
         moments: bool,
+        /// Only in this way.
+        #[arg(long)]
+        play: Option<usize>,
         #[command(flatten)]
         recording: Original,
     },
@@ -48,36 +51,50 @@ struct Original {
     seconds: Option<f64>,
 }
 
-fn row(name: &str, o: &Outcome, l: &af_replay::clip::Limits) -> String {
+fn row(name: &str, plays: &Plays, l: &Limits) -> String {
+    let (r, (least, most)) = (plays.reached(), plays.spread());
     format!(
-        "{name:22} judged {:4.0} s | on others {:4.1} s (at most {:4.1}), in one piece {:3.1} ({:3.1}) | \
-         seen {:4.0} s, held {:5.1} % (at least {:5.1})",
-        o.judged, o.others, l.others, o.longest, l.longest, o.seen, o.right, l.right
+        "{name:22} on others at most {:4.1} s ({:4.1}), mean {:4.1} ({:4.1}), in one piece {:3.1} ({:3.1}) | \
+         held {:5.1} % (at least {:5.1}), {least:.0} to {most:.0}",
+        r.others, l.others, r.mean, l.mean, r.longest, l.longest, r.right, l.right
     )
 }
 
-fn one(name: &str, moments: bool, recording: Original) -> Result<bool, String> {
+fn one(
+    name: &str,
+    moments: bool,
+    play: Option<usize>,
+    recording: Original,
+) -> Result<bool, String> {
     let clip = Clip::load(name)?;
-    let reader = match (recording.recording, recording.from, recording.seconds) {
-        (Some(file), Some(from), Some(seconds)) => Reader::recording(&Recording {
-            file,
-            from,
-            seconds,
-        })?,
-        _ => Reader::clip(name)?,
-    };
-    let states = pictures::play(&clip, reader)?;
-    if moments {
-        for state in &states {
-            println!("{:.2} {:.0?}", state.at, state.head);
+    let mut plays = Plays::default();
+    for (i, way) in pictures::PLAYS.into_iter().enumerate() {
+        if play.is_some_and(|only| only != i) {
+            continue;
         }
+        let reader = match (&recording.recording, recording.from, recording.seconds) {
+            (Some(file), Some(from), Some(seconds)) => Reader::recording(&Recording {
+                file: file.clone(),
+                from,
+                seconds,
+            })?,
+            _ => Reader::clip(name)?,
+        };
+        let played = pictures::play(&clip, reader, way)?;
+        if moments {
+            for state in &played.states {
+                println!("{:.2} {:.0?}", state.at, state.head);
+            }
+        }
+        let o = judge(&clip, &played.states);
+        println!(
+            "{name:22} play {i}: on others {:.1} s, in one piece {:.1}, held {:.1} %, {} looks, {:.1} % of a core, at {:?}",
+            o.others, o.longest, o.right, played.looks, played.share, o.wrong
+        );
+        plays.0.push(o);
     }
-    let outcome = judge(&clip, &states);
-    println!("{}", row(name, &outcome, &clip.pictures));
-    if !outcome.wrong.is_empty() {
-        println!("{:22} on others at {:?}", "", outcome.wrong);
-    }
-    let faults = outcome.faults(&clip.pictures);
+    println!("{}", row(name, &plays, &clip.pictures));
+    let faults = plays.faults(&clip.pictures);
     for fault in &faults {
         println!("{:22} FAILED: {fault}", "");
     }
@@ -130,8 +147,9 @@ fn main() -> ExitCode {
         What::One {
             name,
             moments,
+            play,
             recording,
-        } => one(&name, moments, recording),
+        } => one(&name, moments, play, recording),
         What::Numbers { name } => Clip::load(&name)
             .and_then(|clip| numbers::take(&clip, Reader::clip(&name)?))
             .map(|()| true),

@@ -23,13 +23,16 @@ pub struct Mark {
     pub seen: Seen,
 }
 
-/// What a version may do at most. It is what a version has reached, and may only get stricter.
+/// What a version may do at most: what the last one has reached (`.claude/rules/af-replay.md`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {
-    /// Seconds on somebody else or on a place where nobody is, all together and in one piece.
+    /// Seconds on somebody else or on a place where nobody is: in the worst play, in the mean of
+    /// all plays, and in one piece in the worst.
     pub others: f64,
+    pub mean: f64,
     pub longest: f64,
-    /// Percent of the time in which the held person is seen and has the square.
+    /// Percent of the time in which the held person is seen and has the square, in the mean of all
+    /// plays: in a single one it is luck (`turned-among-singers` 6 to 57 %).
     pub right: f64,
 }
 
@@ -82,6 +85,7 @@ impl Clip {
     pub fn parse(name: &str, text: &str) -> Result<Self, String> {
         let limits = Limits {
             others: 0.0,
+            mean: 0.0,
             longest: 0.0,
             right: 100.0,
         };
@@ -122,6 +126,7 @@ impl Clip {
             "pictures" | "numbers" => {
                 let limits = Limits {
                     others: value(words)?,
+                    mean: value(words)?,
                     longest: value(words)?,
                     right: value(words)?,
                 };

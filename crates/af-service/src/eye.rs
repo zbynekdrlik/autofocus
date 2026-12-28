@@ -80,12 +80,11 @@ const FACE_WORTH: f64 = 1.5;
 const LEARN_FROM: f64 = 12.0;
 
 /// What the networks take on an N100, in milliseconds, for a replay: the picture around a face, the
-/// whole picture at a third, the bodies, a closer look, and until the answer is there.
+/// whole picture at a third, the bodies, and a closer look.
 const AROUND_MS: u64 = 10;
 const WIDE_MS: u64 = 60;
 const BODIES_MS: u64 = 38;
 const LOOK_MS: u64 = 360;
-const ANSWER_MS: u64 = 400;
 
 pub struct Eye {
     faces: Faces,
@@ -103,8 +102,9 @@ pub struct Eye {
     took: Vec<Duration>,
     /// The processor time of the process, when it is limited.
     cpu_time: Option<fn() -> Option<u64>>,
-    /// In a replay: what an N100 would have used, in milliseconds.
+    /// In a replay: what an N100 would have used, and until an answer is there, in milliseconds.
     replay: Option<Cell<u64>>,
+    answer_ms: u64,
     budget: Budget,
     /// The next closer look, not sooner.
     next_look: u64,
@@ -139,6 +139,7 @@ impl Eye {
             took: Vec::new(),
             cpu_time: None,
             replay: None,
+            answer_ms: 0,
             budget: Budget::default(),
             next_look: 0,
             wide: None,
@@ -162,10 +163,16 @@ impl Eye {
     }
 
     /// For recorded pictures: the same ones always give the same result, however fast this machine
-    /// is. The time is that of the pictures, and the work counts as on an N100.
-    pub fn replayed(mut self) -> Self {
-        self.replay = Some(Cell::default());
+    /// is. The time is that of the pictures, the work counts as on an N100, and an answer about a
+    /// face is there after `answer_ms`.
+    pub fn replayed(mut self, answer_ms: u64) -> Self {
+        (self.replay, self.answer_ms) = (Some(Cell::default()), answer_ms);
         self
+    }
+
+    /// The processor time that an N100 would have used in this replay, in milliseconds.
+    pub fn replay_used(&self) -> u64 {
+        self.replay.as_ref().map_or(0, Cell::get)
     }
 
     fn count_time(&mut self, now: u64) {
@@ -495,7 +502,7 @@ impl Eye {
         }
         if let Some(asker) = &mut self.asker {
             spend(&self.replay, LOOK_MS);
-            let due = self.replay.is_some().then_some(now + ANSWER_MS);
+            let due = self.replay.is_some().then_some(now + self.answer_ms);
             asker.ask(track, cut, due);
             self.who.asked(track);
         }

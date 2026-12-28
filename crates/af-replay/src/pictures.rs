@@ -92,8 +92,24 @@ impl Reader {
     }
 }
 
-/// Play the pictures as if autofocus was switched on with the first one.
-pub fn play(clip: &Clip, mut reader: Reader) -> Result<Vec<State>, String> {
+/// How soon an answer about a face is there, in milliseconds, and with which picture it begins. Between
+/// two pictures are 133 ms, so answers nearer to each other than that are the same play.
+pub const PLAYS: [(u64, usize); 5] = [(400, 0), (530, 0), (670, 0), (400, 1), (530, 1)];
+
+/// One play.
+pub struct Played {
+    pub states: Vec<State>,
+    /// The part of a core that an N100 would have used, in percent, and the looks at faces.
+    pub share: f64,
+    pub looks: usize,
+}
+
+/// Play the pictures as if autofocus was switched on with the picture `begins`.
+pub fn play(
+    clip: &Clip,
+    mut reader: Reader,
+    (answer_ms, begins): (u64, usize),
+) -> Result<Played, String> {
     let mut config = Config {
         follow_face: true,
         ..Config::default()
@@ -107,20 +123,24 @@ pub fn play(clip: &Clip, mut reader: Reader) -> Result<Vec<State>, String> {
     (config.area.width, config.area.height) = (MIN_SIDE, MIN_SIDE);
 
     let faces = Faces::default();
-    let mut eye = Eye::new(faces.clone())?.replayed();
+    let mut eye = Eye::new(faces.clone())?.replayed(answer_ms);
     eye.switched_on();
     let mut presses = clip.presses.iter().peekable();
-    let mut states = Vec::new();
+    let (mut states, mut looks) = (Vec::new(), 0);
     for i in 0.. {
         let Some(mut picture) = reader.read()? else {
             break;
         };
+        if i < begins {
+            continue;
+        }
         let at = i as f64 / PICTURES_PER_SECOND;
         while presses.next_if(|p| p.0 <= at).is_some() {
             faces.press();
         }
         let now = time(i);
         eye.look(now, &mut picture, &config)?;
+        looks += eye.looked().len();
         let shown = faces.shown_at(now);
         let head = shown.locked.map(|i| {
             let square = shown.faces[i];
@@ -138,5 +158,10 @@ pub fn play(clip: &Clip, mut reader: Reader) -> Result<Vec<State>, String> {
     if states.is_empty() {
         return Err(format!("{}: no pictures", clip.name));
     }
-    Ok(states)
+    let seconds = states.len() as f64 / PICTURES_PER_SECOND;
+    Ok(Played {
+        states,
+        share: eye.replay_used() as f64 / 10.0 / seconds,
+        looks,
+    })
 }

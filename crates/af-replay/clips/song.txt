@@ -3,8 +3,8 @@
 held W
 head 140
 step 0.5
-pictures 0.5 0.5 70.0
-numbers 2.5 2.0 70.0
+pictures 3.0 2.4 3.0 66.0
+numbers 5.5 4.2 3.0 70.8
 0 W 928 227 v
 0.5 W 982 230 v
 1 W 993 227 v
