@@ -388,6 +388,15 @@ impl Target {
                 }
             })
         };
+        // Whether a face that is nobody's yet is about as near.
+        let which = |i: usize, j: usize| {
+            let track = &self.tracks[i];
+            let near = (away(track, &self.seen[j]) + EITHER).min(NEAR);
+            self.seen.iter().enumerate().any(|(k, face)| {
+                let new = k != j && !taken.contains(&Some(k));
+                new && away(track, face) < near && size_ratio(face, &track.face) < OTHER
+            })
+        };
         // Whoever appeared while the held one was not seen may be them, and this somebody else: the
         // camera was turned (cam5, 27.12.2026: the next singer stood where the first one had been).
         // It turns sideways, so a face much higher or lower is no reason to doubt.
@@ -402,7 +411,7 @@ impl Target {
         let either: Vec<bool> = taken
             .iter()
             .enumerate()
-            .map(|(i, j)| j.is_some_and(|j| instead(i) || either(i, j)))
+            .map(|(i, j)| j.is_some_and(|j| instead(i) || which(i, j) || either(i, j)))
             .collect();
         let missed = if self.is_beside() {
             MISSED_BESIDE_MS
