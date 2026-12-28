@@ -34,6 +34,8 @@ const NEAR: f64 = 1.5;
 const OTHER: f64 = 1.35;
 /// Farther than this is a jump.
 const JUMP: f64 = 0.5;
+/// So many widths somebody comes while the camera is turned and the held one is not seen.
+const CAME: f64 = 2.5;
 /// Not found for longer than this, somebody else may have come to the place: with somebody beside
 /// after one missed look already.
 const MISSED_MS: u64 = 600;
@@ -408,10 +410,22 @@ impl Target {
                     t.born > mine.seen && level(t) && size_ratio(&t.face, &mine.face) < OTHER
                 })
         };
+        // Whoever was seen later than the held one, and is not now, may have come to their place while
+        // the camera was turned. The size tells which of the two fits better.
+        let later = |i: usize, j: usize| {
+            let (mine, face) = (&self.tracks[i], &self.seen[j]);
+            let better = |t: &Track| size_ratio(&t.face, face) < size_ratio(&mine.face, face);
+            self.held == Some(mine.id)
+                && self.tracks.iter().zip(&taken).any(|(t, j)| {
+                    j.is_none() && t.seen > mine.seen && away(t, face) < CAME && better(t)
+                })
+        };
         let either: Vec<bool> = taken
             .iter()
             .enumerate()
-            .map(|(i, j)| j.is_some_and(|j| instead(i) || which(i, j) || either(i, j)))
+            .map(|(i, j)| {
+                j.is_some_and(|j| instead(i) || later(i, j) || which(i, j) || either(i, j))
+            })
             .collect();
         let missed = if self.is_beside() {
             MISSED_BESIDE_MS
