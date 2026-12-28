@@ -52,9 +52,15 @@ const OWN: f64 = 0.8;
 /// Nobody walks so fast that their size changes by more than this part in a second.
 const FASTEST: f64 = 0.12;
 
-/// With others around, a body this many times wider than usual for the person is somebody in front
-/// (cam5, 27.12.2026: a boy of 4.4 to 6 faces was tied to a speaker of 2.3 to 3.1).
+/// A body this many times wider than usual for the person is somebody in front (cam5, 27.12.2026: a boy
+/// of 4.4 to 7.3 faces was tied to a speaker of 2.3 to 3.1).
 const WIDER: f64 = 1.5;
+/// Unless it is the person from the front, who was seen only from the side: then so many looks in a row
+/// tell about the same width, in the clothes of the person, and nobody is wider than this many faces
+/// (in the clips 4.4 to 4.7 from the front). The boy was never as wide for longer than 1.6 s.
+const EQUAL: f64 = 1.2;
+const EQUAL_LOOKS: usize = 4;
+const WIDEST: f64 = 5.0;
 /// Usual is the middle one of the last so many ties, when there are a few. It goes along with
 /// whoever turns to the camera: everything up to that is taken and counts.
 const TIES: usize = 15;
@@ -96,6 +102,10 @@ pub struct Body {
     /// How many times wider than the face the body was at the last ties. It belongs to the person,
     /// and stays when the body is let go.
     widths: Vec<f64>,
+    /// The clothes at these ties. They belong to the person too.
+    clothes: Option<Look>,
+    /// The last widths that were not usual, one after the other.
+    refused: Vec<f64>,
 }
 
 /// The shared part of two looks, `0..1`.
@@ -133,8 +143,9 @@ impl Body {
             }
             return false;
         };
-        let alone = !is_crowd(&place, people) && !self.is_crowded(now);
-        if !alone && !self.is_usual(place.width / face.width) {
+        let width = place.width / face.width;
+        let turned = !self.is_usual(width);
+        if turned && !self.is_from_the_front(width, &look) {
             // Somebody in front was found. Looking again at once would find them again.
             if let Some(old) = &mut self.followed {
                 old.crowded = Some(now);
@@ -142,10 +153,19 @@ impl Body {
             self.go_along(now, face);
             return true;
         }
-        if self.widths.len() == TIES {
-            self.widths.remove(0);
+        if turned {
+            // What was usual before was from the side, and the marks were for somebody in front.
+            self.widths = std::mem::take(&mut self.refused);
+            self.let_go();
+        } else {
+            self.refused.clear();
+            if self.widths.len() == TIES {
+                self.widths.remove(0);
+            }
+            self.widths.push(width);
         }
-        self.widths.push(place.width / face.width);
+        let mixed = |old: Look| std::array::from_fn(|i| mix(old[i], look[i]));
+        self.clothes = Some(self.clothes.map_or(look, mixed));
         let mm = mm.unwrap_or(1.0);
         let new = Followed {
             seen: now,
@@ -258,9 +278,37 @@ impl Body {
         widths.len() < FEW_TIES || width < WIDER * widths[widths.len() / 2]
     }
 
+    /// The same for a body that is not usual: after a few looks that agree it is the person, who has
+    /// turned to the camera.
+    fn is_from_the_front(&mut self, width: f64, look: &Look) -> bool {
+        let equal = |w: &f64| (width / w).max(w / width) < EQUAL;
+        if !self.refused.iter().all(equal) {
+            self.refused.clear();
+        }
+        if width > WIDEST || self.clothes.is_some_and(|c| alike(&c, look) < ALIKE) {
+            self.refused.clear();
+            return false;
+        }
+        self.refused.push(width);
+        self.refused.len() >= EQUAL_LOOKS
+    }
+
+    /// Nobody knows for sure whose face is seen: what is not usual says nothing about the person.
+    pub fn is_not_sure(&mut self) {
+        self.refused.clear();
+    }
+
+    /// The operator has chosen: what was usual before may be somebody else's. The body that is
+    /// followed is that of the chosen one.
+    pub fn chosen(&mut self) {
+        self.widths.clear();
+        self.refused.clear();
+        self.clothes = None;
+    }
+
     /// Another person is followed from now on.
     pub fn forget(&mut self) {
-        self.widths.clear();
+        self.chosen();
         self.let_go();
     }
 
@@ -268,6 +316,7 @@ impl Body {
     pub fn let_go(&mut self) {
         self.followed = None;
         self.others.clear();
+        self.refused.clear();
     }
 
     /// The face at the head of the followed body, if it was seen just now: not one on somebody else's

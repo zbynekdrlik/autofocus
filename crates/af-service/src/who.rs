@@ -48,6 +48,7 @@ impl Who {
             self.body.forget();
             (self.turned, self.rounds) = (false, 0);
         }
+        self.body.chosen();
         self.target.forget_face();
     }
 
@@ -140,6 +141,9 @@ impl Who {
 
     /// Tie the body to the face that [`Who::found`] returned. Returns whether it was found.
     pub fn tie(&mut self, now: u64, face: &Face, people: &[(Face, Look)]) -> bool {
+        if !self.target.is_sure() {
+            self.body.is_not_sure();
+        }
         let tied = self.body.tie(now, face, people, self.focal_length);
         if tied {
             self.rounds = BODY_EVERY - 1;
