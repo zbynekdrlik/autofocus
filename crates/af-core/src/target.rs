@@ -111,6 +111,8 @@ enum Said {
 struct Track {
     id: u32,
     face: Face,
+    /// When it was found first, and last.
+    born: u64,
     seen: u64,
     said: Said,
     /// The likeness of the last sharp looks that were too low.
@@ -129,6 +131,14 @@ struct Track {
     blurred: u32,
 }
 
+/// A look that was asked for. Its answer is about the moment of its picture.
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    id: u32,
+    /// It shows the one who was chosen, and nobody else can be there yet.
+    chosen: bool,
+}
+
 /// A face that may be the lost person, too blurred to be known.
 #[derive(Debug, Clone, Copy)]
 struct Guess {
@@ -142,6 +152,7 @@ impl Track {
         Self {
             id,
             face,
+            born: now,
             seen: now,
             said: Said::Unknown,
             low: Vec::new(),
@@ -213,6 +224,7 @@ pub struct Target {
     guess: Option<Guess>,
     /// They were known since the last guess.
     may_guess: bool,
+    asked: Option<Asked>,
 }
 
 /// The bigger size divided by the smaller one.
@@ -254,6 +266,7 @@ impl Target {
             company: None,
             guess: None,
             may_guess: false,
+            asked: None,
         }
     }
 
@@ -302,6 +315,7 @@ impl Target {
         self.memory.forget();
         self.provisional = false;
         (self.guess, self.may_guess) = (None, false);
+        self.asked = None;
         for track in &mut self.tracks {
             let id = self.next_id;
             self.next_id = id.wrapping_add(1);
@@ -374,10 +388,21 @@ impl Target {
                 }
             })
         };
+        // Whoever appeared while the held one was not seen may be them, and this somebody else: the
+        // camera was turned (cam5, 27.12.2026: the next singer stood where the first one had been).
+        // It turns sideways, so a face much higher or lower is no reason to doubt.
+        let instead = |i: usize| {
+            let mine = &self.tracks[i];
+            let level = |t: &Track| (t.face.y - mine.face.y).abs() < mine.face.width;
+            self.held == Some(mine.id)
+                && self.tracks.iter().any(|t| {
+                    t.born > mine.seen && level(t) && size_ratio(&t.face, &mine.face) < OTHER
+                })
+        };
         let either: Vec<bool> = taken
             .iter()
             .enumerate()
-            .map(|(i, j)| j.is_some_and(|j| either(i, j)))
+            .map(|(i, j)| j.is_some_and(|j| instead(i) || either(i, j)))
             .collect();
         let missed = if self.is_beside() {
             MISSED_BESIDE_MS
@@ -667,31 +692,48 @@ impl Target {
         next.map(|t| (t.id, t.face))
     }
 
+    /// The first look at the held person. One of a turned face counts until there is a better one.
+    fn remember_first(&mut self, look: &Portrait) {
+        self.memory.add(&look.print);
+        self.provisional = !look.good;
+        self.may_guess = true;
+    }
+
+    /// The face of [`Target::wants`] is looked at now. Tell before what happens next.
+    pub fn asked(&mut self, id: u32) {
+        let open = self.track(id).is_none_or(|t| t.open.is_some());
+        let chosen = self.memory.is_empty() && self.held == Some(id) && !(open && self.is_beside());
+        self.asked = Some(Asked { id, chosen });
+    }
+
     /// What a look at the face of this track has shown. `None`: it could not be looked at.
     pub fn told(&mut self, now: u64, id: u32, portrait: Option<Portrait>) {
         let (is_held, beside) = (self.held == Some(id), self.is_beside());
+        let chosen = self.asked.take().is_some_and(|a| a.id == id && a.chosen);
         let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) else {
+            // Nobody knows where they are by now, but it is known what they look like.
+            if chosen && let Some(look) = portrait.filter(|p| p.good || p.turned) {
+                self.remember_first(&look);
+            }
             return;
         };
         track.asked = Some(now);
         track.times += 1;
-        let Some(Portrait {
+        let Some(look) = portrait else {
+            return;
+        };
+        let Portrait {
             print,
             sharp,
             good,
             turned,
-        }) = portrait
-        else {
-            return;
-        };
+        } = look;
         let mistaken = beside || track.open.is_some();
         if self.memory.is_empty() {
             // Whoever the operator took, as long as nobody else can be there by now.
-            if is_held && (good || turned) && !(beside && track.open.is_some()) {
-                self.memory.add(&print);
-                self.provisional = !good;
+            if is_held && (good || turned) && (chosen || !(beside && track.open.is_some())) {
                 (track.said, track.proven, track.open) = (Said::Them(1.0), now, None);
-                self.may_guess = true;
+                self.remember_first(&look);
             }
             return;
         }

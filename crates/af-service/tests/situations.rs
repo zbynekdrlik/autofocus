@@ -330,6 +330,7 @@ impl Scene {
         {
             let portrait = self.at(&face).map(|who| self.portrait(who));
             self.looks_at = Some((track, portrait, self.now + LOOK_MS));
+            self.who.asked(track);
         }
     }
 

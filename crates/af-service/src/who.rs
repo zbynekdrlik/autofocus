@@ -45,7 +45,7 @@ impl Who {
     pub fn switched_on(&mut self, now: u64) {
         if self.target.face(now).is_none() && self.head(now).is_none() {
             self.target.forget();
-            self.body.let_go();
+            self.body.forget();
             (self.turned, self.rounds) = (false, 0);
         }
         self.target.forget_face();
@@ -60,7 +60,7 @@ impl Who {
     pub fn next(&mut self, now: u64) -> bool {
         let changed = self.target.next(now);
         if changed {
-            self.body.let_go();
+            self.body.forget();
             (self.turned, self.rounds) = (false, 0);
         }
         changed
@@ -176,6 +176,11 @@ impl Who {
     /// Whether it is known what the followed person looks like.
     pub fn knows_them(&self) -> bool {
         self.target.knows_them()
+    }
+
+    /// The face of [`Who::wants`] is looked at now.
+    pub fn asked(&mut self, track: u32) {
+        self.target.asked(track);
     }
 
     /// The answer to [`Who::wants`]. `None`: the face could not be looked at.

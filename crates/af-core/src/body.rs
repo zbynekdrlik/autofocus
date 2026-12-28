@@ -52,6 +52,14 @@ const OWN: f64 = 0.8;
 /// Nobody walks so fast that their size changes by more than this part in a second.
 const FASTEST: f64 = 0.12;
 
+/// With others around, a body this many times wider than usual for the person is somebody in front
+/// (cam5, 27.12.2026: a boy of 4.4 to 6 faces was tied to a speaker of 2.3 to 3.1).
+const WIDER: f64 = 1.5;
+/// Usual is the middle one of the last so many ties, when there are a few. It goes along with
+/// whoever turns to the camera: everything up to that is taken and counts.
+const TIES: usize = 15;
+const FEW_TIES: usize = 3;
+
 #[derive(Debug, Clone, Copy)]
 struct Followed {
     /// When it was seen last.
@@ -85,6 +93,9 @@ pub struct Body {
     followed: Option<Followed>,
     /// Where the others around stood at the last look.
     others: Vec<Face>,
+    /// How many times wider than the face the body was at the last ties. It belongs to the person,
+    /// and stays when the body is let go.
+    widths: Vec<f64>,
 }
 
 /// The shared part of two looks, `0..1`.
@@ -122,6 +133,19 @@ impl Body {
             }
             return false;
         };
+        let alone = !is_crowd(&place, people) && !self.is_crowded(now);
+        if !alone && !self.is_usual(place.width / face.width) {
+            // Somebody in front was found. Looking again at once would find them again.
+            if let Some(old) = &mut self.followed {
+                old.crowded = Some(now);
+            }
+            self.go_along(now, face);
+            return true;
+        }
+        if self.widths.len() == TIES {
+            self.widths.remove(0);
+        }
+        self.widths.push(place.width / face.width);
         let mm = mm.unwrap_or(1.0);
         let new = Followed {
             seen: now,
@@ -225,6 +249,19 @@ impl Body {
             },
             ..old
         });
+    }
+
+    /// Whether a body so many times wider than the face can be theirs.
+    fn is_usual(&self, width: f64) -> bool {
+        let mut widths = self.widths.clone();
+        widths.sort_by(f64::total_cmp);
+        widths.len() < FEW_TIES || width < WIDER * widths[widths.len() / 2]
+    }
+
+    /// Another person is followed from now on.
+    pub fn forget(&mut self) {
+        self.widths.clear();
+        self.let_go();
     }
 
     /// It is not the one to follow, or not any more.

@@ -497,6 +497,7 @@ impl Eye {
             spend(&self.replay, LOOK_MS);
             let due = self.replay.is_some().then_some(now + ANSWER_MS);
             asker.ask(track, cut, due);
+            self.who.asked(track);
         }
         Ok(())
     }

@@ -319,6 +319,7 @@ pub fn play(clip: &Clip) -> Result<Vec<State>, String> {
                 who.told(now, track, None);
             } else if who.knows_them() || clear {
                 answer = Some((now + ANSWER_MS, track, portrait));
+                who.asked(track);
             }
         }
         let head = who.face(now);
