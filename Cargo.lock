@@ -40,6 +40,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "af-replay"
+version = "1.2.0"
+dependencies = [
+ "af-api",
+ "af-core",
+ "af-face",
+ "af-service",
+ "clap",
+]
+
+[[package]]
 name = "af-service"
 version = "1.2.0"
 dependencies = [

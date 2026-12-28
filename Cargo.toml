@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/af-api", "crates/af-core", "crates/af-face", "crates/af-service"]
+members = ["crates/af-api", "crates/af-core", "crates/af-face", "crates/af-replay", "crates/af-service"]
 # The web page: a WASM build of its own (Trunk), embedded in the service.
 exclude = ["crates/af-ui"]
 resolver = "3"
@@ -19,6 +19,12 @@ codegen-units = 1
 strip = true
 # A dead engine thread must end the program, so that systemd starts it again.
 panic = "abort"
+
+# For the recordings (scripts/recordings.sh): fast enough, and built much sooner than a release.
+[profile.replay]
+inherits = "release"
+lto = false
+codegen-units = 16
 
 [workspace.lints.rust]
 unsafe_code = "deny"
