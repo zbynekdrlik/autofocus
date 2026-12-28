@@ -1159,6 +1159,34 @@ mod tests {
         assert_eq!(t.face(8820).map(|f| f.x), Some(880.0));
     }
 
+    /// cam5, 27.12.2026, 10:39:05: the speaker was hidden for 1.3 s, the camera was turned, and the
+    /// neighbour, who had been seen all the time, came to the speaker's place and was held for 2 s.
+    #[test]
+    fn a_neighbour_seen_later_may_be_the_face_that_comes_back() {
+        let mut t = known();
+        let neighbour = |x: f64| Face {
+            width: 155.0,
+            height: 200.0,
+            ..face(x, 260.0)
+        };
+        t.somebody_beside(true);
+        for now in [4260, 4520] {
+            t.found(now, &[neighbour(600.0), face(1000.0, 300.0)], 960.0, 540.0);
+        }
+        for (now, x) in [(4780, 610.0), (5040, 630.0), (5300, 660.0)] {
+            t.found(now, &[neighbour(x)], 960.0, 540.0);
+        }
+        t.found(5560, &[neighbour(980.0)], 960.0, 540.0);
+        assert!(!t.is_found(), "the neighbour is held");
+        // The speaker themselves, as big as before, is taken.
+        let mut t = known();
+        for now in (4260..5300).step_by(260) {
+            t.found(now, &[neighbour(660.0)], 960.0, 540.0);
+        }
+        t.found(5300, &[face(980.0, 300.0)], 960.0, 540.0);
+        assert!(t.is_found());
+    }
+
     /// Fourth review: only a turned look is known, and somebody else stands there without a jump. Their
     /// look replaced it, and they were followed for good.
     #[test]
