@@ -827,7 +827,8 @@ mod tests {
         assert_eq!(body.head_in_sight(11_000), None);
     }
 
-    /// The speaker had been alone, and somebody covers them from one look to the next.
+    /// The speaker had been alone, and somebody covers them from one look to the next. Whoever stays as
+    /// wide for longer than that cannot be told from somebody who has turned to the camera.
     #[test]
     fn who_covers_somebody_alone_is_not_theirs_either() {
         let mut body = Body::default();
@@ -844,44 +845,52 @@ mod tests {
         }
     }
 
-    /// Seen only from the side at first. From the front nobody was tied any more with others around.
+    /// Seen only from the side at first, and then from the front: sixth review, also wider than five faces
+    /// or in other light. They were never tied again, not even alone.
     #[test]
-    fn who_turns_to_the_camera_among_others_gets_their_body_back() {
-        for let_go in [false, true] {
-            let mut body = Body::default();
-            for i in 0..3 {
-                body.tie(i * 1040, &face(1000.0), &wide(2.3, WHITE), None);
+    fn who_turns_to_the_camera_gets_their_body_back() {
+        for (faces, clothes) in [(4.3, WHITE), (5.4, WHITE), (4.3, DARK)] {
+            for (let_go, around) in [(false, 2), (true, 2), (false, 1), (true, 1)] {
+                let mut body = Body::default();
+                let mut looks = (0..123).map(|i| {
+                    if i == 3 && let_go {
+                        body.let_go();
+                    }
+                    let people = if i < 3 {
+                        wide(2.3, WHITE)
+                    } else {
+                        wide(faces, clothes)
+                    };
+                    body.tie(i * 1040, &face(1000.0), &people[..around], None);
+                    body.width_in_faces().is_some_and(|w| w > 2.5)
+                });
+                let first = looks.position(|tied| tied);
+                let soon = first.is_some_and(|i| i < 3 + TIES);
+                assert!(soon, "{faces} {let_go} {around}: {first:?}");
             }
-            if let_go {
-                body.let_go();
-            }
-            let mut ties = (3..123).map(|i| {
-                body.tie(i * 1040, &face(1000.0), &wide(4.3, WHITE), None);
-                body.width_in_faces().is_some_and(|w| w > 2.5)
-            });
-            let first = ties.position(|tied| tied);
-            assert!(first.is_some_and(|i| i < TIES), "{let_go}: {first:?}");
         }
     }
 
-    /// Whoever stands in front for long while the face is seen above them: too wide, in other clothes,
-    /// or never twice the same.
+    /// Whoever stands in front while the face is seen above them, in the same clothes too, or for long but
+    /// never twice as wide.
     #[test]
-    fn who_stands_in_front_does_not_get_in_by_staying() {
-        let boys: [(&[f64], Look); 3] = [
-            (&[6.5], WHITE),
-            (&[4.6], DARK),
-            (&[4.4, 6.0, 4.9, 7.0], WHITE),
-        ];
-        for (widths, clothes) in boys {
-            let mut body = Body::default();
-            for i in 0..8 {
-                body.tie(i * 1040, &face(1000.0), &wide(2.5, WHITE), None);
-            }
-            for i in 8..8 + TIES as u64 - 1 {
-                let faces = widths[i as usize % widths.len()];
-                body.tie(i * 1040, &face(1000.0), &wide(faces, clothes), None);
-                assert_eq!(body.width_in_faces(), Some(2.5), "{i}: {widths:?}");
+    fn who_stands_in_front_is_not_theirs() {
+        let long: &[f64] = &[4.4, 6.0, 4.9, 7.0];
+        for (widths, looks) in [
+            (&[4.6][..], TIES as u64 - 1),
+            (&[6.5], TIES as u64 - 1),
+            (long, 52),
+        ] {
+            for clothes in [WHITE, DARK] {
+                let mut body = Body::default();
+                for i in 0..8 {
+                    body.tie(i * 1040, &face(1000.0), &wide(2.5, WHITE), None);
+                }
+                for i in 8..8 + looks {
+                    let faces = widths[i as usize % widths.len()];
+                    body.tie(i * 1040, &face(1000.0), &wide(faces, clothes), None);
+                    assert_eq!(body.width_in_faces(), Some(2.5), "{i}: {widths:?}");
+                }
             }
         }
     }

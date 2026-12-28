@@ -1284,8 +1284,9 @@ mod tests {
         }
     }
 
-    /// Fifth review: the held face jumped beside a neighbour, while autofocus was off or just after. The
-    /// doubt never ended, and no look was ever learnt.
+    /// Fifth review: the held face jumped beside a neighbour while autofocus was off. The doubt never
+    /// ended, and no look was ever learnt. After the choice a jump is a doubt: see
+    /// `whoever_is_found_aside_with_a_third_one_beside_is_not_learnt`.
     #[test]
     fn a_doubt_from_before_the_choice_does_not_count() {
         let faces = |x: f64| [face(800.0, 300.0), face(x, 300.0), face(1330.0, 300.0)];
@@ -1336,6 +1337,60 @@ mod tests {
             looked_at(&mut t, now + 61_000, &there, |_| 1);
             assert!(t.knows_them(), "{others}: nobody is learnt after a choice");
         }
+    }
+
+    /// Sixth review: the speaker looked down and was missed once, while the face of a singer was found far
+    /// away. Then both are seen, and the speaker was never learnt.
+    #[test]
+    fn who_is_back_while_the_new_one_is_seen_elsewhere_is_learnt() {
+        let (me, singer) = (face(1000.0, 300.0), face(300.0, 330.0));
+        for missed in [1, 3] {
+            let mut t = target();
+            t.found(0, &[me], 960.0, 540.0);
+            for i in 1..=missed {
+                t.found(i * 260, &[singer], 960.0, 540.0);
+            }
+            // The singer is not found every time either.
+            let back = (missed + 1) * 260;
+            t.found(back, &[me], 960.0, 540.0);
+            looked_at(&mut t, back + 260, &[me, singer], |f| {
+                usize::from(f.x < 900.0)
+            });
+            assert!(t.knows_them(), "{missed}");
+            assert_eq!(t.face(back + 60_000).map(|f| f.x), Some(1000.0));
+        }
+    }
+
+    /// Sixth review: the chosen one is not found, and somebody is found a little aside with a third one
+    /// beside. They were learnt as the chosen one.
+    #[test]
+    fn whoever_is_found_aside_with_a_third_one_beside_is_not_learnt() {
+        for (aside, third) in [(1120.0, 1400.0), (1150.0, 1420.0), (1240.0, 1540.0)] {
+            let mut t = target();
+            let faces = |x: f64| [face(x, 300.0), face(third, 300.0)];
+            t.found(0, &faces(1000.0), 1000.0, 300.0);
+            looked_at(&mut t, 260, &faces(aside), |f| {
+                1 + usize::from(f.x == third)
+            });
+            assert!(!t.knows_them(), "{aside} {third}");
+        }
+    }
+
+    /// Nobody else is there to go on to, so the press chooses the one who is held.
+    #[test]
+    fn a_press_ends_the_doubt_about_somebody_alone() {
+        let there = [face(1000.0, 300.0)];
+        let mut t = target();
+        t.found(0, &there, 960.0, 540.0);
+        t.found(260, &[face(1600.0, 300.0)], 960.0, 540.0);
+        looked_at(&mut t, 520, &there, |_| 0);
+        assert!(!t.knows_them());
+        assert!(!t.next(60_300));
+        looked_at(&mut t, 60_520, &there, |_| 0);
+        assert!(t.knows_them());
+        // Somebody who is known stays known.
+        assert!(!t.next(120_300));
+        assert!(t.knows_them());
     }
 
     /// The camera is turned while the first look at the chosen one is under way. Its picture was from

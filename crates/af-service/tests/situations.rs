@@ -2095,3 +2095,83 @@ fn whoever_covers_the_speaker_after_a_gap_is_not_measured() {
         }
     }
 }
+
+/// Sixth review: the speaker was tied from the side first, and is then seen from the front, wider than
+/// five faces or in other light. Turned away later, they were lost at once, also when alone.
+#[test]
+fn who_was_seen_from_the_side_first_is_held_when_they_turn_away() {
+    for alone in [true, false] {
+        for (first, wide) in [(0.55, 1.0), (0.55, 1.2), (0.7, 1.2)] {
+            for before in [WHITE, DARK] {
+                let mut scene = Scene::off(OnAir::No);
+                (scene.wide, scene.people[0].clothes) = (first, before);
+                if !alone {
+                    scene.people.push(Person {
+                        seen: Seen::Back,
+                        ..person(1700.0, DARK)
+                    });
+                }
+                scene.switch(true);
+                scene.run(8000);
+                (scene.wide, scene.people[0].clothes) = (wide, WHITE);
+                scene.run(30_000);
+                scene.seen = Seen::Back;
+                let held = held(&scene.follows(8000, |_, _| {}));
+                assert!(held > 0.95, "{alone} {first} {wide} {before:?}: {held}");
+            }
+        }
+    }
+}
+
+/// Sixth review: switched on while the speaker looks down, with singers behind whose faces come and go.
+/// In nine of twenty runs they were never learnt.
+#[test]
+fn the_speaker_is_learnt_with_a_choir_behind() {
+    for singers in [1, 3] {
+        for seed in 0..20 {
+            let mut scene = Scene::off(OnAir::No);
+            scene.chance = 1000 + seed * 7919;
+            for x in [500.0, 1420.0, 1750.0].into_iter().take(singers) {
+                scene.people.push(Person {
+                    size: 0.85,
+                    missed: 0.6,
+                    y: 300.0,
+                    ..person(x, DARK)
+                });
+            }
+            (scene.missed, scene.shows) = (0.3, 0.4);
+            scene.switch(true);
+            scene.run(3000);
+            scene.shows = 1.0;
+            scene.run(5000);
+            assert!(scene.who.knows_them(), "{singers} singers, run {seed}");
+        }
+    }
+}
+
+/// Sixth review: somebody in the same clothes stands in front for a while and the face is seen above them.
+/// Four looks were enough to take their body for the speaker's.
+#[test]
+fn whoever_stands_in_front_for_some_seconds_is_not_measured() {
+    for size in [1.0, 1.1, 1.3] {
+        for clothes in [WHITE, DARK] {
+            for stays in [3000, 5000, 8000] {
+                let mut scene = Scene::off(OnAir::No);
+                scene.wide = 0.55;
+                scene.switch(true);
+                scene.run(10_000);
+                scene.people.push(Person {
+                    best: SHARP + 0.02,
+                    size,
+                    seen: Seen::Back,
+                    ..person(990.0, clothes)
+                });
+                scene.covered = true;
+                scene.run(stays);
+                scene.seen = Seen::Nobody;
+                let wrong = wrong(&scene.follows(8000, |_, _| {}));
+                assert!(wrong <= 700, "{size} {clothes:?} {stays}: {wrong}");
+            }
+        }
+    }
+}
