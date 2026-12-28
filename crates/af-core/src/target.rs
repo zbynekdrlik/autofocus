@@ -1227,6 +1227,81 @@ mod tests {
         assert!(t.is_found());
     }
 
+    /// Follow these faces from `from` for 60 s, with a clear look at everybody who is asked about.
+    fn looked_at(t: &mut Target, from: u64, faces: &[Face], who: impl Fn(&Face) -> usize) {
+        for now in (from..from + 60_000).step_by(260) {
+            t.found(now, faces, 960.0, 540.0);
+            if let Some((id, face)) = t.wants(now) {
+                t.asked(id);
+                t.told(now + 100, id, Some(portrait(who(&face))));
+            }
+        }
+    }
+
+    /// Fifth review: the held face jumped beside a neighbour while autofocus was off. That doubt was
+    /// still there after switching on, and no look was ever learnt.
+    #[test]
+    fn a_doubt_from_before_the_choice_does_not_count() {
+        let faces = |x: f64| [face(800.0, 300.0), face(x, 300.0), face(1330.0, 300.0)];
+        let held = |f: &Face| usize::from((f.x - 1000.0).abs() > 1.0);
+        for choices in 1..3 {
+            let mut t = target();
+            for now in [0, 260, 520] {
+                t.found(now, &faces(1130.0), 1130.0, 300.0);
+            }
+            t.found(780, &faces(1000.0), 960.0, 540.0);
+            assert_eq!(t.face(780).map(|f| f.x), Some(1000.0));
+            for _ in 0..choices {
+                t.forget_face();
+            }
+            looked_at(&mut t, 1040, &faces(1000.0), held);
+            assert!(t.knows_them(), "{choices}");
+            assert_eq!(t.face(61_000).map(|f| f.x), Some(1000.0));
+        }
+        // The same with the button: to the next one and round again.
+        let mut t = target();
+        t.found(0, &faces(1130.0), 1130.0, 300.0);
+        t.found(260, &faces(1000.0), 960.0, 540.0);
+        for _ in 0..3 {
+            assert!(t.next(260));
+        }
+        looked_at(&mut t, 520, &faces(1000.0), held);
+        assert!(t.knows_them());
+    }
+
+    /// Fifth review: the camera was turned before the first clear look, and the next singer stood where
+    /// the chosen one had been. They were learnt as the chosen one.
+    #[test]
+    fn before_the_first_look_whoever_may_be_another_one_is_not_learnt() {
+        let there = [face(1000.0, 300.0)];
+        // The other one is seen for a moment, or until the track of the chosen one has ended.
+        for others in [1, 3, 40] {
+            let mut t = target();
+            t.found(0, &there, 960.0, 540.0);
+            let mut now = 0;
+            for _ in 0..others {
+                now += 260;
+                t.found(now, &[face(1600.0, 300.0)], 960.0, 540.0);
+            }
+            looked_at(&mut t, now + 260, &there, |_| 1);
+            assert!(!t.knows_them(), "{others}: the next one is learnt");
+            // A press is a new choice, and so is switching on.
+            t.forget_face();
+            looked_at(&mut t, now + 61_000, &there, |_| 1);
+            assert!(t.knows_them(), "{others}: nobody is learnt after a choice");
+        }
+    }
+
+    /// Two who stand close and cannot be told apart, and then one of them goes.
+    #[test]
+    fn before_the_first_look_whoever_of_two_stays_is_not_learnt() {
+        let mut t = target();
+        t.found(0, &[face(1000.0, 300.0), face(1240.0, 300.0)], 960.0, 540.0);
+        t.found(260, &[face(1120.0, 300.0)], 960.0, 540.0);
+        looked_at(&mut t, 5000, &[face(1120.0, 300.0)], |_| 1);
+        assert!(!t.knows_them());
+    }
+
     /// Fourth review: only a turned look is known, and somebody else stands there without a jump. Their
     /// look replaced it, and they were followed for good.
     #[test]

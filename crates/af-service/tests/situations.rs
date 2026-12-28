@@ -2034,3 +2034,64 @@ fn whoever_covers_the_speaker_is_not_measured() {
         }
     }
 }
+
+/// Fifth review of #31: the held face jumps beside a neighbour while autofocus is off. After switching
+/// on nobody was ever known, and the neighbour who came to the place was held for 18 of 20 s. The same
+/// after a press to the neighbour and one back.
+#[test]
+fn what_was_in_doubt_before_the_choice_is_known_after_it() {
+    for on_air in EVERYWHERE {
+        for pressed in [false, true] {
+            let mut scene = Scene::off(on_air);
+            scene.people.push(person(1260.0, DARK));
+            if pressed {
+                scene.switch(true);
+            }
+            scene.run(300);
+            scene.x = 1080.0;
+            scene.run(DETECTION_MS);
+            if pressed {
+                scene.press();
+                scene.run(500);
+                scene.press();
+            } else {
+                scene.switch(true);
+            }
+            scene.run(6000);
+            assert!(scene.who.knows_them(), "{on_air:?} {pressed}: not known");
+            scene.seen = Seen::Nobody;
+            scene.follows(2000, |scene, at| {
+                scene.people[1].x = 1260.0 - 0.09 * at as f64;
+            });
+            let wrong = wrong(&scene.follows(20_000, |_, _| {}));
+            assert!(wrong <= 1000, "{on_air:?} {pressed}: {wrong}");
+        }
+    }
+}
+
+/// Fifth review of #31: the speaker, seen from the side, is hidden for 3 s and comes back behind a boy
+/// whose body is the only one found. When he hides the face too, the square stayed on him.
+#[test]
+fn whoever_covers_the_speaker_after_a_gap_is_not_measured() {
+    for on_air in EVERYWHERE {
+        for (size, clothes) in [(1.25, DARK), (1.25, WHITE), (1.6, DARK), (1.6, WHITE)] {
+            let mut scene = Scene::off(on_air);
+            scene.wide = 0.55;
+            scene.switch(true);
+            scene.run(10_000);
+            scene.people.push(Person {
+                best: SHARP - 0.02,
+                size,
+                seen: Seen::Back,
+                ..person(960.0, clothes)
+            });
+            scene.seen = Seen::Nobody;
+            scene.run(3000);
+            (scene.seen, scene.covered) = (Seen::Face, true);
+            scene.run(5000);
+            scene.seen = Seen::Nobody;
+            let wrong = wrong(&scene.follows(8000, |_, _| {}));
+            assert!(wrong <= 700, "{on_air:?} {size} {clothes:?}: {wrong}");
+        }
+    }
+}

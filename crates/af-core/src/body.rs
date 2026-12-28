@@ -286,6 +286,12 @@ impl Body {
         there.max_by(|a, b| a.width.total_cmp(&b.width))
     }
 
+    /// How many times wider than the face the followed body is.
+    #[cfg(test)]
+    fn width_in_faces(&self) -> Option<f64> {
+        self.followed.map(|f| (100.0 * f.faces).round() / 100.0)
+    }
+
     /// Whether there is a body to follow.
     pub fn is_followed(&self) -> bool {
         self.followed.is_some()
@@ -750,5 +756,84 @@ mod tests {
         }
         assert!(body.head(1300).is_some());
         assert_eq!(body.head(1600), None);
+    }
+
+    /// A body this many faces wide with the face at 1000, and somebody else around.
+    fn wide(faces: f64, clothes: Look) -> [(Face, Look); 2] {
+        let own = person(1000.0, faces * face(0.0).width);
+        [(own, clothes), (person(1500.0, 560.0), DARK)]
+    }
+
+    /// The boy of `behind-the-boy`: his body is the only one found. Letting the own body go made him
+    /// alone, and nobody asked how wide the person usually is.
+    #[test]
+    fn a_body_let_go_does_not_make_the_next_one_theirs() {
+        let mut body = Body::default();
+        for i in 0..8 {
+            body.tie(i * 1040, &face(1000.0), &wide(2.5, WHITE), None);
+        }
+        body.let_go();
+        let boy = [(person(1000.0, 4.5 * face(0.0).width), WHITE)];
+        body.tie(11_000, &face(1000.0), &boy, None);
+        assert_eq!(body.head_in_sight(11_000), None);
+    }
+
+    /// The speaker had been alone, and somebody covers them from one look to the next.
+    #[test]
+    fn who_covers_somebody_alone_is_not_theirs_either() {
+        let mut body = Body::default();
+        for i in 0..8 {
+            let alone = [wide(2.5, WHITE)[0]];
+            body.tie(i * 1040, &face(1000.0), &alone, None);
+        }
+        for i in 8..40 {
+            let boy = [(person(1000.0, 6.5 * face(0.0).width), DARK)];
+            body.tie(i * 1040, &face(1000.0), &boy, None);
+            let head = body.head_in_sight(i * 1040).map(|h| h.width);
+            assert!(head.is_none_or(|w| w < 1.2 * face(0.0).width), "{i}");
+            assert_eq!(body.width_in_faces(), Some(2.5), "{i}: the boy is tied");
+        }
+    }
+
+    /// Seen only from the side at first. From the front nobody was tied any more with others around.
+    #[test]
+    fn who_turns_to_the_camera_among_others_gets_their_body_back() {
+        for let_go in [false, true] {
+            let mut body = Body::default();
+            for i in 0..3 {
+                body.tie(i * 1040, &face(1000.0), &wide(2.3, WHITE), None);
+            }
+            if let_go {
+                body.let_go();
+            }
+            let mut ties = (3..123).map(|i| {
+                body.tie(i * 1040, &face(1000.0), &wide(4.3, WHITE), None);
+                body.width_in_faces().is_some_and(|w| w > 2.5)
+            });
+            let first = ties.position(|tied| tied);
+            assert!(first.is_some_and(|i| i < 5), "{let_go}: {first:?}");
+        }
+    }
+
+    /// Whoever stands in front for long while the face is seen above them: too wide, in other clothes,
+    /// or never twice the same.
+    #[test]
+    fn who_stands_in_front_does_not_get_in_by_staying() {
+        let boys: [(&[f64], Look); 3] = [
+            (&[6.5], WHITE),
+            (&[4.6], DARK),
+            (&[4.4, 6.0, 4.9, 7.0], WHITE),
+        ];
+        for (widths, clothes) in boys {
+            let mut body = Body::default();
+            for i in 0..8 {
+                body.tie(i * 1040, &face(1000.0), &wide(2.5, WHITE), None);
+            }
+            for i in 8..60 {
+                let faces = widths[i as usize % widths.len()];
+                body.tie(i * 1040, &face(1000.0), &wide(faces, clothes), None);
+                assert_eq!(body.width_in_faces(), Some(2.5), "{i}: {widths:?}");
+            }
+        }
     }
 }
