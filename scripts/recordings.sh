@@ -22,6 +22,11 @@ log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 result=0
 nice target/replay/af-replay run --jobs "${JOBS:-3}" | tee "$log" || result=$?
+# The note is about the tree that was played.
+if [ -n "$(git status --porcelain)" ] || [ "$(git rev-parse HEAD)" != "$commit" ]; then
+  echo "the sources have changed meanwhile, nothing is noted: play again" >&2
+  exit 2
+fi
 verdict=passed
 [ "$result" -eq 0 ] || verdict=failed
 
