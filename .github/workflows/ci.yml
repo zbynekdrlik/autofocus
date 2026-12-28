@@ -85,14 +85,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
-      statuses: read
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          # The parents of the merge commit, for the next step.
-          fetch-depth: 2
       # They show people, so they are played on our own machine (issue #31).
       - name: The recordings of real services have passed
         run: scripts/recordings-passed.sh
