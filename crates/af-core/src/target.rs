@@ -131,6 +131,12 @@ struct Track {
     times: u32,
     /// So many looks in a row were blurred and not unlike the lost person.
     blurred: u32,
+    /// Before the first look: they may be the held one, and are not seen since. Seen again beside that
+    /// one, they are somebody else. When they stay away, nobody can tell any more.
+    missing: bool,
+    /// Before the first look: the held one was found somewhat aside. With somebody beside, that may be a
+    /// third one.
+    jumped: bool,
 }
 
 /// A look that was asked for. Its answer is about the moment of its picture.
@@ -164,6 +170,8 @@ impl Track {
             asked: None,
             times: 0,
             blurred: 0,
+            missing: false,
+            jumped: false,
         }
     }
 
@@ -235,8 +243,6 @@ pub struct Target {
     /// Before anybody knew their face the held one may have been mistaken for somebody else. Nobody
     /// is learnt then until the operator chooses again; only the place is held.
     mistaken: bool,
-    /// Somebody else came while the held one was not seen, and nobody knew their face yet.
-    came: bool,
 }
 
 /// The bigger size divided by the smaller one.
@@ -280,7 +286,6 @@ impl Target {
             may_guess: false,
             asked: None,
             mistaken: false,
-            came: false,
         }
     }
 
@@ -327,7 +332,7 @@ impl Target {
     /// Nobody's face is known any more. Whoever is seen just now stays the held one: the operator has
     /// chosen them, so every doubt from before that ends.
     pub fn forget_face(&mut self) {
-        (self.mistaken, self.came) = (false, false);
+        self.mistaken = false;
         self.memory.forget();
         self.provisional = false;
         (self.guess, self.may_guess) = (None, false);
@@ -340,6 +345,7 @@ impl Target {
             }
             track.doubt(id);
             (track.open, track.crossed) = (None, None);
+            (track.missing, track.jumped) = (false, false);
         }
     }
 
@@ -369,8 +375,9 @@ impl Target {
         self.seen.sort_by(|a, b| a.x.total_cmp(&b.x));
         let before = std::mem::replace(&mut self.seen_at, now);
         self.followed = None;
-        self.tracks
-            .retain(|t| now.saturating_sub(t.seen) <= TRACK_MS && t.seen <= now);
+        let lately = |t: &Track| now.saturating_sub(t.seen) <= TRACK_MS && t.seen <= now;
+        self.mistaken |= self.tracks.iter().any(|t| t.missing && !lately(t));
+        self.tracks.retain(lately);
         let away = |t: &Track, f: &Face| t.face.distance(f.x, f.y) / t.face.width;
         let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
         for (i, track) in self.tracks.iter().enumerate() {
@@ -486,6 +493,7 @@ impl Target {
         let together = |w: &(f64, f64, f64)| (w.0 - mean.0).hypot(w.1 - mean.1) <= JUMP / 2.0 * w.2;
         // One face alone tells nothing: it may be somebody else's.
         let pan = ways.len() > 1 && ways.iter().all(together);
+        let mut back = None;
         for (i, track) in self.tracks.iter_mut().enumerate() {
             let Some(j) = taken[i] else {
                 continue;
@@ -505,17 +513,38 @@ impl Target {
                 if is_held {
                     track.is_open(id, now);
                     // Without a memory there is nothing better than the nearest one.
-                    self.mistaken |= either[i] && self.memory.is_empty();
                     self.held = (!unknown || self.memory.is_empty()).then_some(id);
                 }
             }
-            (track.face, track.seen) = (self.seen[j], now);
+            if is_held && self.memory.is_empty() {
+                track.jumped |= jumped;
+                back = Some(((track.seen, track.face), self.seen[j]));
+            }
+            (track.face, track.seen, track.missing) = (self.seen[j], now, false);
         }
         for (j, face) in self.seen.iter().enumerate() {
             if !taken.contains(&Some(j)) {
                 self.tracks.push(Track::new(self.next_id, now, *face));
                 self.next_id = self.next_id.wrapping_add(1);
             }
+        }
+        if let Some((old, face)) = back {
+            self.is_back(now, old, &face);
+        }
+    }
+
+    /// Somebody is at the place of the held one, whose face nobody knows yet. They were seen last at
+    /// `seen`, as `old`. Whoever may be them just as well and is not seen now is missing: who came since
+    /// then, who is about as near, and who was seen later and fits better by the size.
+    fn is_back(&mut self, now: u64, (seen, old): (u64, Face), face: &Face) {
+        let away = |f: &Face| f.distance(face.x, face.y) / f.width;
+        let size = size_ratio(&old, face);
+        for t in self.tracks.iter_mut().filter(|t| t.seen < now) {
+            let theirs = size_ratio(&t.face, face);
+            let came = t.born > seen && t.is_level(face);
+            let near = away(&t.face) < (away(&old) + EITHER).min(NEAR);
+            let later = t.seen > seen && away(&t.face) < CAME && theirs < size && t.is_level(face);
+            t.missing |= theirs < OTHER && (came || near || later);
         }
     }
 
@@ -535,7 +564,6 @@ impl Target {
         at_head: Option<Face>,
     ) {
         self.take(now, faces, wish, at_head);
-        self.watch_the_place();
         self.make_a_guess(now);
     }
 
@@ -594,24 +622,11 @@ impl Target {
             Some(_) => None,
         };
         if let Some(id) = chosen.and_then(here).map(|t| t.id) {
-            self.mistaken |= self.came;
+            if let (Some(old), Some(face)) = (self.last, chosen) {
+                self.is_back(now, old, &face);
+            }
             self.hold(now, id);
         }
-    }
-
-    /// Whether somebody else came to about their height while the held one is not seen. Nobody has to be
-    /// there any more when a face comes back to the place.
-    fn watch_the_place(&mut self) {
-        let Some((seen, last)) = self.last.filter(|_| self.memory.is_empty()) else {
-            return;
-        };
-        if self.followed.is_some() {
-            self.came = false;
-            return;
-        }
-        let new =
-            |t: &Track| t.born > seen && t.is_level(&last) && size_ratio(&t.face, &last) < OTHER;
-        self.came |= self.tracks.iter().any(new);
     }
 
     /// With somebody beside, the held one is followed only while the looks go on to know them. The
@@ -769,7 +784,10 @@ impl Target {
 
     /// Whether this track is the one who was chosen, whose face nobody knows yet.
     fn is_chosen(&self, id: u32) -> bool {
-        self.memory.is_empty() && self.held == Some(id) && !self.mistaken
+        let jumped = self.track(id).is_none_or(|t| t.jumped) && self.is_beside();
+        let missing = self.tracks.iter().any(|t| t.missing);
+        let mistaken = self.mistaken || missing || jumped;
+        self.memory.is_empty() && self.held == Some(id) && !mistaken
     }
 
     /// The face of [`Target::wants`] is looked at now. Tell before what happens next.
@@ -804,7 +822,7 @@ impl Target {
         let mistaken = beside || track.open.is_some();
         if self.memory.is_empty() {
             // Whoever the operator took, as long as nobody else can be there by now.
-            if may_learn && (good || turned) {
+            if is_held && (good || turned) && (chosen || may_learn) {
                 (track.said, track.proven, track.open) = (Said::Them(1.0), now, None);
                 self.remember_first(&look);
             }
@@ -910,6 +928,10 @@ impl Target {
             (None, None) => 0,
         };
         let Some(face) = faces.get(next).filter(|_| followed != Some(next)).copied() else {
+            if followed.is_some() && self.memory.is_empty() {
+                // Nobody else is there, so it is them who were chosen.
+                self.forget_face();
+            }
             return false;
         };
         // Everybody gets a new number, so that no answer about the one before counts any more.
