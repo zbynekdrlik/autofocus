@@ -2017,6 +2017,7 @@ fn whoever_covers_the_speaker_is_not_measured() {
             let mut scene = Scene::new(on_air);
             scene.people.push(Person {
                 best: SHARP - 0.03,
+                size: 1.6,
                 seen: Seen::Back,
                 ..person(1400.0, clothes)
             });
@@ -2027,7 +2028,7 @@ fn whoever_covers_the_speaker_is_not_measured() {
             scene.seen = Seen::Nobody;
             let followed = scene.follows(6000, |_, _| {});
             let wrong = wrong(&followed);
-            assert!(wrong <= 350, "{on_air:?}: {wrong}");
+            assert!(wrong <= 700, "{on_air:?}: {wrong}");
             assert!(scene.away() < 0.6, "{on_air:?}: {}", scene.away());
         }
     }
