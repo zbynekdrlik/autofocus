@@ -2,7 +2,9 @@
 
 use af_service::api::{Service, Wanted, router};
 use af_service::button;
+use af_service::companion;
 use af_service::eye::Eye;
+use af_service::fohmixer::{self, Hub};
 use af_service::load;
 use af_service::relay::Relay;
 use af_service::runner::run;
@@ -30,6 +32,15 @@ struct Args {
     /// vswitcher, which knows whose picture is on air.
     #[arg(long, default_value = "http://strih.lan:8780")]
     vswitcher: String,
+    /// Companion, which knows the scene of the service.
+    #[arg(long, default_value = "http://companion.lan:8000")]
+    companion: String,
+    /// fohmixer's hub, which knows the microphones, as `http://host:port`. Only with its key.
+    #[arg(long, env = "AUTOFOCUS_FOHMIXER")]
+    fohmixer: Option<String>,
+    /// The file with the key of fohmixer's hub.
+    #[arg(long, env = "AUTOFOCUS_FOHMIXER_KEY")]
+    fohmixer_key: Option<PathBuf>,
     /// vcapture's frame tap.
     #[arg(long, default_value = frame_tap::DEFAULT_SOCKET)]
     tap: PathBuf,
@@ -68,6 +79,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
     let told = service.clone();
     tokio::spawn(async move { tally::follow(&told, &args.vswitcher).await });
+    let told = service.clone();
+    tokio::spawn(async move { companion::follow(&told, &args.companion).await });
+    if let Some((base, key)) = args.fohmixer.zip(args.fohmixer_key) {
+        let (told, hub) = (service.clone(), Hub { base, key });
+        tokio::spawn(async move { fohmixer::follow(&told, &hub).await });
+    }
     let counted = service.clone();
     tokio::spawn(async move { counted.count_load().await });
     let switched = service.clone();

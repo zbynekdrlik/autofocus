@@ -106,7 +106,12 @@ async fn the_status_follows_the_contract() {
             "load": {"minute": 0.0, "average": 0.0, "highest": 0.0, "looks": 0, "look_ms": null},
             "on_air": null,
             "links": [{"id": "vswitcher", "to": "strih", "kind": "tally", "direction": "up",
+                "state": "off", "health": "ok", "problems": []},
+                {"id": "companion", "to": "companion.lan", "kind": "scene", "direction": "up",
+                "state": "off", "health": "ok", "problems": []},
+                {"id": "fohmixer", "to": "fohmixer", "kind": "microphones", "direction": "up",
                 "state": "off", "health": "ok", "problems": []}],
+            "hall": {"scene": null, "microphones": null},
         })
     );
 }

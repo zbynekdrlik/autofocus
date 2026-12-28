@@ -1,13 +1,16 @@
 //! The real service with a simulated lens and picture, for the page and its tests.
 //!
-//! `cargo run -p af-service --features ui --example simulated -- <listen> <settings dir>`
+//! `cargo run -p af-service --features ui --example simulated -- <listen> <settings dir> \
+//! [<companion> <fohmixer> <key file>]`
 //! The subject walks forth and back, once in 20 seconds.
 
 use af_api::config::Config;
 use af_core::controller::{Frame, OnAir};
 use af_service::api::{Service, Wanted, router};
+use af_service::companion;
 use af_service::engine::Lens;
 use af_service::eye::Sight;
+use af_service::fohmixer::{self, Hub};
 use af_service::runner::{Frames, run};
 use af_service::store::Store;
 use af_service::tally::Tally;
@@ -56,7 +59,9 @@ impl Frames for Stage {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let (Some(listen), Some(dir)) = (args.next(), args.next()) else {
-        return Err("usage: simulated <listen> <settings dir>".into());
+        return Err(
+            "usage: simulated <listen> <settings dir> [<companion> <fohmixer> <key file>]".into(),
+        );
     };
     let store = Store::new(dir);
     let wanted = Wanted {
@@ -72,6 +77,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         on_air: OnAir::Preview,
         ..Tally::default()
     });
+    if let (Some(from), Some(base), Some(key)) = (args.next(), args.next(), args.next()) {
+        let (told, key) = (service.clone(), key.into());
+        tokio::spawn(async move { companion::follow(&told, &from).await });
+        let told = service.clone();
+        tokio::spawn(async move { fohmixer::follow(&told, &Hub { base, key }).await });
+    }
     let stage = Stage {
         began: Instant::now(),
         focus: Arc::new(Mutex::new(START)),

@@ -17,7 +17,7 @@ export default defineConfig({
   reporter: [["list"]],
   use: { baseURL: `http://127.0.0.1:${port}` },
   webServer: {
-    command: `rm -rf ${dir} && mkdir -p ${dir} && ${program} 127.0.0.1:${port} ${dir}`,
+    command: `rm -rf ${dir} && mkdir -p ${dir} && printf e2e-key > ${dir}/key && ${program} 127.0.0.1:${port} ${dir} http://127.0.0.1:${port + 1} http://127.0.0.1:${port + 2} ${dir}/key`,
     url: `http://127.0.0.1:${port}/api/status`,
     reuseExistingServer: false,
     timeout: 30_000,
