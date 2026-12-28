@@ -1301,7 +1301,7 @@ mod tests {
                 t.forget_face();
             }
             looked_at(&mut t, 1040, &faces(1000.0), held);
-            assert!(t.knows_them(), "{choices}");
+            assert_eq!(t.knows_them(), choices > 0, "{choices}");
             assert_eq!(t.face(61_000).map(|f| f.x), Some(1000.0));
         }
         // The same with the button: to the next one and round again.

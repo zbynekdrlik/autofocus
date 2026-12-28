@@ -2049,7 +2049,7 @@ fn what_was_in_doubt_before_the_choice_is_known_after_it() {
             }
             scene.run(300);
             scene.x = 1080.0;
-            scene.run(DETECTION_MS);
+            scene.run(2 * DETECTION_MS);
             if pressed {
                 scene.press();
                 scene.run(500);

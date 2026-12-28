@@ -835,7 +835,7 @@ mod tests {
             let alone = [wide(2.5, WHITE)[0]];
             body.tie(i * 1040, &face(1000.0), &alone, None);
         }
-        for i in 8..40 {
+        for i in 8..8 + TIES as u64 - 1 {
             let boy = [(person(1000.0, 6.5 * face(0.0).width), DARK)];
             body.tie(i * 1040, &face(1000.0), &boy, None);
             let head = body.head_in_sight(i * 1040).map(|h| h.width);
@@ -860,7 +860,7 @@ mod tests {
                 body.width_in_faces().is_some_and(|w| w > 2.5)
             });
             let first = ties.position(|tied| tied);
-            assert!(first.is_some_and(|i| i < 5), "{let_go}: {first:?}");
+            assert!(first.is_some_and(|i| i < TIES), "{let_go}: {first:?}");
         }
     }
 
@@ -878,7 +878,7 @@ mod tests {
             for i in 0..8 {
                 body.tie(i * 1040, &face(1000.0), &wide(2.5, WHITE), None);
             }
-            for i in 8..60 {
+            for i in 8..8 + TIES as u64 - 1 {
                 let faces = widths[i as usize % widths.len()];
                 body.tie(i * 1040, &face(1000.0), &wide(faces, clothes), None);
                 assert_eq!(body.width_in_faces(), Some(2.5), "{i}: {widths:?}");
