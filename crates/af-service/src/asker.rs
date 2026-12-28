@@ -31,6 +31,8 @@ pub struct Asker {
     answers: Receiver<Answer>,
     /// Since when it looks at a face.
     busy: Option<Instant>,
+    /// In a replay: the answer is waited for, and told at this time of the pictures.
+    due: Option<u64>,
     dead: bool,
 }
 
@@ -81,6 +83,7 @@ impl Asker {
             faces,
             answers,
             busy: None,
+            due: None,
             dead: false,
         })
     }
@@ -99,15 +102,24 @@ impl Asker {
         self.busy.is_some_and(|since| since.elapsed() > HANGS)
     }
 
-    /// Look at this face. Only when it is not busy.
-    pub fn ask(&mut self, id: u32, cut: Cut) {
-        self.busy = Some(Instant::now());
+    /// Look at this face. Only when it is not busy. `due`: the answer comes at this time of the
+    /// pictures, however long the look takes.
+    pub fn ask(&mut self, id: u32, cut: Cut, due: Option<u64>) {
+        (self.busy, self.due) = (Some(Instant::now()), due);
         self.dead |= self.faces.try_send((id, cut)).is_err();
     }
 
-    /// The answer, once it is there.
-    pub fn answer(&mut self) -> Option<Answer> {
-        match self.answers.try_recv() {
+    /// The answer, once it is there. `now` is the time of the picture.
+    pub fn answer(&mut self, now: u64) -> Option<Answer> {
+        let answer = match self.due.filter(|_| self.busy.is_some()) {
+            Some(due) if now < due => return None,
+            Some(_) => {
+                let answer = self.answers.recv();
+                answer.map_err(|_| TryRecvError::Disconnected)
+            }
+            None => self.answers.try_recv(),
+        };
+        match answer {
             Ok(answer) => {
                 self.busy = None;
                 Some(answer)
@@ -154,7 +166,7 @@ mod tests {
     fn wait(asker: &mut Asker) -> Option<Answer> {
         let began = Instant::now();
         while began.elapsed() < Duration::from_secs(10) {
-            let answer = asker.answer();
+            let answer = asker.answer(0);
             if answer.is_some() || asker.is_dead() {
                 return answer;
             }
@@ -179,11 +191,11 @@ mod tests {
             Err("not this one".to_owned())
         };
         let mut asker = Asker::with(move || Ok(look)).unwrap();
-        asker.ask(7, cut());
+        asker.ask(7, cut(), None);
         assert!(asker.is_busy() && !asker.hangs());
         let answer = wait(&mut asker).unwrap();
         assert!(answer.id == 7 && answer.portrait.is_none() && !asker.is_busy());
-        asker.ask(8, cut());
+        asker.ask(8, cut(), None);
         assert!(wait(&mut asker).is_none() && asker.is_dead());
     }
 
@@ -209,12 +221,29 @@ mod tests {
             })
         };
         let mut first = Asker::with(make).unwrap();
-        first.ask(1, cut());
+        first.ask(1, cut(), None);
         thread::sleep(Duration::from_millis(30));
         drop(first);
         let mut second = Asker::with(make).unwrap();
-        second.ask(2, cut());
+        second.ask(2, cut(), None);
         assert_eq!(wait(&mut second).map(|answer| answer.id), Some(2));
         assert_eq!(MOST.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn in_a_replay_the_answer_comes_by_the_clock_of_the_pictures() {
+        // However fast or slow the look is.
+        for slow in [0, 150] {
+            let look = move |_: &Cut| {
+                thread::sleep(Duration::from_millis(slow));
+                Err("no face".to_owned())
+            };
+            let mut asker = Asker::with(move || Ok(look)).unwrap();
+            asker.ask(3, cut(), Some(1400));
+            thread::sleep(Duration::from_millis(50));
+            assert!(asker.answer(1399).is_none() && asker.is_busy());
+            assert_eq!(asker.answer(1400).map(|answer| answer.id), Some(3));
+            assert!(!asker.is_busy() && asker.answer(1500).is_none());
+        }
     }
 }

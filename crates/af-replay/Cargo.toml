@@ -1,0 +1,16 @@
+[package]
+name = "af-replay"
+description = "Plays recordings of real services through the eye and judges who was held (issue #31)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+af-api = { path = "../af-api" }
+af-core = { path = "../af-core" }
+af-face = { path = "../af-face" }
+af-service = { path = "../af-service" }
+clap = { version = "4", features = ["derive"] }

@@ -18,8 +18,10 @@ Switchable autofocus for the long-lens camera during the sermon. Rust, runs on t
     (cd crates/af-ui && trunk build --release --locked)
     cargo build -p af-service --features ui --example simulated
     (cd crates/af-ui/e2e && npm ci && npx playwright test)
+    scripts/recordings.sh    # dev1 only, on the pushed head of a pull request: without it no release
 
 ## Playbook router
 
 - tuning and rig measurements → `.claude/rules/af-core.md` (auto-loads on `crates/af-core/**`)
 - service, HTTP, settings → `.claude/rules/af-service.md` (auto-loads on `crates/af-service/**`)
+- recordings of real services as tests → `.claude/rules/af-replay.md` (auto-loads on `crates/af-replay/**`)
