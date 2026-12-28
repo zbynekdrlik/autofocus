@@ -1,0 +1,22 @@
+passed
+commit 74cb1dae5aeca29f554394fbd305fe47f904d2cb, 2026-12-28T13:50Z
+blurred-start          judged   18 s | on others  0.5 s (at most  0.5), in one piece 0.5 (0.5) | seen   18 s, held  88.9 % (at least  88.9)
+                       on others at [19.0]
+another-comes          judged   69 s | on others  3.0 s (at most  3.0), in one piece 1.0 (1.0) | seen   35 s, held  92.9 % (at least  92.9)
+                       on others at [4.0, 4.5, 6.0, 13.0, 13.5, 14.5]
+crossing-heads         judged   35 s | on others  0.5 s (at most  0.5), in one piece 0.5 (0.5) | seen   32 s, held  50.0 % (at least  50.0)
+                       on others at [19.0]
+behind-the-boy         judged   64 s | on others  9.0 s (at most  9.0), in one piece 1.5 (1.5) | seen   26 s, held  73.6 % (at least  73.6)
+                       on others at [2.5, 3.0, 17.0, 17.5, 27.0, 27.5, 28.0, 30.5, 31.5, 32.5, 33.0, 33.5, 35.5, 36.0, 43.0, 45.5, 49.0, 58.0]
+hidden-and-back        judged   54 s | on others  0.0 s (at most  0.0), in one piece 0.0 (0.0) | seen   43 s, held  32.6 % (at least  32.6)
+looks-down             judged   54 s | on others  0.0 s (at most  0.0), in one piece 0.0 (0.0) | seen   54 s, held  96.3 % (at least  96.3)
+one-alone              judged   28 s | on others  0.0 s (at most  0.0), in one piece 0.0 (0.0) | seen   28 s, held 100.0 % (at least 100.0)
+song-next-singer       judged   36 s | on others  4.0 s (at most  4.0), in one piece 3.0 (3.0) | seen   28 s, held  98.2 % (at least  98.2)
+                       on others at [5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 37.5, 38.0]
+song                   judged   70 s | on others  3.0 s (at most  3.0), in one piece 3.0 (3.0) | seen   20 s, held  70.0 % (at least  70.0)
+                       on others at [13.5, 14.0, 14.5, 15.0, 15.5, 16.0]
+walks-behind-people    judged   31 s | on others  0.0 s (at most  0.0), in one piece 0.0 (0.0) | seen   26 s, held  69.2 % (at least  69.2)
+turned-among-singers   judged   59 s | on others  1.0 s (at most  1.0), in one piece 0.5 (0.5) | seen   52 s, held  57.3 % (at least  57.3)
+                       on others at [6.0, 48.0]
+wide-cam3              judged   38 s | on others  0.0 s (at most  0.0), in one piece 0.0 (0.0) | seen   38 s, held  94.7 % (at least  94.7)
+12 clips, failed: []
