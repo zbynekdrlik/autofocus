@@ -82,6 +82,8 @@ struct Person {
     looks: f64,
     detail: f64,
     seen: Seen,
+    /// Somebody stands in front of the body, and only the head may be seen.
+    covered: bool,
     /// This part of the looks misses the face, and how wide the body looks (sideways less).
     missed: f64,
     wide: f64,
@@ -179,6 +181,7 @@ fn person(x: f64, clothes: Look) -> Person {
         looks: 1.0,
         detail: 1.0,
         seen: Seen::Face,
+        covered: false,
         missed: 0.0,
         wide: 1.0,
         shows: 1.0,
@@ -356,7 +359,7 @@ impl Scene {
             .people
             .iter()
             .filter(found)
-            .filter(|p| p.seen != Seen::Nobody)
+            .filter(|p| p.seen != Seen::Nobody && !p.covered)
             .map(|p| (p.body(by), p.clothes))
             .collect();
         self.who.zoomed(Some(self.mm));
@@ -1949,4 +1952,83 @@ fn somebody_who_passes_behind_ends_no_hold_at_once() {
     let first = followed.iter().position(Option::is_none).unwrap_or(999);
     let near = (1900.0 - 960.0 - 2.0 * 170.0) / 240.0 * 1000.0 / 33.0;
     assert!(first as f64 * 33.0 > near * 33.0 + 1500.0, "{first}");
+}
+
+/// cam5, 27.12.2026, 10:38: the preacher moved from the first moment on. Every answer came when his
+/// face had a new number, so nobody knew him, and for 27 s he was not found again.
+#[test]
+fn whoever_moves_from_the_start_is_known_by_the_first_look() {
+    for on_air in EVERYWHERE {
+        let mut scene = Scene::off(on_air);
+        scene.switch(true);
+        // To and fro by more than half a face from one detection to the next.
+        let moves = |scene: &mut Scene, at: u64| {
+            scene.x = if at / DETECTION_MS % 2 == 0 {
+                900.0
+            } else {
+                1020.0
+            };
+        };
+        scene.follows(4000, moves);
+        scene.seen = Seen::Nobody;
+        scene.follows(5000, |_, _| {});
+        scene.seen = Seen::Face;
+        scene.x = 1500.0;
+        let followed = scene.follows(5000, |_, _| {});
+        let held = held(&followed[90..]);
+        assert!(held > 0.95, "{on_air:?}: {held}");
+    }
+}
+
+/// cam5, 27.12.2026, 10:03:29: the camera turned from one singer to the next, who then stood where
+/// the first one had been, and was held for 3 s.
+#[test]
+fn after_a_turn_of_the_camera_the_next_one_is_not_the_held_one() {
+    for on_air in EVERYWHERE {
+        for apart in [600.0, 750.0] {
+            let mut scene = Scene::new(on_air);
+            scene.people.push(Person {
+                best: SHARP - 0.03,
+                ..person(960.0 - 2.0 * apart, DARK)
+            });
+            scene.run(1000);
+            let followed = scene.follows(4000, |scene, at| {
+                // One detection on the way, and then the next one is in the middle.
+                let turned = if at < 300 { apart } else { 2.0 * apart };
+                scene.people[0].x = 960.0 + turned;
+                scene.people[1].x = 960.0 - 2.0 * apart + turned;
+                for person in &mut scene.people {
+                    let inside = (0.0..1920.0).contains(&person.x);
+                    person.seen = if inside { Seen::Face } else { Seen::Nobody };
+                }
+            });
+            let wrong = wrong(&followed);
+            assert!(wrong <= 350, "{on_air:?} {apart}: {wrong}");
+        }
+    }
+}
+
+/// cam5, 27.12.2026, 11:24: a boy stood in front of the speaker. His body was the only one that was
+/// found, so it was tied to her face, and when he hid that too, his head was measured.
+#[test]
+fn whoever_covers_the_speaker_is_not_measured() {
+    for on_air in EVERYWHERE {
+        for clothes in [DARK, WHITE] {
+            let mut scene = Scene::new(on_air);
+            scene.people.push(Person {
+                best: SHARP - 0.03,
+                seen: Seen::Back,
+                ..person(1400.0, clothes)
+            });
+            scene.run(1500);
+            (scene.people[1].x, scene.covered) = (1060.0, true);
+            scene.run(3000);
+            scene.people[1].x = 1000.0;
+            scene.seen = Seen::Nobody;
+            let followed = scene.follows(6000, |_, _| {});
+            let wrong = wrong(&followed);
+            assert!(wrong <= 350, "{on_air:?}: {wrong}");
+            assert!(scene.away() < 0.6, "{on_air:?}: {}", scene.away());
+        }
+    }
 }
