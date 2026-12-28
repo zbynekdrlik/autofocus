@@ -12,6 +12,7 @@ use af_core::target::Face;
 use af_face::known::Cut;
 use af_face::person::People;
 use af_face::{Detector, Found, SHRINK, View};
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 /// What the eye saw in a picture.
@@ -78,6 +79,14 @@ const OUTLINE: f64 = 6.7;
 const FACE_WORTH: f64 = 1.5;
 const LEARN_FROM: f64 = 12.0;
 
+/// What the networks take on an N100, in milliseconds, for a replay: the picture around a face, the
+/// whole picture at a third, the bodies, a closer look, and until the answer is there.
+const AROUND_MS: u64 = 10;
+const WIDE_MS: u64 = 60;
+const BODIES_MS: u64 = 38;
+const LOOK_MS: u64 = 360;
+const ANSWER_MS: u64 = 400;
+
 pub struct Eye {
     faces: Faces,
     detector: Detector,
@@ -94,6 +103,8 @@ pub struct Eye {
     took: Vec<Duration>,
     /// The processor time of the process, when it is limited.
     cpu_time: Option<fn() -> Option<u64>>,
+    /// In a replay: what an N100 would have used, in milliseconds.
+    replay: Option<Cell<u64>>,
     budget: Budget,
     /// The next closer look, not sooner.
     next_look: u64,
@@ -127,6 +138,7 @@ impl Eye {
             broke: None,
             took: Vec::new(),
             cpu_time: None,
+            replay: None,
             budget: Budget::default(),
             next_look: 0,
             wide: None,
@@ -149,10 +161,27 @@ impl Eye {
         self
     }
 
+    /// For recorded pictures: the same ones always give the same result, however fast this machine
+    /// is. The time is that of the pictures, and the work counts as on an N100.
+    pub fn replayed(mut self) -> Self {
+        self.replay = Some(Cell::default());
+        self
+    }
+
     fn count_time(&mut self, now: u64) {
-        if let Some(used) = self.cpu_time.and_then(|time| time()) {
+        let used = match &self.replay {
+            Some(used) => Some(used.get()),
+            None => self.cpu_time.and_then(|time| time()),
+        };
+        if let Some(used) = used {
             self.budget.used(now, used);
         }
+    }
+
+    fn detect(&self, view: &View, grey: &[u8]) -> Result<Vec<Found>, String> {
+        let wide = *view == View::whole(WIDE_SHRINK);
+        spend(&self.replay, if wide { WIDE_MS } else { AROUND_MS });
+        self.detector.find(view, grey)
     }
 
     /// Why nobody can be known by the face now.
@@ -209,7 +238,7 @@ impl Eye {
         config: &Config,
     ) -> Result<Sight, String> {
         let searched = self.next_find;
-        if let Some(answer) = self.asker.as_mut().and_then(Asker::answer) {
+        if let Some(answer) = self.asker.as_mut().and_then(|a| a.answer(now)) {
             self.who.told(now, answer.id, answer.portrait);
             self.took.push(answer.took);
             self.broke = None;
@@ -338,8 +367,9 @@ impl Eye {
         let a = config.area;
         let middle = |start: usize, size: usize| start as f64 + size as f64 / 2.0;
         let wish = (middle(a.x, a.width), middle(a.y, a.height));
-        let (people, small) = (&self.people, &mut self.small);
+        let (people, small, replay) = (&self.people, &mut self.small, &self.replay);
         let untied = self.who.found(now, &faces, wish, || {
+            spend(replay, BODIES_MS);
             find_people(people, whole(small, picture)?)
         })?;
         if let Some(face) = untied {
@@ -383,10 +413,10 @@ impl Eye {
         };
         let mut faces = Vec::new();
         if let Some((view, grey)) = part.as_ref().zip(fine) {
-            faces = only_faces(&self.detector.find(view, &grey)?);
+            faces = only_faces(&self.detect(view, &grey)?);
         }
         let mut others = match wide.as_ref().zip(coarse) {
-            Some((view, grey)) => only_faces(&self.detector.find(view, &grey)?),
+            Some((view, grey)) => only_faces(&self.detect(view, &grey)?),
             None => {
                 // Whoever was seen in the other parts a moment ago is still there.
                 let (before, followed) = self.who.faces(now);
@@ -406,9 +436,7 @@ impl Eye {
             // They are gone from there, so everybody counts.
             let grey = grey(&View::whole(WIDE_SHRINK), picture)?;
             self.wide = Some(now);
-            return Ok(only_faces(
-                &self.detector.find(&View::whole(WIDE_SHRINK), &grey)?,
-            ));
+            return Ok(only_faces(&self.detect(&View::whole(WIDE_SHRINK), &grey)?));
         }
         Ok(faces)
     }
@@ -447,7 +475,7 @@ impl Eye {
         }
         // Found once more, as finely as possible: eyes, nose and mouth have to be exact.
         let view = View::around(&face);
-        let found = self.detector.find(&view, &grey(&view, picture)?)?;
+        let found = self.detect(&view, &grey(&view, picture)?)?;
         let shared = |f: &Found| f.face.shared(&face);
         let found = found
             .into_iter()
@@ -466,7 +494,9 @@ impl Eye {
             self.asker = Some(Asker::new()?);
         }
         if let Some(asker) = &mut self.asker {
-            asker.ask(track, cut);
+            spend(&self.replay, LOOK_MS);
+            let due = self.replay.is_some().then_some(now + ANSWER_MS);
+            asker.ask(track, cut, due);
         }
         Ok(())
     }
@@ -482,6 +512,7 @@ impl Eye {
             Some(around) => self.measure(picture, around)?,
             None => None,
         };
+        spend(&self.replay, BODIES_MS);
         let people = find_people(&self.people, whole(&mut self.small, picture)?)?;
         if !self.who.tie(now, face, &people) {
             return Ok(());
@@ -534,6 +565,12 @@ impl Eye {
     }
 }
 
+fn spend(replay: &Option<Cell<u64>>, ms: u64) {
+    if let Some(used) = replay {
+        used.set(used.get() + ms);
+    }
+}
+
 /// The whole picture, small enough for the person detector. Made once for each picture.
 fn whole<'a>(
     small: &'a mut Option<Vec<u8>>,
@@ -546,7 +583,7 @@ fn whole<'a>(
 }
 
 /// The picture of a view.
-fn grey(view: &View, picture: &mut impl Picture) -> Result<Vec<u8>, String> {
+pub fn grey(view: &View, picture: &mut impl Picture) -> Result<Vec<u8>, String> {
     let (width, height) = view.size();
     // Of six rows two are enough and save memory traffic.
     let used = if view.shrink == SHRINK {
@@ -581,7 +618,7 @@ fn only_faces(found: &[Found]) -> Vec<Face> {
 }
 
 /// The people in the small picture and how they look.
-fn find_people(people: &People, small: &[u8]) -> Result<Vec<(Face, Look)>, String> {
+pub fn find_people(people: &People, small: &[u8]) -> Result<Vec<(Face, Look)>, String> {
     let found = people.find(small)?;
     Ok(found.iter().map(|p| (*p, look(small, p))).collect())
 }

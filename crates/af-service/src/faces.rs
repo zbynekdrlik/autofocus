@@ -116,10 +116,19 @@ impl Faces {
 
     /// `always`: also while autofocus is off.
     pub fn shown(&self, activity: Activity, always: bool) -> Shown {
-        let shared = self.shared();
-        let found = shared.found.as_ref();
         let wanted = always || activity != Activity::Off;
-        let fresh = found.filter(|f| wanted && f.at.elapsed() <= OLD);
+        self.shown_if(activity, |f| wanted && f.at.elapsed() <= OLD)
+    }
+
+    /// The same in a replay, where `now` is the time of the picture.
+    pub fn shown_at(&self, now: u64) -> Shown {
+        let old = OLD.as_millis() as u64;
+        self.shown_if(Activity::Holding, |f| now.saturating_sub(f.taken) <= old)
+    }
+
+    fn shown_if(&self, activity: Activity, fresh: impl Fn(&Found) -> bool) -> Shown {
+        let shared = self.shared();
+        let fresh = shared.found.as_ref().filter(|f| fresh(f));
         let (mut faces, mut locked) = fresh
             .map(|f| (f.faces.clone(), f.followed))
             .unwrap_or_default();
