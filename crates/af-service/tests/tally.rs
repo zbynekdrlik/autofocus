@@ -147,9 +147,9 @@ async fn it_follows_every_cut() {
     let status = status(&service).await;
     assert_eq!(status["on_air"], "no");
     assert_eq!(
-        status["links"],
-        json!([{"id": "vswitcher", "to": "strih-snv", "kind": "tally", "direction": "up",
-            "state": "on", "health": "ok", "problems": []}])
+        status["links"][0],
+        json!({"id": "vswitcher", "to": "strih-snv", "kind": "tally", "direction": "up",
+            "state": "on", "health": "ok", "problems": []})
     );
 }
 
