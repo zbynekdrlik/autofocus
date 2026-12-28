@@ -33,6 +33,8 @@ pub struct Outcome {
     pub right: f64,
     /// When the square was on somebody else.
     pub wrong: Vec<f64>,
+    /// Seconds of the list after the last picture. A clip that broke off judges nothing there.
+    pub missing: f64,
 }
 
 impl Outcome {
@@ -204,6 +206,15 @@ mod tests {
         assert_eq!(old.others, 0.0);
         let too_old = judge(&clip, &states(&[(1.9, Some(60.0)), (2.5, None)]));
         assert_eq!(too_old.others, 1.0);
+    }
+
+    #[test]
+    fn a_clip_that_breaks_off_has_not_passed() {
+        let clip = Clip::parse("test", TEXT).unwrap();
+        let outcome = judge(&clip, &states(&[(0.0, Some(100.0)), (2.5, Some(200.0))]));
+        assert_eq!(outcome.others, 0.0);
+        let faults = outcome.faults(&clip.pictures);
+        assert_eq!(faults, ["5.5 s of the list have no picture"]);
     }
 
     #[test]
