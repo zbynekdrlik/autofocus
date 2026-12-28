@@ -209,6 +209,10 @@ impl Frames for Tap {
         self.eye.borrow().problem()
     }
 
+    fn is_unknown(&self) -> bool {
+        self.eye.borrow().is_unknown()
+    }
+
     fn looked(&mut self) -> Vec<Duration> {
         self.eye.borrow_mut().looked()
     }

@@ -181,6 +181,12 @@ fn App() -> impl IntoView {
                 .filter(|p| !p.is_empty())
         })
     };
+    let unknown = move || {
+        status.with(|s| {
+            s.as_ref()
+                .is_some_and(|s| s.state == "on" && s.autofocus.unknown)
+        })
+    };
     let hall = move || status.with(|s| s.as_ref().and_then(|s| goes_on(&s.hall)));
     let toggle = move |_| {
         let want = !on();
@@ -224,6 +230,11 @@ fn App() -> impl IntoView {
             </Show>
             <Show when=move || hall().is_some()>
                 <p id="hall" class="soft">{hall}</p>
+            </Show>
+            <Show when=unknown>
+                <p id="unknown" role="status">
+                    "Tohto človeka si ešte nepamätám. Keď je otočený ku kamere, vyber ho znova tlačidlom HFR."
+                </p>
             </Show>
             <Show when=move || problem().is_some()>
                 <p id="problem">{problem}</p>

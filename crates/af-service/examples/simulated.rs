@@ -2,7 +2,8 @@
 //!
 //! `cargo run -p af-service --features ui --example simulated -- <listen> <settings dir> \
 //! [<companion> <fohmixer> <key file>]`
-//! The subject walks forth and back, once in 20 seconds.
+//! The subject walks forth and back, once in 20 seconds. The face is known after 6 seconds, and after 3
+//! the operator is told that it is not.
 
 use af_api::config::Config;
 use af_core::controller::{Frame, OnAir};
@@ -24,6 +25,7 @@ const START: f64 = 0.87;
 #[derive(Clone)]
 struct Stage {
     began: Instant,
+    opened: Instant,
     focus: Arc<Mutex<f64>>,
 }
 
@@ -39,6 +41,10 @@ impl Lens for Stage {
 }
 
 impl Frames for Stage {
+    fn is_unknown(&self) -> bool {
+        (3..6).contains(&self.opened.elapsed().as_secs())
+    }
+
     fn next(&mut self, _: &Config) -> Result<(u64, Option<Sight>), String> {
         std::thread::sleep(Duration::from_millis(33));
         let t = self.began.elapsed();
@@ -85,12 +91,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let stage = Stage {
         began: Instant::now(),
+        opened: Instant::now(),
         focus: Arc::new(Mutex::new(START)),
     };
     let (looped, runtime) = (service.clone(), tokio::runtime::Handle::current());
     std::thread::spawn(move || {
         let _entered = runtime.enter();
-        run(&looped, stage.clone(), || Ok(stage.clone()))
+        run(&looped, stage.clone(), || {
+            let opened = Instant::now();
+            Ok(Stage {
+                opened,
+                ..stage.clone()
+            })
+        })
     });
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     println!("simulated autofocus on http://{listen}");

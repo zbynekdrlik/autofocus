@@ -37,6 +37,8 @@ struct World {
     dull: AtomicBool,
     /// It shows none.
     blank: AtomicBool,
+    /// Nobody knows the face of the followed person.
+    unknown: AtomicBool,
     /// The button is pressed, and there is nobody else.
     again: AtomicBool,
     /// How often the source heard that nobody who is gone has to be waited for.
@@ -64,6 +66,10 @@ impl Drop for Source {
 impl Frames for Source {
     fn another_person(&mut self) -> bool {
         self.0.pressed.load(Ordering::SeqCst)
+    }
+
+    fn is_unknown(&self) -> bool {
+        self.0.unknown.load(Ordering::SeqCst)
     }
 
     fn look_again(&mut self) -> bool {
@@ -408,6 +414,16 @@ async fn switched_off_and_on_at_once_everybody_hears_of_both() {
         service.switch(PowerState::On, "test").unwrap();
         until("told", || world.ended.load(Ordering::SeqCst) == 1);
         until("told again", || world.begun.load(Ordering::SeqCst) == 2);
+
+        assert!(!service.report().unknown);
+        world.unknown.store(true, Ordering::SeqCst);
+        until("nobody knows them", || service.report().unknown);
+        service.switch(PowerState::Off, "test").unwrap();
+        until("not while it is off", || !service.report().unknown);
+        service.switch(PowerState::On, "test").unwrap();
+        until("on again", || service.report().unknown);
+        world.unknown.store(false, Ordering::SeqCst);
+        until("known", || !service.report().unknown);
     })
     .await
     .unwrap();

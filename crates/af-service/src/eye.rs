@@ -206,6 +206,11 @@ impl Eye {
         ))
     }
 
+    /// Whether the held person is seen for long and still not known by the face.
+    pub fn is_unknown(&self) -> bool {
+        self.who.is_unknown()
+    }
+
     /// How long the closer looks since the last call took.
     pub fn looked(&mut self) -> Vec<Duration> {
         std::mem::take(&mut self.took)

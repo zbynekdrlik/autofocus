@@ -45,6 +45,8 @@ const MISSED_BESIDE_MS: u64 = 300;
 const EITHER: f64 = 0.5;
 /// So long a face that is missed can still be the next one that is found near.
 const TRACK_MS: u64 = 4000;
+/// Whoever is seen for so long and still not known by the face is told to the operator.
+const UNKNOWN_MS: u64 = 10_000;
 /// Lost for longer than this, the old size says nothing about the new one.
 const LONG_MS: u64 = 1500;
 /// One look with this likeness, and it is the held person. On the recording of 27.12.2026 nobody
@@ -243,6 +245,8 @@ pub struct Target {
     /// Before anybody knew their face the held one may have been mistaken for somebody else. Nobody
     /// is learnt then until the operator chooses again; only the place is held.
     mistaken: bool,
+    /// So long they were seen since the choice and nobody knows their face.
+    unknown_ms: u64,
 }
 
 /// The bigger size divided by the smaller one.
@@ -286,6 +290,7 @@ impl Target {
             may_guess: false,
             asked: None,
             mistaken: false,
+            unknown_ms: 0,
         }
     }
 
@@ -332,7 +337,7 @@ impl Target {
     /// Nobody's face is known any more. Whoever is seen just now stays the held one: the operator has
     /// chosen them, so every doubt from before that ends.
     pub fn forget_face(&mut self) {
-        self.mistaken = false;
+        (self.mistaken, self.unknown_ms) = (false, 0);
         self.memory.forget();
         self.provisional = false;
         (self.guess, self.may_guess) = (None, false);
@@ -358,6 +363,12 @@ impl Target {
     /// Whether it is known what the held person looks like.
     pub fn knows_them(&self) -> bool {
         !self.memory.is_empty()
+    }
+
+    /// Whether somebody is held and seen for long, and their face is still not known: gone, they will
+    /// not be found again. The operator can choose them anew.
+    pub fn is_unknown(&self) -> bool {
+        self.is_held() && !self.knows_them() && self.unknown_ms >= UNKNOWN_MS
     }
 
     fn track(&self, id: u32) -> Option<&Track> {
@@ -563,7 +574,11 @@ impl Target {
         wish: (f64, f64),
         at_head: Option<Face>,
     ) {
+        let since = now.saturating_sub(self.seen_at).min(self.keep_ms);
         self.take(now, faces, wish, at_head);
+        if self.is_found() && !self.knows_them() {
+            self.unknown_ms += since;
+        }
         self.make_a_guess(now);
     }
 
@@ -1396,6 +1411,25 @@ mod tests {
             });
             assert!(!t.knows_them(), "{aside} {third}");
         }
+    }
+
+    /// The operator is told after ten seconds in which the held one was seen, and not after a choice.
+    #[test]
+    fn who_is_not_known_for_long_is_told() {
+        let there = [face(1000.0, 300.0)];
+        let mut t = target();
+        for i in 0..202 {
+            let now = i * 260;
+            // Half of the time nobody is seen, and that does not count.
+            let faces = if i / 2 % 2 == 0 { &there[..] } else { &[] };
+            t.found(now, faces, 960.0, 540.0);
+            assert!(!t.is_unknown() || now >= 20_000, "{now}");
+        }
+        assert!(t.is_unknown());
+        assert!(!t.next(52_300));
+        assert!(!t.is_unknown(), "chosen anew");
+        looked_at(&mut t, 52_520, &there, |_| 0);
+        assert!(t.knows_them() && !t.is_unknown());
     }
 
     /// Nobody else is there to go on to, so the press chooses the one who is held.

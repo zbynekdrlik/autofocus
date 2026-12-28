@@ -182,6 +182,11 @@ impl Who {
         self.target.knows_them()
     }
 
+    /// Whether they are seen for long and nobody knows yet what they look like.
+    pub fn is_unknown(&self) -> bool {
+        self.target.is_unknown()
+    }
+
     /// The face of [`Who::wants`] is looked at now.
     pub fn asked(&mut self, track: u32) {
         self.target.asked(track);

@@ -55,8 +55,8 @@ const FASTEST: f64 = 0.12;
 /// A body this many times wider than usual for the person is somebody in front (cam5, 27.12.2026: a boy
 /// of 4.4 to 7.3 faces was tied to a speaker of 2.3 to 3.1).
 const WIDER: f64 = 1.5;
-/// Unless it is the person, who has turned to the camera: then so many looks in a
-/// row as are kept tell about the same width. The boy was never as wide for longer than 1.6 s.
+/// Unless it is the person, who has turned to the camera: then as many looks in a row as are kept
+/// tell about the same width. The boy was never as wide for longer than 1.6 s.
 const EQUAL: f64 = 1.2;
 /// Usual is the middle one of the last so many ties, when there are a few. It goes along with
 /// whoever turns to the camera: everything up to that is taken and counts.
