@@ -24,6 +24,21 @@ struct Status {
     /// `None` while nobody tells it.
     #[serde(default)]
     on_air: Option<String>,
+    #[serde(default)]
+    hall: Hall,
+}
+
+/// What goes on in the hall. `None` is not known.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+struct Hall {
+    scene: Option<String>,
+    microphones: Option<Microphones>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct Microphones {
+    open: Vec<String>,
+    speaking: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -134,6 +149,23 @@ fn seen_by(on_air: Option<&str>) -> &'static str {
     }
 }
 
+/// Only what is known. `None` when that is nothing, as where there is no Companion.
+fn goes_on(hall: &Hall) -> Option<String> {
+    let scene = hall.scene.as_ref().map(|scene| match scene.as_str() {
+        "" => "Bez scény".to_owned(),
+        scene => format!("Scéna {scene}"),
+    });
+    let microphones = hall.microphones.as_ref().map(|m| match m.open.len() {
+        0 => "mikrofóny sú zatvorené".to_owned(),
+        open => format!(
+            "otvorené mikrofóny: {open}, hovorí sa do: {}",
+            m.speaking.len()
+        ),
+    });
+    let known: Vec<String> = scene.into_iter().chain(microphones).collect();
+    (!known.is_empty()).then(|| known.join(" · "))
+}
+
 #[component]
 fn App() -> impl IntoView {
     let status = RwSignal::new(None::<Status>);
@@ -149,6 +181,7 @@ fn App() -> impl IntoView {
                 .filter(|p| !p.is_empty())
         })
     };
+    let hall = move || status.with(|s| s.as_ref().and_then(|s| goes_on(&s.hall)));
     let toggle = move |_| {
         let want = !on();
         switching.set(true);
@@ -188,6 +221,9 @@ fn App() -> impl IntoView {
                 <p id="on-air" class="soft">
                     {move || status.with(|s| seen_by(s.as_ref().and_then(|s| s.on_air.as_deref())))}
                 </p>
+            </Show>
+            <Show when=move || hall().is_some()>
+                <p id="hall" class="soft">{hall}</p>
             </Show>
             <Show when=move || problem().is_some()>
                 <p id="problem">{problem}</p>
@@ -323,5 +359,30 @@ fn AreaEditor(message: RwSignal<String>) -> impl IntoView {
                 <button id="centre" disabled=busy on:click=centre>"Do stredu"</button>
             </div>
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_line_of_the_hall_says_only_what_is_known() {
+        let hall = |scene: Option<&str>, microphones: Option<(usize, usize)>| {
+            let some = |n| vec!["Hand1".to_owned(); n];
+            goes_on(&Hall {
+                scene: scene.map(str::to_owned),
+                microphones: microphones.map(|(open, speaking)| Microphones {
+                    open: some(open),
+                    speaking: some(speaking),
+                }),
+            })
+        };
+        assert_eq!(hall(None, None), None);
+        assert_eq!(hall(Some(""), None).unwrap(), "Bez scény");
+        let all = "Scéna kazen · otvorené mikrofóny: 2, hovorí sa do: 1";
+        assert_eq!(hall(Some("kazen"), Some((2, 1))).unwrap(), all);
+        let shut = "Scéna chvaly · mikrofóny sú zatvorené";
+        assert_eq!(hall(Some("chvaly"), Some((0, 0))).unwrap(), shut);
     }
 }

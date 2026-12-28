@@ -1,4 +1,6 @@
 import { test, expect, Page, APIRequestContext } from "@playwright/test";
+import * as http from "node:http";
+import { AddressInfo } from "node:net";
 
 let consoleLines: string[] = [];
 
@@ -33,6 +35,47 @@ test("says who sees the camera", async ({ page, request }) => {
   await open(page);
   expect((await status(request)).on_air).toBe("preview");
   await expect(page.locator("#on-air")).toHaveText("Kamera je v náhľade");
+});
+
+test("says what goes on in the hall, as Companion and fohmixer tell it", async ({ page, baseURL }) => {
+  // As those two answer. The service looks for them where playwright.config.ts says.
+  const port = Number(new URL(baseURL!).port);
+  let scene = "chvaly";
+  const companion = http.createServer((q, a) => {
+    a.statusCode = q.url === "/api/custom-variable/scena/value" ? 200 : 404;
+    a.end(scene);
+  });
+  const hands = (open: number, sounding: number) =>
+    [1, 2, 3].map((n) => ({ instance: "mbc", label: `Hand${n}`, open: n <= open, sounds: n <= sounding }));
+  let speech = hands(0, 0);
+  const hub = http.createServer((q, a) => {
+    a.statusCode = q.headers.authorization === "Bearer e2e-key" ? 200 : 401;
+    if (a.statusCode !== 200) return void a.end();
+    const say = () => a.write(`data: ${JSON.stringify({ kind: "speech", speech })}\n\n`);
+    say();
+    const timer = setInterval(say, 200);
+    q.on("close", () => clearInterval(timer));
+  });
+  const listens = (s: http.Server, at: number) =>
+    new Promise<AddressInfo>((done) => s.listen(at, "127.0.0.1", () => done(s.address() as AddressInfo)));
+  await open(page);
+  await expect(page.locator("#hall")).toHaveCount(0);
+  try {
+    await Promise.all([listens(companion, port + 1), listens(hub, port + 2)]);
+    const line = page.locator("#hall");
+    await expect(line).toHaveText("Scéna chvaly · mikrofóny sú zatvorené", { timeout: 12_000 });
+    scene = "kazen";
+    speech = hands(2, 1);
+    await expect(line).toHaveText("Scéna kazen · otvorené mikrofóny: 2, hovorí sa do: 1");
+  } finally {
+    for (const s of [companion, hub]) {
+      s.close();
+      s.closeAllConnections();
+    }
+  }
+  // Nobody tells it any more, and nothing is wrong with autofocus.
+  await expect(page.locator("#hall")).toHaveCount(0, { timeout: 12_000 });
+  await expect(page.locator("#problem")).toHaveCount(0);
 });
 
 test("the switch starts and stops the lens", async ({ page, request }) => {

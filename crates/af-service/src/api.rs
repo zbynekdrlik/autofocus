@@ -1,6 +1,7 @@
 //! The HTTP side: dcontroller's rig-service contract, version 2.
 
 use crate::faces::{Faces, Shown};
+use crate::hall::Hall;
 use crate::load::{self, Counter};
 use crate::panels::{self, Travel, View};
 use crate::store::Store;
@@ -51,6 +52,7 @@ pub struct Service {
     /// What does not work beside the engine, by its source.
     notes: watch::Sender<BTreeMap<&'static str, String>>,
     tally: watch::Sender<Tally>,
+    hall: watch::Sender<Hall>,
     faces: Faces,
     focal_length: FocalLength,
     travel: Mutex<Travel>,
@@ -78,6 +80,7 @@ impl Service {
             report: watch::Sender::new(Report::default()),
             notes: watch::Sender::default(),
             tally: watch::Sender::default(),
+            hall: watch::Sender::default(),
             faces: Faces::default(),
             focal_length: FocalLength::default(),
             travel: Mutex::default(),
@@ -106,6 +109,15 @@ impl Service {
             let changed = *old != tally;
             *old = tally;
             changed
+        });
+    }
+
+    /// From [`crate::companion`] and [`crate::fohmixer`]: what goes on in the hall.
+    pub fn change_hall(&self, change: impl FnOnce(&mut Hall)) {
+        self.hall.send_if_modified(|hall| {
+            let before = hall.clone();
+            change(hall);
+            *hall != before
         });
     }
 
@@ -299,6 +311,8 @@ impl Service {
         let state = self.wanted.borrow().state;
         let report = self.report.borrow().clone();
         let tally = self.tally.borrow().clone();
+        let hall = self.hall.borrow().clone();
+        let [companion, fohmixer] = hall.links();
         let mut problems: Vec<String> = match state {
             PowerState::On => report.problem.iter().cloned().collect(),
             PowerState::Off => Vec::new(),
@@ -323,7 +337,8 @@ impl Service {
             "autofocus": report,
             "load": self.load().load(),
             "on_air": tally.on_air_name(),
-            "links": [tally.link()],
+            "hall": hall.shown(),
+            "links": [tally.link(), companion, fohmixer],
         })
     }
 }
@@ -500,6 +515,7 @@ async fn push_status(mut socket: WebSocket, service: Arc<Service>) {
     let mut report = service.report.subscribe();
     let mut notes = service.notes.subscribe();
     let mut tally = service.tally.subscribe();
+    let mut hall = service.hall.subscribe();
     loop {
         let text = service.status().to_string();
         if socket.send(Message::Text(text.into())).await.is_err() {
@@ -510,6 +526,7 @@ async fn push_status(mut socket: WebSocket, service: Arc<Service>) {
                 changed = wanted.changed() => if changed.is_ok() { break } else { return },
                 changed = report.changed() => if changed.is_ok() { break } else { return },
                 changed = notes.changed() => if changed.is_ok() { break } else { return },
+                changed = hall.changed() => if changed.is_ok() { break } else { return },
                 changed = tally.changed() => if changed.is_ok() { break } else { return },
                 message = socket.recv() => match message {
                     Some(Ok(_)) => {}

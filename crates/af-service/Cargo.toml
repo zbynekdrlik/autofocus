@@ -11,11 +11,15 @@ workspace = true
 [dependencies]
 ab_glyph = "0.2"
 af-api = { path = "../af-api" }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 frame-tap = { git = "https://github.com/zbynekdrlik/vstack", tag = "v2.0.0" }
 af-face = { path = "../af-face" }
 af-core = { path = "../af-core" }
 axum = { version = "0.8", features = ["ws"] }
+# axum brings them as well; here for the client side.
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 rig-service = { git = "https://github.com/zbynekdrlik/vstack", tag = "v2.0.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
