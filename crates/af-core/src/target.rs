@@ -1123,6 +1123,33 @@ mod tests {
         assert!(t.is_found());
     }
 
+    /// cam5, 27.12.2026, 10:37:39: the camera was turned during a look. The neighbour was then as near
+    /// to the old place as the person, got the answer about them and was held for 1.6 s.
+    #[test]
+    fn an_answer_is_nobodys_when_two_faces_may_be_the_one_looked_at() {
+        let mut t = known();
+        for now in (4260..7000).step_by(260) {
+            t.found(now, &[], 960.0, 540.0);
+        }
+        let there = [face(831.0, 247.0)];
+        t.found(7000, &there, 960.0, 540.0);
+        let (id, _) = t.wants(7000).unwrap();
+        // The neighbour was not found before.
+        let two = [face(790.0, 247.0), face(880.0, 247.0)];
+        t.found(7260, &two, 960.0, 540.0);
+        t.told(7400, id, Some(portrait(0)));
+        t.found(7520, &two, 960.0, 540.0);
+        assert!(!t.is_found(), "held without a look at them");
+        // One look at each of them tells.
+        for now in (7520..9000).step_by(260) {
+            t.found(now, &two, 960.0, 540.0);
+            if let Some((id, face)) = t.wants(now) {
+                t.told(now + 100, id, Some(portrait(usize::from(face.x < 850.0))));
+            }
+        }
+        assert_eq!(t.face(8820).map(|f| f.x), Some(880.0));
+    }
+
     /// Fourth review: only a turned look is known, and somebody else stands there without a jump. Their
     /// look replaced it, and they were followed for good.
     #[test]
