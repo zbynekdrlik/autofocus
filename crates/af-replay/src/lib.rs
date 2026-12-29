@@ -4,12 +4,14 @@
 //! sizes and how much a face is like the held one. [`judge`] says who had the square.
 //!
 //! A recorded picture does not get sharper when the lens moves, so this says nothing about the
-//! lens: for that there are the simulated ones in af-service.
+//! lens: for that there are the simulated ones in af-service. [`trace`] makes a course of the
+//! sharpness for those out of what the service recorded (`GET /api/recording`).
 
 pub mod clip;
 pub mod judge;
 pub mod numbers;
 pub mod pictures;
+pub mod trace;
 
 /// Every fourth picture of a recording with 30 a second.
 pub const PICTURES_PER_SECOND: f64 = 7.5;

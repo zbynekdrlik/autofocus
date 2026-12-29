@@ -2175,3 +2175,58 @@ fn whoever_stands_in_front_for_some_seconds_is_not_measured() {
         }
     }
 }
+
+/// cam5, 29.12.2026, 11:24:21 to 11:25:23: the sharpness, the width and the height of the face, about
+/// twice a second, with the lens where it was sharp before and after. Nobody knows why it was so low:
+/// the head, something before the face, or a lens that was elsewhere than it told.
+const MINUTE: [(f64, f64, f64); 22] = [
+    (8.9, 175.0, 235.0),
+    (10.3, 172.0, 216.0),
+    (0.4, 175.0, 238.0),
+    (0.0, 180.0, 240.0),
+    (8.2, 174.0, 232.0),
+    (8.7, 176.0, 232.0),
+    (0.8, 174.0, 241.0),
+    (5.1, 185.0, 246.0),
+    (2.0, 176.0, 234.0),
+    (5.8, 170.0, 227.0),
+    (0.0, 173.0, 234.0),
+    (2.6, 175.0, 229.0),
+    (4.6, 187.0, 214.0),
+    (6.3, 203.0, 218.0),
+    (5.7, 195.0, 224.0),
+    (0.6, 174.0, 192.0),
+    (2.9, 198.0, 237.0),
+    (7.0, 209.0, 240.0),
+    (8.2, 195.0, 229.0),
+    (13.8, 173.0, 232.0),
+    (0.1, 174.0, 233.0),
+    (12.2, 173.0, 225.0),
+];
+const MINUTE_MS: u64 = 460;
+
+impl Scene {
+    /// The face as it was measured `at` this time of that minute.
+    fn like_that_minute(&mut self, at: u64) {
+        let (sharpness, width, height) = MINUTE[(at / MINUTE_MS) as usize % MINUTE.len()];
+        // Before it the sharpness was 17 and the face 174 to 229 pixels.
+        self.detail = sharpness / 17.0;
+        self.looks = (width * height / (174.0 * 229.0)).sqrt();
+    }
+}
+
+/// Such readings while the person really is out of focus: as soon as they are over, that is repaired.
+#[test]
+fn a_blur_under_such_readings_is_repaired_when_they_are_over() {
+    for on_air in EVERYWHERE {
+        for off in [-1.7, 1.7] {
+            let mut scene = Scene::new(on_air);
+            scene.run(17_000);
+            scene.best += off * WIDTH;
+            scene.watch(10_000, |scene, at| scene.like_that_minute(at));
+            (scene.detail, scene.looks) = (1.0, 1.0);
+            let after = scene.sharp_after(20_000);
+            assert!(after < 10_000, "{on_air:?} {off}: {after}");
+        }
+    }
+}

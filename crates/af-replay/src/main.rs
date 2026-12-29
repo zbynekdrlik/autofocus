@@ -1,7 +1,7 @@
 use af_replay::clip::{Clip, Limits};
 use af_replay::judge::{Plays, judge};
 use af_replay::pictures::{Reader, Recording};
-use af_replay::{numbers, pictures};
+use af_replay::{numbers, pictures, trace};
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
@@ -38,6 +38,22 @@ enum What {
     },
     /// Take the numbers out of a clip, for the tests without pictures.
     Numbers { name: String },
+    /// Turn answers of `GET /api/recording` into a trace for the simulated lens, on the output.
+    Trace {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+}
+
+fn print_trace(files: &[PathBuf]) -> Result<bool, String> {
+    let read = |file: &PathBuf| {
+        std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))
+    };
+    let answers = files.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+    for step in trace::from_recording(&answers)? {
+        println!("{step}");
+    }
+    Ok(true)
 }
 
 /// Instead of the clip the piece of the recording that it was cut from.
@@ -162,6 +178,7 @@ fn main() -> ExitCode {
         What::Numbers { name } => Clip::load(&name)
             .and_then(|clip| numbers::take(&clip, Reader::clip(&name)?))
             .map(|()| true),
+        What::Trace { files } => print_trace(&files),
     };
     match done {
         Ok(true) => ExitCode::SUCCESS,

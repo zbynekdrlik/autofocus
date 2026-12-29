@@ -429,3 +429,69 @@ async fn switched_off_and_on_at_once_everybody_hears_of_both() {
     .unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recording_has_every_picture_while_it_is_on_and_stays_when_it_is_off() {
+    let dir = std::env::temp_dir().join(format!("af-runner-recording-{}", std::process::id()));
+    let machine = Machine {
+        name: "cam5".into(),
+        addresses: vec![],
+    };
+    let mut wanted = Wanted {
+        state: PowerState::On,
+        config: Config::default(),
+    };
+    // Nothing is saved.
+    let service = Service::new(Store::new(&dir), machine, "run".into(), wanted);
+    let world = Arc::new(World::default());
+    world.sized.store(true, Ordering::SeqCst);
+    let (loop_service, loop_world) = (service.clone(), world.clone());
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        let lens = Focus(loop_world.clone());
+        run(&loop_service, lens, Stand(loop_world))
+    });
+    let read = tokio::task::spawn_blocking(move || {
+        let read = || -> serde_json::Value {
+            let piece = service.recorder().since(0);
+            let json = piece.json("run", af_core::lens::Lens::default(), (0, 0));
+            serde_json::from_str(&json).unwrap()
+        };
+        let pictures = |ms| {
+            let from = world.time.load(Ordering::SeqCst);
+            until("pictures", || world.time.load(Ordering::SeqCst) > from + ms);
+        };
+        pictures(6000);
+        world.again.store(true, Ordering::SeqCst);
+        pictures(3000);
+        wanted.state = PowerState::Off;
+        service.want(wanted);
+        until("closed", || world.open.load(Ordering::SeqCst) == 0);
+        let recorded = read();
+        // The panels are on a screen, so it still measures.
+        service.watch();
+        until("measuring", || world.open.load(Ordering::SeqCst) == 1);
+        pictures(3000);
+        assert_eq!(read(), recorded);
+        (recorded, world.time.load(Ordering::SeqCst))
+    });
+    let (recorded, _) = read.await.unwrap();
+    let rows = recorded["rows"].as_array().unwrap();
+    assert!(rows.len() > 270, "{}", rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row[0], 33 * i as u64, "every picture once");
+    }
+    let last = rows.last().unwrap();
+    assert!((last[1].as_f64().unwrap() - SHARP).abs() < 0.01, "{last}");
+    assert!(
+        (last[14].as_f64().unwrap() - 20.0).abs() < 1.0,
+        "expected: {last}"
+    );
+    let events = recorded["events"].as_array().unwrap();
+    let what: Vec<_> = events.iter().map(|e| e["what"].as_str().unwrap()).collect();
+    assert_eq!((what[0], *what.last().unwrap()), ("on", "off"), "{what:?}");
+    for wanted in ["searchBegins", "searchEnds", "hfrSamePerson"] {
+        assert!(what.contains(&wanted), "{wanted}: {what:?}");
+    }
+}

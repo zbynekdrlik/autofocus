@@ -1,6 +1,6 @@
 //! Frames from vcapture's frame tap (zbynekdrlik/vstack#114).
 
-use crate::eye::{Eye, Picture, Sight};
+use crate::eye::{Eye, Person, Picture, Sight};
 use crate::runner::{Frames, Source};
 use af_api::config::{Config, HEIGHT, WIDTH};
 use af_core::sharpness::Region;
@@ -211,6 +211,10 @@ impl Frames for Tap {
 
     fn is_unknown(&self) -> bool {
         self.eye.borrow().is_unknown()
+    }
+
+    fn person(&self) -> Person {
+        self.eye.borrow().person()
     }
 
     fn looked(&mut self) -> Vec<Duration> {

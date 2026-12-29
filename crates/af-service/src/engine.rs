@@ -83,6 +83,44 @@ const DEAF_TIMES: u32 = 40;
 /// difference means that somebody else moved it.
 const MOVED: f64 = 0.0015;
 
+/// Of the text of an error the recording keeps the beginning.
+const LONGEST: usize = 160;
+
+/// What happened to the lens, for the recording.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Happened {
+    /// It is not where autofocus left it. A hand, or the zoom.
+    Moved {
+        to: f64,
+    },
+    /// The operator chose this focus.
+    Chosen {
+        focus: f64,
+    },
+    /// The relay or the camera did not answer, or refused.
+    NoLens {
+        why: String,
+    },
+    LensBack,
+}
+
+/// Where the engine is after a picture, for the recording.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Moment {
+    /// The position as the camera told it last, and the last command, each with the time of the
+    /// answer on the clock of the pictures.
+    pub told: Option<(u64, f64)>,
+    pub sent: Option<(u64, f64)>,
+    /// The sharpness that counts as sharp on the page. The guide has one of its own.
+    pub expected: Option<f64>,
+    pub activity: Activity,
+    pub on_air: OnAir,
+}
+
+fn clock() -> u64 {
+    frame_tap::monotonic_ns() / 1_000_000
+}
+
 pub struct Engine<L> {
     lens: L,
     pilot: Pilot,
@@ -160,6 +198,11 @@ pub struct Engine<L> {
     /// No picture could be read since then.
     unread_since: Option<u64>,
     problem: Option<String>,
+    /// For the recording.
+    last_told: Option<(u64, f64)>,
+    last_sent: Option<(u64, f64)>,
+    no_lens: bool,
+    happened: Vec<Happened>,
 }
 
 impl<L: Lens> Engine<L> {
@@ -209,6 +252,32 @@ impl<L: Lens> Engine<L> {
             kind: config.lens,
             problem: None,
             unread_since: None,
+            last_told: None,
+            last_sent: None,
+            no_lens: false,
+            happened: Vec::new(),
+        }
+    }
+
+    /// What happened to the lens since the last call.
+    pub fn happened(&mut self) -> Vec<Happened> {
+        std::mem::take(&mut self.happened)
+    }
+
+    pub fn moment(&self) -> Moment {
+        Moment {
+            told: self.last_told,
+            sent: self.last_sent,
+            expected: self.meter.expected(),
+            activity: self.activity(),
+            on_air: self.on_air,
+        }
+    }
+
+    fn note_no_lens(&mut self, why: &str) {
+        if !std::mem::replace(&mut self.no_lens, true) {
+            let why = why.chars().take(LONGEST).collect();
+            self.happened.push(Happened::NoLens { why });
         }
     }
 
@@ -617,6 +686,7 @@ impl<L: Lens> Engine<L> {
         match self.lens.move_to(target) {
             Ok(()) => {
                 tracing::debug!(target, "focus moved");
+                self.last_sent = Some((clock(), target));
                 self.focus = Some(target);
                 self.sent.push(target);
                 if self.just_zoomed(now) {
@@ -630,16 +700,19 @@ impl<L: Lens> Engine<L> {
         }
     }
 
-    pub fn report(&self) -> Report {
-        let activity = match (self.on, self.focus, self.pilot.activity()) {
+    fn activity(&self) -> Activity {
+        match (self.on, self.focus, self.pilot.activity()) {
             (false, _, _) => Activity::Off,
             (true, Some(_), _) if self.no_face || self.lost => Activity::NoFace,
             (true, None, _) | (true, _, controller::Activity::Off) => Activity::Waiting,
             (true, _, controller::Activity::Holding) => Activity::Holding,
             (true, _, controller::Activity::Searching) => Activity::Searching,
-        };
+        }
+    }
+
+    pub fn report(&self) -> Report {
         Report {
-            activity,
+            activity: self.activity(),
             focus: self.focus,
             sharpness: self.sharpness,
             quality: self.meter.quality(),
@@ -663,6 +736,7 @@ impl<L: Lens> Engine<L> {
             Ok(real) => real,
             Err(e) if self.focus.is_some() && !std::mem::replace(&mut self.failed, true) => {
                 // One lost answer says nothing about the lens. Another one does.
+                self.note_no_lens(&e);
                 tracing::warn!(e, "the lens position was not read, once more");
                 self.next_read = now + ONCE_MORE_MS;
                 return false;
@@ -674,6 +748,10 @@ impl<L: Lens> Engine<L> {
         };
         self.failed = false;
         self.problem = None;
+        self.last_told = Some((clock(), real));
+        if std::mem::take(&mut self.no_lens) {
+            self.happened.push(Happened::LensBack);
+        }
         let away = self.told.replace(now).map(|told| now.abs_diff(told));
         if away.is_some_and(|away| away > AWAY_MS) {
             tracing::info!("the camera is back, its lens may go to its start");
@@ -713,6 +791,7 @@ impl<L: Lens> Engine<L> {
                 // The operator, or the zoom: the next half second tells.
                 tracing::info!(real, expected, "the lens was moved");
                 if now >= self.hands_off_until || self.settled {
+                    self.happened.push(Happened::Moved { to: real });
                     self.moved_first = now;
                     self.moved_with_zoom = false;
                     // After a zoom the lens may never have gone where it was sent.
@@ -755,11 +834,13 @@ impl<L: Lens> Engine<L> {
             self.pilot.again(focus, false);
         } else {
             tracing::info!(focus, "the operator chose this focus");
+            self.happened.push(Happened::Chosen { focus });
             self.pilot.operator(focus);
         }
     }
 
     fn lose_lens(&mut self, now: u64, why: String) {
+        self.note_no_lens(&why);
         self.told.get_or_insert(now);
         self.start_over();
         self.last_frame = Some(now);

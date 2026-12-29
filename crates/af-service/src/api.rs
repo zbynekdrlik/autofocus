@@ -4,6 +4,7 @@ use crate::faces::{Faces, Shown};
 use crate::hall::Hall;
 use crate::load::{self, Counter};
 use crate::panels::{self, Travel, View};
+use crate::recorder::Recorder;
 use crate::store::Store;
 use crate::tally::Tally;
 use crate::tap::FocalLength;
@@ -23,7 +24,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
 /// The engine reports five times a second while pictures come.
@@ -57,6 +58,7 @@ pub struct Service {
     tally: watch::Sender<Tally>,
     hall: watch::Sender<Hall>,
     faces: Faces,
+    recorder: Recorder,
     focal_length: FocalLength,
     travel: Mutex<Travel>,
     /// When the engine said last what it is doing.
@@ -85,6 +87,7 @@ impl Service {
             tally: watch::Sender::default(),
             hall: watch::Sender::default(),
             faces: Faces::default(),
+            recorder: Recorder::default(),
             focal_length: FocalLength::default(),
             travel: Mutex::default(),
             published: Mutex::new(Instant::now()),
@@ -127,6 +130,11 @@ impl Service {
     /// The faces in the picture, and the button that picks the next one.
     pub fn faces(&self) -> &Faces {
         &self.faces
+    }
+
+    /// The last half hour with autofocus on.
+    pub fn recorder(&self) -> &Recorder {
+        &self.recorder
     }
 
     /// The zoom, as it was read last.
@@ -365,6 +373,7 @@ pub fn router(service: Arc<Service>) -> Router {
         .route("/api/status", get(status))
         .route("/api/faces", get(faces))
         .route("/api/panels", get(panels))
+        .route("/api/recording", get(recording))
         .route("/api/state", put(put_state))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/schema", get(|| async { Json(Config::schema()) }))
@@ -418,6 +427,26 @@ async fn faces(State(service): Shared, Query(asked): Query<Asked>) -> Json<Shown
         service.watch_faces();
     }
     Json(service.faces.shown(service.activity(), asked.always))
+}
+
+#[derive(serde::Deserialize)]
+struct Since {
+    /// `next` of the last answer.
+    #[serde(default)]
+    since: u64,
+}
+
+/// What autofocus saw and did, one row for each picture.
+async fn recording(State(service): Shared, Query(asked): Query<Since>) -> Response {
+    let piece = service.recorder.since(asked.since);
+    let day = SystemTime::now().duration_since(UNIX_EPOCH);
+    let clock = (
+        frame_tap::monotonic_ns() / 1_000_000,
+        day.map_or(0, |d| d.as_millis() as u64),
+    );
+    let lens = service.wanted.borrow().config.lens.into();
+    let json = piece.json(&service.run_id, lens, clock);
+    ([(header::CONTENT_TYPE, "application/json")], json).into_response()
 }
 
 /// The cameraman's panels as pixels. Nothing is sent while they look the same.

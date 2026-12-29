@@ -47,6 +47,15 @@ impl Sight {
     }
 }
 
+/// More about the followed person in the last picture, for the recording. Nothing steers by it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Person {
+    /// The face, or the head of somebody turned away.
+    pub face: Option<Face>,
+    /// Sharpness of the chest below the face, when it was measured.
+    pub chest: Option<f64>,
+}
+
 /// A picture of [`WIDTH`] x [`HEIGHT`] whose luma can be copied out.
 pub trait Picture {
     /// Copy the luma of `region` into `luma`, row after row without gaps.
@@ -73,6 +82,13 @@ const SAME: f64 = 0.3;
 /// this many widths below that of the face.
 const SHOULDERS: f64 = 2.4;
 const BELOW: f64 = 0.4;
+/// The part of the chest that is measured beside the face, in widths and heights of the face: its
+/// size, and how far its middle is below that of the face.
+const CHEST: (f64, f64) = (1.2, 0.8);
+const CHEST_BELOW: f64 = 1.4;
+/// So many of its pixels for each picture, or a big one would cost up to 6 % of a core on an N100. This
+/// is 0.8 % at 30 pictures a second (0.3 ms for 36,500 pixels). A bigger chest is measured less often.
+const CHEST_PIXELS: usize = 30_000;
 /// Their sharpness when completely blurred: the outline before the dark stage is still there.
 const OUTLINE: f64 = 6.7;
 /// How many times the rest is worth as the sharpness of a face, until it was seen side by side,
@@ -123,6 +139,9 @@ pub struct Eye {
     small: Option<Vec<u8>>,
     /// Head and shoulders, where the face was last.
     place: Option<Region>,
+    person: Person,
+    /// Pixels of the chest that may be measured.
+    chest_pixels: usize,
 }
 
 impl Eye {
@@ -153,6 +172,8 @@ impl Eye {
             luma: Vec::new(),
             small: None,
             place: None,
+            person: Person::default(),
+            chest_pixels: 0,
         })
     }
 
@@ -264,7 +285,11 @@ impl Eye {
         if self.asker.as_ref().is_some_and(Asker::is_dead) {
             (self.asker, self.broke) = (None, Some(Instant::now()));
         }
+        self.person = Person::default();
         let sight = self.see(now, picture, config)?;
+        if self.on && config.follow_face {
+            self.person = self.describe(now, &sight, picture);
+        }
         // Not after a search: that has taken long, and the picture may be overwritten soon.
         if self.on && config.follow_face && searched == self.next_find {
             // The picture was measured, so it does not matter when this comes too late.
@@ -273,6 +298,32 @@ impl Eye {
             }
         }
         Ok(sight)
+    }
+
+    /// The followed person in the last picture.
+    pub fn person(&self) -> Person {
+        self.person
+    }
+
+    fn describe(&mut self, now: u64, sight: &Sight, picture: &mut impl Picture) -> Person {
+        let face = match sight {
+            Sight::Measured(_) => self.who.face(now),
+            Sight::Back(_) => self.who.head(now),
+            Sight::Guess { .. } | Sight::NoFace { .. } => None,
+        };
+        let region = face.filter(|_| matches!(sight, Sight::Measured(_)));
+        let region = region.and_then(|face| chest(&face));
+        let chest = region.and_then(|region| {
+            let pixels = region.width * region.height;
+            self.chest_pixels = (self.chest_pixels + CHEST_PIXELS).min(pixels.max(CHEST_PIXELS));
+            self.chest_pixels = self.chest_pixels.checked_sub(pixels)?;
+            // A picture that is overwritten meanwhile is no loss: the face was measured.
+            self.measure(picture, region).ok().flatten()
+        });
+        Person {
+            face,
+            chest: chest.map(|(sharpness, _)| sharpness),
+        }
     }
 
     fn see(
@@ -659,6 +710,20 @@ fn shoulders(face: &Face) -> Option<Region> {
         y,
         width,
         height,
+    })
+}
+
+/// The chest below this face, `None` when it is not whole in the picture.
+fn chest(face: &Face) -> Option<Region> {
+    let (width, height) = (CHEST.0 * face.width, CHEST.1 * face.height);
+    let x = face.x - width / 2.0;
+    let y = face.y + CHEST_BELOW * face.height - height / 2.0;
+    let inside = x >= 0.0 && y >= 0.0 && x + width <= WIDTH as f64 && y + height <= HEIGHT as f64;
+    (inside && width >= 24.0 && height >= 24.0).then_some(Region {
+        x: x as usize,
+        y: y as usize,
+        width: width as usize,
+        height: height as usize,
     })
 }
 
