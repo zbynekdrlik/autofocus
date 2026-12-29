@@ -185,6 +185,26 @@ const CALM_MS: u64 = 5000;
 const CALM_LONG_MS: u64 = 20_000;
 /// A test position is held this long.
 const PROBE_MS: u64 = 400;
+/// The sharpness that falls by this much (logarithm) and comes back while the lens stands is no blur
+/// of the lens: a head moves so, and a hand or another head before it (cam5, 27.12. and 29.12.2026).
+/// Whoever walks out of focus only gets less sharp, until the lens follows. The fall has to end where
+/// the picture counts as lost: the noise of a face does not go so far.
+const SWING: f64 = 0.7;
+/// The highest and the lowest reading are forgotten in this time: a slow change is no swing.
+const SWING_MS: f64 = 2000.0;
+/// There and back within this time is a swing. From then on the readings say nothing about the lens,
+/// until the sharpness went neither up nor down by so much for the same time again.
+const SWINGS_MS: u64 = 3500;
+/// A lens that is farther than this from where the swing began, in half widths, may have made it. The
+/// test moves are smaller.
+const EXPLAINS: f64 = 0.45;
+/// The mean of this time is what swings: single pictures are noisy.
+const SWING_MEAN_MS: f64 = 100.0;
+/// Pictures farther apart tell no swing.
+const SWING_GAP_MS: f64 = 300.0;
+/// So many sizes are remembered with the place where they were sharp, which is a mean over this time.
+const PROOFS: usize = 12;
+const PROOF_MS: f64 = 2000.0;
 /// Smaller corrections, in half widths, are not worth a move.
 const WORTH: f64 = 0.2;
 /// A move against the last one, or after a rest, has to be worth this much.
@@ -274,6 +294,54 @@ struct Tried {
     /// The end of the last one, and the sharpest picture since then.
     ended: u64,
     sharpest: f64,
+}
+
+/// A size that was seen sharp: its part of the focus, the offset the lens had, and the logarithm of
+/// the sharpness.
+#[derive(Debug, Clone, Copy)]
+struct Proof {
+    shift: f64,
+    offset: f64,
+    sharpness: f64,
+}
+
+/// How the sharpness goes up and down while the lens stands.
+#[derive(Debug, Clone, Copy, Default)]
+struct Swings {
+    /// The mean of the last pictures (logarithm).
+    mean: Option<f64>,
+    /// The lowest and the highest reading lately (logarithm).
+    range: Option<(f64, f64)>,
+    /// Where the lens was when that range began, and the part of the size.
+    place: (f64, f64),
+    /// When it went up or down by a lot last, and whether that was up.
+    last: Option<(u64, bool)>,
+    /// Until then the readings say nothing about the lens.
+    until: u64,
+}
+
+impl Swings {
+    fn add(&mut self, now: u64, dt: f64, seen: f64, lost: f64) {
+        let mean = self.mean.unwrap_or(seen);
+        let seen = mean + (dt / SWING_MEAN_MS).min(1.0) * (seen - mean);
+        self.mean = Some(seen);
+        let (low, high) = self.range.unwrap_or((seen, seen));
+        let share = (dt / SWING_MS).min(1.0);
+        let low = (low + share * (seen - low)).min(seen);
+        let high = (high + share * (seen - high)).max(seen);
+        self.range = Some((low, high));
+        let was_up = self.last.map(|last| last.1);
+        let up = seen - low > SWING && was_up != Some(true);
+        let down = high - seen > SWING && seen < lost && was_up != Some(false);
+        if up || down {
+            let lately = |last: (u64, bool)| now.saturating_sub(last.0) < SWINGS_MS;
+            if self.last.is_some_and(lately) {
+                self.until = now + SWINGS_MS;
+            }
+            self.last = Some((now, up));
+            self.range = Some((seen, seen));
+        }
+    }
 }
 
 /// Where the person stands, as the part of the size.
@@ -580,8 +648,10 @@ pub struct Guide {
     /// The picture is sharp since then.
     calm_since: Option<u64>,
     stood: Option<Stood>,
-    /// The offset with the part of the size where it was sure of a sharp face last.
-    proven: Option<f64>,
+    /// The sizes that were seen sharp, the latest last.
+    proofs: Vec<Proof>,
+    /// The swings of the sharpness while the lens stands.
+    swings: Swings,
     unsure: bool,
     content: Option<Content>,
     zoomed: bool,
@@ -670,7 +740,8 @@ impl Guide {
             tried: None,
             calm_since: None,
             stood: None,
-            proven: None,
+            proofs: Vec::new(),
+            swings: Swings::default(),
             unsure: true,
             content: None,
             zoomed: false,
@@ -707,7 +778,7 @@ impl Guide {
         self.chosen = false;
         self.has_looked = false;
         self.scan = None;
-        self.proven = None;
+        self.proofs.clear();
         self.forget();
         self.stranger = true;
         if self.by_hand.take().is_some() {
@@ -815,7 +886,8 @@ impl Guide {
         self.permit(Asked::No);
         self.tried = None;
         self.stood = None;
-        self.proven = None;
+        self.swings = Swings::default();
+        self.proofs.clear();
         self.measured_at = None;
         self.as_good_as_it_gets = None;
         (self.nothing_since, self.went_back) = (None, false);
@@ -1126,7 +1198,7 @@ impl Guide {
         if self.zoom.read(focal_length) && self.zoom.width() != width {
             self.known = self.known.max(PASSES * self.cfg.half_width * width);
             // What was learnt in widths of the old zoom does not fit any more.
-            self.proven = None;
+            self.proofs.clear();
             self.forget();
         }
         if first && self.sized && !self.chosen {
@@ -1207,6 +1279,9 @@ impl Guide {
         }
         if long >= NOTHING_MS && !std::mem::replace(&mut self.went_back, true) {
             self.offset = self.possible(self.sharp_offset);
+        }
+        if self.swings(now) {
+            return self.rest(now);
         }
         let target = self.offset + self.shift + self.zoom.focus();
         (now >= self.next_command)
@@ -1296,6 +1371,10 @@ impl Guide {
         // Too dark to tell sharp from blurred: only the size says something.
         let dark = frame.brightness < DARK && seen < self.best + LOST.ln() && known;
         let reading = self.reading(seen, dark);
+        if self.last.is_none() || dark {
+            // Nothing to compare the next picture with.
+            (self.swings.mean, self.swings.range) = (None, None);
+        }
         if dark {
             self.last = Some(now);
             self.drop_scan();
@@ -1368,6 +1447,7 @@ impl Guide {
         if let Some(content) = self.content {
             return self.stay(now, content, dt, seen);
         }
+        self.follow_swings(now, dt, seen);
         let Reading::Of(seen) = reading else {
             return self.nothing(now, false);
         };
@@ -1377,6 +1457,10 @@ impl Guide {
             return (now >= self.next_command)
                 .then(|| self.command(now, self.offset + shift + zoomed))
                 .flatten();
+        }
+        if self.swings(now) {
+            self.now_seen += (dt / SEEN_MS).min(1.0) * (seen - self.now_seen);
+            return self.rest(now);
         }
         self.learn(dt.min(200.0), shown - shift - zoomed, seen);
         let rests = self.has_tried(now);
@@ -1393,8 +1477,8 @@ impl Guide {
             if self.sized && !self.stranger && seen > self.best + SHARP.ln() {
                 self.permit(Asked::No);
             }
-            if !self.back && spread < UNSURE * self.half_width() {
-                self.proven = Some(self.offset + shift);
+            if spread < UNSURE * self.half_width() {
+                self.prove(dt, shown - zoomed);
             }
             if self.sized && !self.back && spread < UNSURE * self.half_width() {
                 let share = (dt / HOME_MS).min(1.0);
@@ -1445,9 +1529,9 @@ impl Guide {
         // After a gap the estimate begins anew. Where a sharp face was proven and one is sharp now,
         // there is nothing to test.
         let proven = self.now_seen > self.best + SHARP.ln()
-            && self.proven.is_some_and(|place| {
-                (self.offset + shift - place).abs() < ELSEWHERE * self.half_width()
-            });
+            && self
+                .proof()
+                .is_some_and(|proof| self.is_near(self.offset, proof.offset));
         let wide = spread > UNSURE * self.half_width();
         self.unsure = self.lost || (!self.back && wide && !proven);
         if now < self.next_command {
@@ -1480,6 +1564,115 @@ impl Guide {
             self.probe_since = None;
         }
         self.command(now, target)
+    }
+
+    fn is_near(&self, a: f64, b: f64) -> bool {
+        (a - b).abs() < ELSEWHERE * self.half_width()
+    }
+
+    /// Where a face of this size was sharp.
+    fn proof(&self) -> Option<Proof> {
+        let size = self.stood.filter(|_| !self.back)?.average;
+        let away = |proof: &&Proof| (proof.shift - size).abs();
+        self.proofs
+            .iter()
+            .filter(|proof| self.is_near(proof.shift, size))
+            .min_by(|a, b| away(a).total_cmp(&away(b)))
+            .copied()
+    }
+
+    /// This picture is sharp for sure, with the lens at `position` without the part of the zoom.
+    fn prove(&mut self, dt: f64, position: f64) {
+        let Some(stood) = self.stood.filter(|_| !self.back) else {
+            return;
+        };
+        let shift = stood.average;
+        if (self.shift - shift).abs() > STEP * self.half_width() {
+            // On the way the average is late.
+            return;
+        }
+        let mut proof = Proof {
+            shift,
+            offset: position - shift,
+            sharpness: self.now_seen,
+        };
+        let sharper = |p: &Proof| {
+            self.is_near(p.shift, shift)
+                && !self.is_near(p.offset, proof.offset)
+                && self.now_seen < p.sharpness + SHARP.ln()
+        };
+        if self.proofs.iter().any(sharper) {
+            // What passes for sharp now is not what this size can be.
+            return;
+        }
+        let near = ELSEWHERE / 2.0 * self.half_width();
+        let known = |p: &Proof| (p.shift - shift).abs() < near;
+        if let Some(i) = self.proofs.iter().position(known) {
+            let old = self.proofs.remove(i);
+            if self.is_near(old.offset, proof.offset) {
+                let share = (dt / PROOF_MS).min(1.0);
+                proof.shift = old.shift + share * (proof.shift - old.shift);
+                proof.offset = old.offset + share * (proof.offset - old.offset);
+                proof.sharpness = old.sharpness + share * (proof.sharpness - old.sharpness);
+            }
+        } else if self.proofs.len() == PROOFS {
+            self.proofs.remove(0);
+        }
+        self.proofs.push(proof);
+    }
+
+    /// Follow how the sharpness swings while the lens stands, `dt` after the last picture.
+    fn follow_swings(&mut self, now: u64, dt: f64, seen: f64) {
+        let place = self.lens.front().map_or(0.0, |lens| lens.1);
+        let size = self.stood.map_or(0.0, |stood| stood.average);
+        let (lens, person) = self.swings.place;
+        let far = |by: f64, widths: f64| by.abs() > widths * self.half_width();
+        if far(place - lens, EXPLAINS) || far(size - person, STEP) {
+            // The lens or the person went on, so that may be the reason.
+            (self.swings.range, self.swings.place) = (None, (place, size));
+        }
+        if dt > SWING_GAP_MS {
+            (self.swings.mean, self.swings.range) = (None, None);
+        }
+        let seen = seen.max(self.least());
+        let known = self
+            .proof()
+            .map_or(self.best, |p| p.sharpness.max(self.best));
+        self.swings.add(now, dt, seen, known + LOST.ln());
+    }
+
+    /// The readings swing as no lens makes them: the head moves, or something is before it. Another
+    /// size at once is another place.
+    fn swings(&self, now: u64) -> bool {
+        // One far in the future means that the clock was set back.
+        let lately = now < self.swings.until && self.swings.until - now <= SWINGS_MS;
+        let near = |stood: Stood| (self.shift - stood.average).abs() < self.half_width();
+        !self.back && lately && self.stood.is_some_and(near)
+    }
+
+    /// The readings say nothing about the lens. So it rests, where this size was sharp if that is
+    /// known, and goes only with the size. A head that moves changes that too, so its mean counts.
+    fn rest(&mut self, now: u64) -> Option<f64> {
+        (self.lost_since, self.soft_since, self.calm_since) = (None, None, None);
+        self.probe_since = None;
+        (self.unsure, self.lost) = (false, false);
+        if let Some((_, from)) = self.trying {
+            // It counts, or the pauses between the tries would never grow.
+            self.end_try(now, from);
+        }
+        let size = self.stood.map_or(self.shift, |stood| stood.average);
+        if let Some(proof) = self.proof() {
+            self.offset = self.possible(proof.offset);
+            // A try before the sharpness came back has learnt from the head, and that would move
+            // the lens as soon as the picture is sharp again.
+            self.best = self.best.max(proof.sharpness);
+            self.trials.fill(Trial::default());
+            self.weight = 0.0;
+        }
+        if now < self.next_command {
+            return None;
+        }
+        self.command(now, self.offset + size + self.zoom.focus())
     }
 
     /// A try is over that began at `from`, an offset with the part of the size.
@@ -1718,7 +1911,7 @@ impl Guide {
         }
         self.as_good_as_it_gets = None;
         self.tried = None;
-        self.proven = None;
+        self.proofs.clear();
         if let Some(content) = &mut self.content {
             // Good enough before the zoom may be blurred after it.
             (content.good_since, content.measured) = (None, false);
