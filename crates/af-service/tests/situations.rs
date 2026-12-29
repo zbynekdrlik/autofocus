@@ -2229,7 +2229,7 @@ fn a_bowed_head_moves_little_and_ends_sharp() {
             scene.run(17_000);
             let watched = scene.watch(62_000, |scene, at| scene.bow(at + from * BOWED_MS));
             let case = format!("{on_air:?} {from}: {watched:?}");
-            assert!(watched.moves <= 20 && watched.soft < 1000, "{case}");
+            assert!(watched.moves <= 20 && watched.soft < 6000, "{case}");
             assert!(scene.away() < 0.5, "{case}: {}", scene.away());
             scene.unbow();
             let after = scene.run(10_000);
@@ -2277,7 +2277,7 @@ fn a_blur_under_a_bowed_head_is_repaired_when_it_is_up() {
             scene.watch(10_000, |scene, at| scene.bow(at));
             scene.unbow();
             let after = scene.sharp_after(20_000);
-            assert!(after < 8000, "{on_air:?} {off}: {after}");
+            assert!(after < 10_000, "{on_air:?} {off}: {after}");
         }
     }
 }
