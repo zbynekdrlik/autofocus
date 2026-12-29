@@ -8,7 +8,6 @@
 
 use crate::controller::{Activity, Frame, OnAir};
 use crate::lens::{Lens, Zoom};
-use crate::peaks::{LATELY_MS, Peaks, SWING, Swing};
 use std::collections::VecDeque;
 
 /// Tuning. Focus positions and distances are the camera's normalised `0..1`.
@@ -186,12 +185,6 @@ const CALM_MS: u64 = 5000;
 const CALM_LONG_MS: u64 = 20_000;
 /// A test position is held this long.
 const PROBE_MS: u64 = 400;
-/// A moving head changes its size too, by a few percent for some seconds. So the lens follows a mean
-/// over this time meanwhile, and only when it is worth so many half widths.
-const HEAD_SIZE_MS: f64 = 3000.0;
-const HEAD_WORTH: f64 = 0.5;
-/// The falls are seen down to this part of the least that says something.
-const HEAD_LEAST: f64 = 0.5;
 /// Smaller corrections, in half widths, are not worth a move.
 const WORTH: f64 = 0.2;
 /// A move against the last one, or after a rest, has to be worth this much.
@@ -281,34 +274,6 @@ struct Tried {
     /// The end of the last one, and the sharpest picture since then.
     ended: u64,
     sharpest: f64,
-}
-
-/// What the guide knows about a moving head, besides its [`Peaks`].
-#[derive(Debug, Clone, Copy, Default)]
-struct Head {
-    /// The offset and the logarithm of the expected sharpness before the first fall: what to go back
-    /// to when it turns out that the head moved.
-    before: Option<(f64, f64)>,
-    /// Searches in vain, and until when the lens rests after the last one.
-    times: u32,
-    rests_until: u64,
-    /// The mean of the part of the size, and when it was taken.
-    size: Option<(f64, u64)>,
-    /// When a search ended that did not know that the head moves.
-    searched: Option<u64>,
-}
-
-impl Head {
-    fn follow(&mut self, now: u64, shift: f64, moves: bool) {
-        let ms = if moves { HEAD_SIZE_MS } else { STEP_SMOOTH_MS };
-        let (mean, at) = self.size.unwrap_or((shift, now));
-        let dt = now.saturating_sub(at) as f64;
-        self.size = Some((mean + dt / (ms + dt) * (shift - mean), now));
-    }
-
-    fn size(&self, shift: f64) -> f64 {
-        self.size.map_or(shift, |size| size.0)
-    }
 }
 
 /// Where the person stands, as the part of the size.
@@ -403,8 +368,6 @@ struct Scan {
     /// How sharp the place was before, if it was measured, and since when the light is out.
     before: Option<f64>,
     dark_since: Option<u64>,
-    /// The head moves, so every place is watched until a peak could have come.
-    peaks: bool,
 }
 
 /// The peak of a scan.
@@ -432,7 +395,6 @@ impl Scan {
             asked: Asked::No,
             before: None,
             dark_since: None,
-            peaks: false,
         }
     }
 
@@ -620,8 +582,6 @@ pub struct Guide {
     stood: Option<Stood>,
     /// The offset with the part of the size where it was sure of a sharp face last.
     proven: Option<f64>,
-    peaks: Peaks,
-    head: Head,
     unsure: bool,
     content: Option<Content>,
     zoomed: bool,
@@ -711,8 +671,6 @@ impl Guide {
             calm_since: None,
             stood: None,
             proven: None,
-            peaks: Peaks::default(),
-            head: Head::default(),
             unsure: true,
             content: None,
             zoomed: false,
@@ -751,7 +709,6 @@ impl Guide {
         self.scan = None;
         self.proven = None;
         self.forget();
-        (self.peaks, self.head) = (Peaks::default(), Head::default());
         self.stranger = true;
         if self.by_hand.take().is_some() {
             // The focus they chose is not what they want any more, and nobody has to be near it.
@@ -859,7 +816,6 @@ impl Guide {
         self.tried = None;
         self.stood = None;
         self.proven = None;
-        (self.peaks, self.head) = (Peaks::default(), Head::default());
         self.measured_at = None;
         self.as_good_as_it_gets = None;
         (self.nothing_since, self.went_back) = (None, false);
@@ -1171,7 +1127,6 @@ impl Guide {
             self.known = self.known.max(PASSES * self.cfg.half_width * width);
             // What was learnt in widths of the old zoom does not fit any more.
             self.proven = None;
-            (self.peaks, self.head) = (Peaks::default(), Head::default());
             self.forget();
         }
         if first && self.sized && !self.chosen {
@@ -1398,17 +1353,8 @@ impl Guide {
         if let Some(look) = self.cut_look() {
             return self.end_look(now, &look);
         }
-        let moves =
-            self.sized && !self.back && self.content.is_none() && self.head_moves(now, shown, seen);
         if let Some(scan) = self.scan.take() {
-            if scan.peaks {
-                return self.scan_peaks(now, scan, seen);
-            }
             return self.scan(now, scan, reading, seen, shift);
-        }
-        if moves {
-            self.last = Some(now);
-            return self.watch_peaks(now, shown);
         }
         if now < self.settled_at && self.settled_at - now < 1000 && self.content.is_none() {
             self.last = Some(now);
@@ -1534,121 +1480,6 @@ impl Guide {
             self.probe_since = None;
         }
         self.command(now, target)
-    }
-
-    /// Whether the head moves, so that only the peaks of the sharpness tell the focus.
-    fn head_moves(&mut self, now: u64, shown: f64, seen: f64) -> bool {
-        let moved = self.peaks.swing(now);
-        self.head.follow(now, self.shift, moved);
-        let sent = self.lens.back().is_some_and(|lens| lens.1 != shown);
-        let seen = seen.max(self.least() + HEAD_LEAST.ln());
-        let place = shown / self.half_width();
-        let sharp = self.best + LOST.ln();
-        let swing = self.peaks.add(now, place, sent, seen, sharp);
-        if moved {
-            return true;
-        }
-        match swing {
-            Some(Swing::Fell) => self.head.before = Some((self.offset, self.best)),
-            Some(Swing::Returned) => {
-                // What was learnt from the first fall was about the head.
-                if self.scan.is_none()
-                    && let Some((offset, best)) = self.head.before.take()
-                {
-                    (self.offset, self.best) = (offset, self.best.max(best));
-                    self.forget();
-                }
-            }
-            None => {}
-        }
-        self.peaks.swing(now)
-    }
-
-    /// The lens rests while the peaks are as sharp as this face was. Clearly less is a blur.
-    fn watch_peaks(&mut self, now: u64, shown: f64) -> Option<f64> {
-        let (peak, steady) = self.peaks.best(now, shown / self.half_width());
-        self.now_seen = peak;
-        (self.nothing_since, self.went_back) = (None, false);
-        (self.lost_since, self.soft_since, self.calm_since) = (None, None, None);
-        (self.trying, self.probe_since) = (None, None);
-        // A peak that was there only for a moment may have been higher.
-        let least = self.best + if steady { SOFT_LATER } else { LOST }.ln();
-        self.lost = peak < least;
-        self.unsure = peak < self.best + SHARP.ln();
-        let searched = self.head.searched.take();
-        let misled = searched.is_some_and(|at| now.saturating_sub(at) < LATELY_MS);
-        if misled || self.lost && now >= self.head.rests_until {
-            // It begins where the lens stands, to the side where faces usually are sharp.
-            let beyond = self.home().is_some_and(|home| home.0 < self.offset);
-            self.scan = Some(Scan {
-                peaks: true,
-                before: (!misled).then_some(least),
-                ..Scan::new(now, self.offset, if beyond { -1 } else { 1 }, false)
-            });
-            return None;
-        }
-        let target = self.offset + self.head.size(self.shift) + self.zoom.focus();
-        let from = self.lens.back().map_or(target, |lens| lens.1);
-        ((target - from).abs() > HEAD_WORTH * self.half_width() && now >= self.next_command)
-            .then(|| self.command(now, target))
-            .flatten()
-    }
-
-    /// A small search while the head moves: every place is watched until a peak could have come.
-    /// Without `before` nobody knows how sharp this face gets.
-    fn scan_peaks(&mut self, now: u64, mut scan: Scan, seen: f64) -> Option<f64> {
-        // So long nobody could see a swing.
-        self.peaks
-            .wait(now.saturating_sub(self.last.unwrap_or(now)));
-        self.last = Some(now);
-        let begins = scan.since + self.cfg.delay_ms + SCAN_SETTLE_MS;
-        if now < begins {
-            self.scan = Some(scan);
-            return None;
-        }
-        // `sum` is the highest here, not the sum.
-        let first = scan.pictures == 0;
-        scan.sum = if first { seen } else { scan.sum.max(seen) };
-        scan.pictures += 1;
-        if scan.seen.is_empty() && scan.before.is_some_and(|least| scan.sum > least) {
-            // The head was only down for long.
-            return None;
-        }
-        let sharp = scan.before.is_some() && scan.sum > self.best + ENOUGH.ln();
-        if !sharp && now < begins + self.peaks.patience() {
-            self.scan = Some(scan);
-            return None;
-        }
-        scan.seen.push((scan.at, scan.sum));
-        let (step, middle) = (self.scan_step(), scan.middle);
-        let rest = self.head.size(self.shift) + self.zoom.focus();
-        let next = scan.next(self.poorest(), SCAN_SMALL, |place| {
-            let offset = middle + f64::from(place) * step;
-            (self.possible(offset) - offset).abs() < 0.3 * step
-        });
-        if let Some(next) = next.filter(|_| !sharp) {
-            (scan.at, scan.since, scan.pictures) = (next, now, 0);
-            self.scan = Some(scan);
-            return self.command(now, middle + f64::from(next) * step + rest);
-        }
-        let peak = scan.peak();
-        let here = scan.seen_at(0).unwrap_or(f64::NEG_INFINITY);
-        if peak.sharpness > here + SWING {
-            self.offset = self.possible(middle + peak.place * step);
-            self.best = self.best.max(peak.sharpness);
-            (self.head.times, self.head.rests_until) = (0, now);
-        } else {
-            // The peaks of a bowed head differ as well. So it goes back.
-            self.offset = middle;
-            let pause = (TRIED_MS << self.head.times.min(TRIED_TIMES)).min(TRIED_MAX_MS);
-            (self.head.times, self.head.rests_until) = (self.head.times + 1, now + pause);
-            if self.peaks.once() {
-                self.peaks.end();
-            }
-        }
-        self.forget();
-        self.now_seen = peak.sharpness;
-        self.command(now, self.offset + rest)
     }
 
     /// A try is over that began at `from`, an offset with the part of the size.
@@ -2078,7 +1909,6 @@ impl Guide {
             return self.command(now, offset + rest);
         }
         let peak = scan.peak();
-        self.head.searched = Some(now);
         if scan.whole {
             self.permit(Asked::No);
         }
@@ -2091,10 +1921,8 @@ impl Guide {
         let found = !scan.first && peak.sharpness > self.best + SHARP.ln();
         let whole = peak.half.is_some() && peak.sharpness >= poorest;
         if whole {
-            // It was seen to be the sharpest place, so it is not the operator's choice any more, and
-            // the place to go back to, also when it is less sharp than one before.
+            // It was seen to be the sharpest place, so it is not the operator's choice any more.
             self.chosen = false;
-            self.sharp_offset = self.offset;
         }
         if whole || (found && peak.sharpness >= poorest) {
             if self.known > HOME {
