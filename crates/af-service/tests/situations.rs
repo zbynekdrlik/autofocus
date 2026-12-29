@@ -2175,3 +2175,80 @@ fn whoever_stands_in_front_for_some_seconds_is_not_measured() {
         }
     }
 }
+
+/// cam5, 29.12.2026, 11:24:21 to 11:25:23: a moving, bowed head, measured where the lens was sharp:
+/// the sharpness, the width and the height of the face, about twice a second.
+const BOWED: [(f64, f64, f64); 22] = [
+    (8.9, 175.0, 235.0),
+    (10.3, 172.0, 216.0),
+    (0.4, 175.0, 238.0),
+    (0.0, 180.0, 240.0),
+    (8.2, 174.0, 232.0),
+    (8.7, 176.0, 232.0),
+    (0.8, 174.0, 241.0),
+    (5.1, 185.0, 246.0),
+    (2.0, 176.0, 234.0),
+    (5.8, 170.0, 227.0),
+    (0.0, 173.0, 234.0),
+    (2.6, 175.0, 229.0),
+    (4.6, 187.0, 214.0),
+    (6.3, 203.0, 218.0),
+    (5.7, 195.0, 224.0),
+    (0.6, 174.0, 192.0),
+    (2.9, 198.0, 237.0),
+    (7.0, 209.0, 240.0),
+    (8.2, 195.0, 229.0),
+    (13.8, 173.0, 232.0),
+    (0.1, 174.0, 233.0),
+    (12.2, 173.0, 225.0),
+];
+const BOWED_MS: u64 = 460;
+
+impl Scene {
+    /// The head as it was `at` this time of that minute.
+    fn bow(&mut self, at: u64) {
+        let (sharpness, width, height) = BOWED[(at / BOWED_MS) as usize % BOWED.len()];
+        // Before it the sharpness was 17 and the face 174 to 229 pixels.
+        self.detail = sharpness / 17.0;
+        self.looks = (width * height / (174.0 * 229.0)).sqrt();
+    }
+
+    fn unbow(&mut self) {
+        (self.detail, self.looks) = (1.0, 1.0);
+    }
+}
+
+/// 29.12.2026 on cam5, on air: 53 moves in a minute and a blurred picture, although the lens stood
+/// right. Less sharpness at the same size is no blur of the lens.
+#[test]
+fn a_bowed_head_moves_nothing() {
+    for on_air in EVERYWHERE {
+        for from in [0, 5, 11, 17] {
+            let mut scene = Scene::new(on_air);
+            scene.run(17_000);
+            let watched = scene.watch(62_000, |scene, at| scene.bow(at + from * BOWED_MS));
+            let case = format!("{on_air:?} {from}: {watched:?}");
+            assert!(watched.moves <= 10 && watched.soft < 1500, "{case}");
+            assert!(scene.away() < 0.5, "{case}: {}", scene.away());
+            scene.unbow();
+            let after = scene.run(10_000);
+            assert!(after.way < RESTS, "{on_air:?} {from}, up again: {after:?}");
+        }
+    }
+}
+
+/// The same head while the person really is out of focus: as soon as it is up, that is repaired.
+#[test]
+fn a_blur_under_a_bowed_head_is_repaired_when_it_is_up() {
+    for on_air in EVERYWHERE {
+        for off in [-1.7, 1.7] {
+            let mut scene = Scene::new(on_air);
+            scene.run(17_000);
+            scene.best += off * WIDTH;
+            scene.watch(10_000, |scene, at| scene.bow(at));
+            scene.unbow();
+            let after = scene.sharp_after(20_000);
+            assert!(after < 8000, "{on_air:?} {off}: {after}");
+        }
+    }
+}
