@@ -13,6 +13,7 @@ use af_face::known::Cut;
 use af_face::person::People;
 use af_face::{Detector, Found, SHRINK, View};
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// What the eye saw in a picture.
@@ -103,7 +104,7 @@ pub struct Eye {
     /// The processor time of the process, when it is limited.
     cpu_time: Option<fn() -> Option<u64>>,
     /// In a replay: what an N100 would have used, and until an answer is there, in milliseconds.
-    replay: Option<Cell<u64>>,
+    replay: Option<Rc<Cell<u64>>>,
     answer_ms: u64,
     budget: Budget,
     /// The next closer look, not sooner.
@@ -166,13 +167,18 @@ impl Eye {
     /// is. The time is that of the pictures, the work counts as on an N100, and an answer about a
     /// face is there after `answer_ms`.
     pub fn replayed(mut self, answer_ms: u64) -> Self {
-        (self.replay, self.answer_ms) = (Some(Cell::default()), answer_ms);
+        (self.replay, self.answer_ms) = (Some(Rc::default()), answer_ms);
         self
     }
 
     /// The processor time that an N100 would have used in this replay, in milliseconds.
     pub fn replay_used(&self) -> u64 {
-        self.replay.as_ref().map_or(0, Cell::get)
+        self.replay.as_ref().map_or(0, |used| used.get())
+    }
+
+    /// The same as a clock that goes on during a look, for pictures that do not stand for long.
+    pub fn replay_clock(&self) -> Rc<Cell<u64>> {
+        self.replay.clone().unwrap_or_default()
     }
 
     fn count_time(&mut self, now: u64) {
@@ -423,6 +429,10 @@ impl Eye {
             Some(view) => Some(grey(view, picture)?),
             None => None,
         };
+        if !seen {
+            // The body is looked for after the faces: that of the face found, or of who is turned away.
+            whole(&mut self.small, picture)?;
+        }
         let mut faces = Vec::new();
         if let Some((view, grey)) = part.as_ref().zip(fine) {
             faces = only_faces(&self.detect(view, &grey)?);
@@ -447,6 +457,7 @@ impl Eye {
         {
             // They are gone from there, so everybody counts.
             let grey = grey(&View::whole(WIDE_SHRINK), picture)?;
+            whole(&mut self.small, picture)?;
             self.wide = Some(now);
             return Ok(only_faces(&self.detect(&View::whole(WIDE_SHRINK), &grey)?));
         }
@@ -516,15 +527,12 @@ impl Eye {
 
     /// Tie the body to the face.
     fn tie(&mut self, now: u64, face: &Face, picture: &mut impl Picture) -> Result<(), String> {
-        // Before the slow detector: afterwards the picture may be overwritten.
-        let sharp = match self.who.region(now) {
-            Some(region) => self.measure(picture, region)?,
-            None => None,
-        };
-        let outer = match shoulders(face) {
-            Some(around) => self.measure(picture, around)?,
-            None => None,
-        };
+        // Only to learn how much head and shoulders are worth: when the picture is overwritten by now,
+        // another one will do.
+        let sharp = self.who.region(now);
+        let sharp = sharp.and_then(|region| self.measure(picture, region).ok().flatten());
+        let outer = shoulders(face);
+        let outer = outer.and_then(|around| self.measure(picture, around).ok().flatten());
         spend(&self.replay, BODIES_MS);
         let people = find_people(&self.people, whole(&mut self.small, picture)?)?;
         if !self.who.tie(now, face, &people) {
@@ -578,7 +586,7 @@ impl Eye {
     }
 }
 
-fn spend(replay: &Option<Cell<u64>>, ms: u64) {
+fn spend(replay: &Option<Rc<Cell<u64>>>, ms: u64) {
     if let Some(used) = replay {
         used.set(used.get() + ms);
     }

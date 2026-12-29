@@ -6,6 +6,8 @@ use af_core::controller::Frame;
 use af_core::sharpness::Region;
 use af_service::eye::{Eye, Picture, Sight};
 use af_service::faces::Faces;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static PORTRAIT: &[u8] = include_bytes!("../../af-face/tests/astronaut_320x180.gray");
@@ -315,6 +317,58 @@ fn a_box_too_slow_for_the_detectors_still_measures() {
         measured += u32::from(matches!(sight, Ok(Sight::Measured(_))));
     }
     assert!(measured > 40, "{measured} of 60");
+}
+
+/// A picture that is overwritten when the whole picture was searched for faces: 60 ms on an N100, and
+/// with the bodies and the rest it is more than the 100 ms for which a picture stands.
+struct Searched<'a> {
+    photo: &'a mut Photo,
+    clock: Rc<Cell<u64>>,
+    until: u64,
+}
+
+impl Picture for Searched<'_> {
+    fn copy(&mut self, r: Region, luma: &mut Vec<u8>) -> Result<(), String> {
+        if self.clock.get() >= self.until {
+            return Err("overwritten".into());
+        }
+        self.photo.copy(r, luma)
+    }
+}
+
+/// cam5, 29.12.2026 (#1): 6.7 % of the pictures were overwritten while they were read. The body of
+/// somebody turned away was read after the search, so it was lost every time, and a press waited for
+/// ever.
+#[test]
+fn a_picture_overwritten_after_the_search_costs_neither_the_body_nor_a_press() {
+    let faces = Faces::default();
+    let mut eye = Eye::new(faces.clone()).unwrap().replayed(400);
+    let (mut photo, config) = (photo(), Config::default());
+    for i in 0..5 {
+        measured(eye.look(i * 300, &mut photo, &config).unwrap());
+    }
+    photo.faceless = true;
+    let mut look = |now| {
+        let clock = eye.replay_clock();
+        let mut late = Searched {
+            photo: &mut photo,
+            until: clock.get() + 60,
+            clock,
+        };
+        let sight = eye.look(now, &mut late, &config);
+        (sight, eye.look_again())
+    };
+    let mut turned = 0;
+    for i in 5..25 {
+        // After a late picture the tap goes on with the next one.
+        let sight = look(i * 300).0.or_else(|_| look(i * 300 + 133).0);
+        turned += u32::from(matches!(sight, Ok(Sight::Back(_))));
+    }
+    assert!(turned >= 17, "{turned}");
+
+    faces.press();
+    let taken = (0..4).any(|i| look(7500 + i * 133).1);
+    assert!(taken, "the press waits");
 }
 
 #[test]
