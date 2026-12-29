@@ -2,7 +2,7 @@
 
 use af_api::Activity;
 use af_core::controller::{Config, Frame};
-use af_service::engine::{Engine, Lens};
+use af_service::engine::{Engine, Happened, Lens};
 use af_service::eye::Sight;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -598,4 +598,32 @@ fn a_box_too_busy_is_told_after_a_long_gap_and_from_the_start_and_shows_no_old_v
         assert_eq!(rig.engine.report().problem, None, "{started}");
         assert_eq!(rig.engine.report().activity, Activity::Holding);
     }
+}
+
+/// For the recording: what the camera told and what it was sent are two things.
+#[test]
+fn it_tells_what_happened_to_the_lens() {
+    let mut rig = Rig::switched_on();
+    let (_, sent) = rig.engine.moment().sent.unwrap();
+    assert_eq!(Some(&sent), rig.lens.moves.borrow().last());
+    rig.engine.happened();
+
+    rig.lens.focus.set(0.53);
+    rig.run(3000);
+    let moment = rig.engine.moment();
+    assert_eq!(moment.told.unwrap().1, 0.53);
+    assert_eq!(moment.sent.unwrap().1, sent, "the hand is no command");
+    let by_hand = [
+        Happened::Moved { to: 0.53 },
+        Happened::Chosen { focus: 0.53 },
+    ];
+    assert_eq!(rig.engine.happened(), by_hand);
+
+    rig.lens.broken.set(true);
+    rig.run(4000);
+    let why = "camera gone".to_owned();
+    assert_eq!(rig.engine.happened(), [Happened::NoLens { why }], "once");
+    rig.lens.broken.set(false);
+    rig.run(2000);
+    assert_eq!(rig.engine.happened(), [Happened::LensBack]);
 }

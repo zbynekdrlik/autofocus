@@ -478,3 +478,34 @@ fn without_processor_time_to_spare_nobody_is_looked_at_closely() {
         assert_eq!(eye.problem(), None);
     }
 }
+
+#[test]
+fn the_chest_is_measured_beside_the_face_while_autofocus_is_on() {
+    let (mut eye, mut photo) = (Eye::new(Faces::default()).unwrap(), photo());
+    let config = Config::default();
+    let mut measured = |eye: &mut Eye, shift| {
+        photo.shift = shift;
+        let mut chests = Vec::new();
+        for i in 0..20 {
+            // Between two detections: they look at other parts of the picture.
+            let sight = eye.look(300 * shift as u64 + 10 * i, &mut photo, &config);
+            assert!(matches!(sight, Ok(Sight::Measured(_))), "{sight:?}");
+            chests.extend(eye.person().chest);
+        }
+        (
+            chests,
+            eye.person().face,
+            photo.copied.last().copied().unwrap(),
+        )
+    };
+    let (chests, face, _) = measured(&mut eye, 0);
+    assert!(chests.is_empty() && face.is_none(), "off, nobody records");
+
+    eye.switched_on();
+    let (chests, face, _) = measured(&mut eye, 6);
+    let face = face.unwrap();
+    // This face is so big that its chest costs more than one picture may.
+    assert!((1..15).contains(&chests.len()), "{}", chests.len());
+    assert!(chests.iter().all(|c| *c > 1.0), "{chests:?}");
+    assert!((face.x - 1068.0).abs() < 60.0, "{face:?}");
+}

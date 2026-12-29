@@ -195,6 +195,13 @@ impl Meter {
         self.sure_since = None;
     }
 
+    /// The sharpness that counts as sharp for this face at this zoom. `None` until it is known.
+    pub fn expected(&self) -> Option<f64> {
+        // `least` is the same limit at this zoom.
+        let coarser = self.least - LEAST.ln();
+        Some((self.sharp?.max(self.least) - coarser).exp())
+    }
+
     /// `1` = as sharp as this face gets. `None` until that is known.
     pub fn quality(&self) -> Option<f64> {
         let (shown, sharp) = (self.shown?, self.sharp?);

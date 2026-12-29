@@ -2,7 +2,8 @@
 
 use crate::api::{Service, Wanted};
 use crate::engine::{Engine, Lens};
-use crate::eye::Sight;
+use crate::eye::{Person, Sight};
+use crate::recorder::{Event, Writer};
 use af_api::Report;
 use af_api::config::Config;
 use rig_service::PowerState;
@@ -34,6 +35,11 @@ pub trait Frames {
     /// Whether the followed person is seen for long and still not known by the face.
     fn is_unknown(&self) -> bool {
         false
+    }
+
+    /// More about the followed person in the last picture, for the recording.
+    fn person(&self) -> Person {
+        Person::default()
     }
 
     /// How long the closer looks at faces since the last call took.
@@ -74,14 +80,18 @@ pub fn run<S: Source>(service: &Arc<Service>, lens: impl Lens, mut camera: S) ->
     let mut now = *wanted.borrow_and_update();
     let mut engine = Engine::new(lens, now.config.controller());
     engine.set_on(now.state == PowerState::On);
+    let clock = || frame_tap::monotonic_ns() / 1_000_000;
+    let mut record = Writer::new(service.recorder().clone());
     let mut frames: Option<S::Frames> = None;
     if now.state == PowerState::On {
+        record.switched(clock(), true);
         camera.switched(true);
     }
     let (mut was_measured, mut was_unknown) = (false, false);
     let mut times_off = service.times_off();
     let mut shown: Option<(Instant, Report)> = None;
     loop {
+        record.flush();
         let is_on = now.state == PowerState::On && now.config.follow_face;
         let unknown = is_on && frames.as_ref().is_some_and(Frames::is_unknown);
         if std::mem::replace(&mut was_unknown, unknown) != unknown {
@@ -131,10 +141,12 @@ pub fn run<S: Source>(service: &Arc<Service>, lens: impl Lens, mut camera: S) ->
                 // Off and on again while it waited for a picture: the operator starts anew.
                 now.state = PowerState::Off;
                 engine.set_on(false);
+                record.switched(clock(), false);
                 camera.switched(false);
             }
             follow(&mut engine, now, new);
             if now.state != new.state {
+                record.switched(clock(), new.state == PowerState::On);
                 camera.switched(new.state == PowerState::On);
                 service.note("recogniser", None);
             }
@@ -146,16 +158,33 @@ pub fn run<S: Source>(service: &Arc<Service>, lens: impl Lens, mut camera: S) ->
             Some(source) => source.next(&now.config).map(|(at, sight)| {
                 service.note("recogniser", source.problem());
                 service.looked(&source.looked());
+                let is_on = now.state == PowerState::On;
                 if source.another_person() {
                     engine.another_person();
+                    if is_on {
+                        record.event(at, Event::Hfr { another: true });
+                    }
                 }
                 if source.look_again() {
                     engine.look_again();
+                    if is_on {
+                        record.event(at, Event::Hfr { another: false });
+                    }
                 }
                 match sight {
                     // Only the faces are wanted. The engine would read the lens for the panels.
                     _ if !measured => {}
-                    Some(sight) => engine.on_frame(at, sight),
+                    Some(sight) => {
+                        engine.on_frame(at, sight);
+                        let happened = engine.happened();
+                        // Off, only the panels are watched, and that would push the service out.
+                        if is_on {
+                            for what in happened {
+                                record.event(at, Event::Engine(what));
+                            }
+                            record.picture(at, &sight, source.person(), engine.moment());
+                        }
+                    }
                     None => engine.unread(at),
                 }
             }),

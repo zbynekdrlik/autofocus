@@ -48,6 +48,7 @@ dependencies = [
  "af-face",
  "af-service",
  "clap",
+ "serde_json",
 ]
 
 [[package]]

@@ -6,6 +6,7 @@ use af_core::target::Face;
 use af_service::api::{Service, Wanted, router};
 use af_service::button::Buttons;
 use af_service::engine::Lens;
+use af_service::recorder::Writer;
 use af_service::relay::{Assist, Relay};
 use af_service::store::Store;
 use axum::Router;
@@ -614,4 +615,37 @@ fn with_displays_the_peaking_switches_and_hfr_is_the_next_person() {
     assert_eq!(read(false, false, 1500), (true, 1));
     assert_eq!(read(true, false, 2000), (false, 0));
     assert_eq!(read(false, false, 2500), (true, 0));
+}
+
+#[tokio::test]
+async fn the_recording_goes_on_where_the_reader_was() {
+    let dir = Dir::new("recording");
+    let service = service(&dir);
+    let empty = call(&service, "GET", "/api/recording", None, "").await;
+    assert_eq!(empty.code, StatusCode::OK);
+    assert_eq!(empty.body["runId"], "run-1");
+    assert_eq!(empty.body["readBack"], "lens");
+    assert_eq!(
+        (&empty.body["next"], &empty.body["more"]),
+        (&json!(0), &json!(false))
+    );
+    assert!(empty.body["clock"]["unixMs"].as_u64().unwrap() > 1_700_000_000_000);
+
+    let mut writer = Writer::new(service.recorder().clone());
+    writer.switched(5, true);
+    writer.switched(9, false);
+    let all = call(&service, "GET", "/api/recording?since=0", None, "").await;
+    assert_eq!(
+        all.body["events"],
+        json!([{"n": 0, "ms": 5, "what": "on"}, {"n": 1, "ms": 9, "what": "off"}])
+    );
+    let rest = call(&service, "GET", "/api/recording?since=1", None, "").await;
+    assert_eq!(
+        rest.body["events"],
+        json!([{"n": 1, "ms": 9, "what": "off"}])
+    );
+    let wrong = Request::builder().uri("/api/recording?since=x");
+    let wrong = wrong.body(Body::empty()).unwrap();
+    let wrong = router(service).oneshot(wrong).await.unwrap();
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
 }
