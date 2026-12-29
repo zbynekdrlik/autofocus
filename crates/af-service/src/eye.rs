@@ -429,6 +429,10 @@ impl Eye {
             Some(view) => Some(grey(view, picture)?),
             None => None,
         };
+        if !seen {
+            // The body is looked for after the faces: that of the face found, or of who is turned away.
+            whole(&mut self.small, picture)?;
+        }
         let mut faces = Vec::new();
         if let Some((view, grey)) = part.as_ref().zip(fine) {
             faces = only_faces(&self.detect(view, &grey)?);
@@ -453,6 +457,7 @@ impl Eye {
         {
             // They are gone from there, so everybody counts.
             let grey = grey(&View::whole(WIDE_SHRINK), picture)?;
+            whole(&mut self.small, picture)?;
             self.wide = Some(now);
             return Ok(only_faces(&self.detect(&View::whole(WIDE_SHRINK), &grey)?));
         }
@@ -522,15 +527,12 @@ impl Eye {
 
     /// Tie the body to the face.
     fn tie(&mut self, now: u64, face: &Face, picture: &mut impl Picture) -> Result<(), String> {
-        // Before the slow detector: afterwards the picture may be overwritten.
-        let sharp = match self.who.region(now) {
-            Some(region) => self.measure(picture, region)?,
-            None => None,
-        };
-        let outer = match shoulders(face) {
-            Some(around) => self.measure(picture, around)?,
-            None => None,
-        };
+        // Only to learn how much head and shoulders are worth: when the picture is overwritten by now,
+        // another one will do.
+        let sharp = self.who.region(now);
+        let sharp = sharp.and_then(|region| self.measure(picture, region).ok().flatten());
+        let outer = shoulders(face);
+        let outer = outer.and_then(|around| self.measure(picture, around).ok().flatten());
         spend(&self.replay, BODIES_MS);
         let people = find_people(&self.people, whole(&mut self.small, picture)?)?;
         if !self.who.tie(now, face, &people) {
