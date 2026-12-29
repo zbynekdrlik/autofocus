@@ -2219,20 +2219,21 @@ impl Scene {
 }
 
 /// 29.12.2026 on cam5, on air: 53 moves in a minute and a blurred picture, although the lens stood
-/// right. Less sharpness at the same size is no blur of the lens.
+/// right. A sharpness that jumps at the same size is no blur of the lens. Until it has jumped twice
+/// nobody can tell, so one try is allowed.
 #[test]
-fn a_bowed_head_moves_nothing() {
+fn a_bowed_head_moves_little_and_ends_sharp() {
     for on_air in EVERYWHERE {
-        for from in [0, 5, 11, 17] {
+        for from in 0..BOWED.len() as u64 {
             let mut scene = Scene::new(on_air);
             scene.run(17_000);
             let watched = scene.watch(62_000, |scene, at| scene.bow(at + from * BOWED_MS));
             let case = format!("{on_air:?} {from}: {watched:?}");
-            assert!(watched.moves <= 10 && watched.soft < 1500, "{case}");
+            assert!(watched.moves <= 20 && watched.soft < 1000, "{case}");
             assert!(scene.away() < 0.5, "{case}: {}", scene.away());
             scene.unbow();
             let after = scene.run(10_000);
-            assert!(after.way < RESTS, "{on_air:?} {from}, up again: {after:?}");
+            assert!(after.soft == 0 && after.moves <= 2, "{case}, up: {after:?}");
         }
     }
 }
