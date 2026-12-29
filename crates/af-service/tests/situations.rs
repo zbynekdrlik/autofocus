@@ -2243,6 +2243,7 @@ fn a_bowed_head_moves_little_and_ends_sharp() {
 #[test]
 fn a_head_that_moves_evenly_moves_the_lens_little() {
     for on_air in EVERYWHERE {
+        let mut moves = 0;
         for from in 0..BOWED.len() as u64 {
             let mut scene = Scene::new(on_air);
             scene.run(17_000);
@@ -2256,9 +2257,12 @@ fn a_head_that_moves_evenly_moves_the_lens_little() {
                 scene.looks = looks + (scene.looks - looks) * part;
             });
             let case = format!("{on_air:?} {from}: {watched:?}");
-            assert!(watched.moves <= 30 && watched.soft < 6000, "{case}");
+            assert!(watched.moves <= 70 && watched.soft < 6000, "{case}");
             assert!(scene.away() < 0.5, "{case}: {}", scene.away());
+            moves += watched.moves;
         }
+        // One bad start of 22 may be there, many may not.
+        assert!(moves <= 15 * BOWED.len() as u32, "{on_air:?}: {moves}");
     }
 }
 
