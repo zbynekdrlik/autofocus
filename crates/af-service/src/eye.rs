@@ -13,6 +13,7 @@ use af_face::known::Cut;
 use af_face::person::People;
 use af_face::{Detector, Found, SHRINK, View};
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// What the eye saw in a picture.
@@ -103,7 +104,7 @@ pub struct Eye {
     /// The processor time of the process, when it is limited.
     cpu_time: Option<fn() -> Option<u64>>,
     /// In a replay: what an N100 would have used, and until an answer is there, in milliseconds.
-    replay: Option<Cell<u64>>,
+    replay: Option<Rc<Cell<u64>>>,
     answer_ms: u64,
     budget: Budget,
     /// The next closer look, not sooner.
@@ -166,13 +167,18 @@ impl Eye {
     /// is. The time is that of the pictures, the work counts as on an N100, and an answer about a
     /// face is there after `answer_ms`.
     pub fn replayed(mut self, answer_ms: u64) -> Self {
-        (self.replay, self.answer_ms) = (Some(Cell::default()), answer_ms);
+        (self.replay, self.answer_ms) = (Some(Rc::default()), answer_ms);
         self
     }
 
     /// The processor time that an N100 would have used in this replay, in milliseconds.
     pub fn replay_used(&self) -> u64 {
-        self.replay.as_ref().map_or(0, Cell::get)
+        self.replay.as_ref().map_or(0, |used| used.get())
+    }
+
+    /// The same as a clock that goes on during a look, for pictures that do not stand for long.
+    pub fn replay_clock(&self) -> Rc<Cell<u64>> {
+        self.replay.clone().unwrap_or_default()
     }
 
     fn count_time(&mut self, now: u64) {
@@ -578,7 +584,7 @@ impl Eye {
     }
 }
 
-fn spend(replay: &Option<Cell<u64>>, ms: u64) {
+fn spend(replay: &Option<Rc<Cell<u64>>>, ms: u64) {
     if let Some(used) = replay {
         used.set(used.get() + ms);
     }
