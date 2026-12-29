@@ -2257,7 +2257,7 @@ fn a_head_that_moves_evenly_moves_the_lens_little() {
                 scene.looks = looks + (scene.looks - looks) * part;
             });
             let case = format!("{on_air:?} {from}: {watched:?}");
-            assert!(watched.moves <= 70 && watched.soft < 6000, "{case}");
+            assert!(watched.moves <= 50 && watched.soft < 6000, "{case}");
             assert!(scene.away() < 0.5, "{case}: {}", scene.away());
             moves += watched.moves;
         }
@@ -2279,5 +2279,257 @@ fn a_blur_under_a_bowed_head_is_repaired_when_it_is_up() {
             let after = scene.sharp_after(20_000);
             assert!(after < 10_000, "{on_air:?} {off}: {after}");
         }
+    }
+}
+
+/// How the head moves while it is on the picture.
+#[derive(Debug, Clone, Copy)]
+enum Head {
+    /// That minute of 29.12.2026.
+    Bowed,
+    /// Every so many ms the sharpness falls to this part for so many ms: a nod, or a hand.
+    Nods(u64, f64, u64),
+}
+
+const NODS: [Head; 4] = [
+    Head::Nods(2500, 0.2, 700),
+    Head::Nods(3200, 0.3, 500),
+    Head::Nods(1500, 0.3, 500),
+    Head::Nods(1500, 0.5, 500),
+];
+
+impl Scene {
+    fn head(&mut self, head: Head, at: u64) {
+        match head {
+            Head::Bowed => self.bow(at),
+            Head::Nods(every, part, ms) => self.detail = if at % every < ms { part } else { 1.0 },
+        }
+    }
+}
+
+/// What two minutes with a moving head were like, over all their starts.
+#[derive(Debug, Default)]
+struct Minutes {
+    starts: u32,
+    /// Seconds with the lens more than one width off, the longest time of it, and how often it still
+    /// was at the end.
+    blurred: f64,
+    longest: f64,
+    at_the_end: u32,
+    moves: u32,
+    most_moves: u32,
+    /// The longest time in which the page said meanwhile that all is well.
+    praised: f64,
+}
+
+impl Minutes {
+    fn watch(mut prepare: impl FnMut(&mut Scene, u64), change: impl Fn(&mut Scene, u64)) -> Self {
+        let mut all = Self::default();
+        for on_air in [OnAir::Program, OnAir::No] {
+            for start in 0..6 {
+                let from = start * 530;
+                let mut scene = Scene::new(on_air);
+                scene.run(17_000);
+                prepare(&mut scene, from);
+                let (mut blurred, mut long, mut praised) = (0, 0, 0);
+                let watched = scene.watch(120_000, |scene, at| {
+                    change(scene, at + from);
+                    let holds = scene.engine.report().activity == af_api::Activity::Holding;
+                    let off = scene.away() > 1.0;
+                    (blurred, long) = if off {
+                        (blurred + 33, long + 33)
+                    } else {
+                        (blurred, 0)
+                    };
+                    praised = if off && holds { praised + 33 } else { 0 };
+                    all.longest = all.longest.max(f64::from(long) / 1000.0);
+                    all.praised = all.praised.max(f64::from(praised) / 1000.0);
+                });
+                all.starts += 1;
+                all.blurred += f64::from(blurred) / 1000.0;
+                all.at_the_end += u32::from(scene.away() > 1.0);
+                all.moves += watched.moves;
+                all.most_moves = all.most_moves.max(watched.moves);
+            }
+        }
+        all
+    }
+
+    fn mean(&self) -> f64 {
+        self.blurred / f64::from(self.starts)
+    }
+
+    fn mean_moves(&self) -> u32 {
+        self.moves / self.starts
+    }
+
+    /// No start may stay blurred, none for longer than this, and all together not longer than the mean.
+    fn ends_sharp(&self, longest: f64, mean: f64, case: &str) {
+        assert!(self.at_the_end == 0, "{case}: {self:?}");
+        assert!(self.longest < longest, "{case}: {self:?}");
+        assert!(self.mean() < mean, "{case}: {self:?}");
+        assert!(self.mean_moves() <= 20, "{case}: {self:?}");
+        assert!(self.praised < 7.0, "{case}: {self:?}");
+    }
+}
+
+/// Review of 29.12.2026: 1.2 widths off and a nod every 3 seconds, and the lens rested for two minutes.
+#[test]
+fn a_blur_while_the_head_nods_is_repaired() {
+    for head in NODS {
+        for off in [-2.5, -1.7, -1.2, 1.2, 1.7, 2.5] {
+            let all = Minutes::watch(
+                |scene, from| {
+                    scene.watch(6000, |scene, at| scene.head(head, at + from));
+                    scene.best += off * WIDTH;
+                },
+                |scene, at| scene.head(head, at),
+            );
+            all.ends_sharp(30.0, 17.0, &format!("{head:?} {off}"));
+        }
+    }
+}
+
+#[test]
+fn a_person_who_drifts_away_nodding_is_followed() {
+    for head in NODS {
+        for off in [-2.0, 2.0] {
+            let all = Minutes::watch(
+                |_, _| {},
+                |scene, at| {
+                    scene.head(head, at);
+                    scene.best = SHARP + off * WIDTH * (at as f64 / 40_000.0).min(1.0);
+                },
+            );
+            all.ends_sharp(15.0, 10.0, &format!("{head:?} {off}"));
+        }
+    }
+}
+
+/// The focus goes by the size other than expected.
+#[test]
+fn a_person_who_walks_nodding_is_followed_with_a_wrong_rule_of_size() {
+    for head in NODS {
+        for (to, error) in [
+            (1.3, -1.5),
+            (1.3, 0.0),
+            (1.3, 1.5),
+            (0.75, -1.5),
+            (0.75, 1.5),
+        ] {
+            for ms in [3000.0, 10_000.0] {
+                let all = Minutes::watch(
+                    |_, _| {},
+                    |scene, at| {
+                        scene.head(head, at);
+                        let part = (at as f64 / ms).min(1.0);
+                        scene.size = 1.0 + (to - 1.0) * part;
+                        scene.best = SHARP + error * WIDTH * part;
+                    },
+                );
+                all.ends_sharp(20.0, 10.0, &format!("{head:?} {to} {error} {ms}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_zoom_while_the_head_nods_ends_sharp() {
+    for head in NODS {
+        for (mm, off) in [(250.0, 0.0), (250.0, 1.5), (250.0, -1.5), (110.0, 1.5)] {
+            let all = Minutes::watch(
+                |scene, from| {
+                    scene.watch(6000, |scene, at| scene.head(head, at + from));
+                    scene.zoom_to(mm, 2000);
+                    scene.best += off * WIDTH * scene.zoom.width();
+                },
+                |scene, at| scene.head(head, at),
+            );
+            all.ends_sharp(12.0, 9.0, &format!("{head:?} {mm} {off}"));
+        }
+    }
+}
+
+/// Review of 29.12.2026: a calm repair with a little less detail, then a nod, and the lens went back to
+/// where the face had been sharper once.
+#[test]
+fn a_nod_does_not_undo_a_repair() {
+    for detail in [1.0, 0.7, 0.6] {
+        for off in [-2.0, -1.5, 1.5, 2.0] {
+            let all = Minutes::watch(
+                |scene, _| {
+                    scene.best += off * WIDTH;
+                    scene.detail = detail;
+                    scene.run(60_000);
+                },
+                |scene, at| {
+                    scene.head(Head::Nods(2500, 0.2, 500), at);
+                    scene.detail *= detail;
+                },
+            );
+            all.ends_sharp(6.0, 2.0, &format!("{detail} {off}"));
+        }
+    }
+}
+
+/// HFR on somebody else, whose face is not known yet, while they nod.
+#[test]
+fn a_search_that_a_nod_misled_is_repeated() {
+    for head in NODS {
+        for off in [-1.5, 0.0, 1.5, 2.5] {
+            let all = Minutes::watch(
+                |scene, from| {
+                    scene.people.push(Person {
+                        best: SHARP + off * WIDTH,
+                        ..person(1400.0, DARK)
+                    });
+                    scene.run(3000);
+                    scene.watch(3000, |scene, at| scene.head(head, at + from));
+                    scene.press();
+                    if let Some(who) = scene.followed() {
+                        scene.wanted = who;
+                    }
+                },
+                |scene, at| scene.head(head, at),
+            );
+            all.ends_sharp(8.0, 7.0, &format!("{head:?} {off}"));
+        }
+    }
+}
+
+/// The lens stood right, at every zoom.
+#[test]
+fn a_bowed_head_moves_little_at_every_zoom() {
+    for mm in [110.0, 150.0, 200.0, 250.0, 300.0] {
+        let all = Minutes::watch(
+            |scene, _| {
+                scene.zoom_to(mm, 2000);
+                scene.run(8000);
+            },
+            |scene, at| scene.head(Head::Bowed, at),
+        );
+        all.ends_sharp(5.0, 4.0, &format!("{mm} mm"));
+        assert!(
+            all.mean_moves() <= 5 && all.most_moves <= 20,
+            "{mm} mm: {all:?}"
+        );
+    }
+}
+
+/// The same head while the person really is out of focus. It is up for a moment every few seconds, so
+/// the search takes long, and one start in 36 is still in it at the end.
+#[test]
+fn a_blur_under_a_bowed_head_does_not_stay() {
+    for off in [-2.5, -1.7, -1.2, 1.2, 1.7, 2.5] {
+        let all = Minutes::watch(
+            |scene, from| {
+                scene.watch(6000, |scene, at| scene.head(Head::Bowed, at + from));
+                scene.best += off * WIDTH;
+            },
+            |scene, at| scene.head(Head::Bowed, at),
+        );
+        let case = format!("{off}: {all:?}");
+        assert!(all.longest < 60.0 && all.mean() < 38.0, "{case}");
+        assert!(all.mean_moves() <= 20 && all.praised < 3.0, "{case}");
     }
 }
