@@ -12,5 +12,6 @@ pub mod guide;
 pub mod lens;
 pub mod memory;
 pub mod peak;
+pub mod peaks;
 pub mod sharpness;
 pub mod target;
