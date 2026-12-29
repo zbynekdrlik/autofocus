@@ -2238,6 +2238,30 @@ fn a_bowed_head_moves_little_and_ends_sharp() {
     }
 }
 
+/// The same head, but between two readings half a second apart the sharpness goes evenly instead of
+/// jumping: what cam5 noted tells not which it was.
+#[test]
+fn a_head_that_moves_evenly_moves_the_lens_little() {
+    for on_air in EVERYWHERE {
+        for from in 0..BOWED.len() as u64 {
+            let mut scene = Scene::new(on_air);
+            scene.run(17_000);
+            let watched = scene.watch(62_000, |scene, at| {
+                let at = at + from * BOWED_MS;
+                let part = (at % BOWED_MS) as f64 / BOWED_MS as f64;
+                scene.bow(at);
+                let (detail, looks) = (scene.detail, scene.looks);
+                scene.bow(at + BOWED_MS);
+                scene.detail = detail + (scene.detail - detail) * part;
+                scene.looks = looks + (scene.looks - looks) * part;
+            });
+            let case = format!("{on_air:?} {from}: {watched:?}");
+            assert!(watched.moves <= 30 && watched.soft < 6000, "{case}");
+            assert!(scene.away() < 0.5, "{case}: {}", scene.away());
+        }
+    }
+}
+
 /// The same head while the person really is out of focus: as soon as it is up, that is repaired.
 #[test]
 fn a_blur_under_a_bowed_head_is_repaired_when_it_is_up() {
