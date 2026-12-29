@@ -195,8 +195,8 @@ const SWING_MS: f64 = 2000.0;
 /// There and back within this time is a swing. From then on the readings say nothing about the lens,
 /// until the sharpness went neither up nor down by so much for the same time again.
 const SWINGS_MS: u64 = 3500;
-/// A lens that is farther than this from where the swing began, in half widths, may have made it. The
-/// test moves are smaller.
+/// A lens that went farther than this, in half widths, may have made the change itself: a face that is
+/// sharp again because the lens followed did not come back by itself. The test moves are smaller.
 const EXPLAINS: f64 = 0.45;
 /// The mean of this time is what swings: single pictures are noisy.
 const SWING_MEAN_MS: f64 = 100.0;
@@ -305,6 +305,14 @@ struct Proof {
     sharpness: f64,
 }
 
+/// The sharpness went up or down by a lot.
+#[derive(Debug, Clone, Copy)]
+struct Turn {
+    at: u64,
+    up: bool,
+    lens: f64,
+}
+
 /// How the sharpness goes up and down while the lens stands.
 #[derive(Debug, Clone, Copy, Default)]
 struct Swings {
@@ -314,14 +322,14 @@ struct Swings {
     range: Option<(f64, f64)>,
     /// Where the lens was when that range began, and the part of the size.
     place: (f64, f64),
-    /// When it went up or down by a lot last, and whether that was up.
-    last: Option<(u64, bool)>,
+    last: Option<Turn>,
     /// Until then the readings say nothing about the lens.
     until: u64,
 }
 
 impl Swings {
-    fn add(&mut self, now: u64, dt: f64, seen: f64, lost: f64) {
+    /// The lens is at `lens`, and moves smaller than `still` do not count.
+    fn add(&mut self, now: u64, dt: f64, (seen, lost): (f64, f64), (lens, still): (f64, f64)) {
         let mean = self.mean.unwrap_or(seen);
         let seen = mean + (dt / SWING_MEAN_MS).min(1.0) * (seen - mean);
         self.mean = Some(seen);
@@ -330,15 +338,17 @@ impl Swings {
         let low = (low + share * (seen - low)).min(seen);
         let high = (high + share * (seen - high)).max(seen);
         self.range = Some((low, high));
-        let was_up = self.last.map(|last| last.1);
+        let was_up = self.last.map(|last| last.up);
         let up = seen - low > SWING && was_up != Some(true);
         let down = high - seen > SWING && seen < lost && was_up != Some(false);
         if up || down {
-            let lately = |last: (u64, bool)| now.saturating_sub(last.0) < SWINGS_MS;
-            if self.last.is_some_and(lately) {
+            let back = |last: Turn| {
+                now.saturating_sub(last.at) < SWINGS_MS && (lens - last.lens).abs() < still
+            };
+            if self.last.is_some_and(back) {
                 self.until = now + SWINGS_MS;
             }
-            self.last = Some((now, up));
+            self.last = Some(Turn { at: now, up, lens });
             self.range = Some((seen, seen));
         }
     }
@@ -1638,7 +1648,9 @@ impl Guide {
         let known = self
             .proof()
             .map_or(self.best, |p| p.sharpness.max(self.best));
-        self.swings.add(now, dt, seen, known + LOST.ln());
+        let still = EXPLAINS * self.half_width();
+        self.swings
+            .add(now, dt, (seen, known + LOST.ln()), (place, still));
     }
 
     /// The readings swing as no lens makes them: the head moves, or something is before it. Another
