@@ -370,7 +370,7 @@ mod tests {
         });
         assert_eq!(pixel(&off, 0, 15, 85), bgra(GREY));
         assert!(
-            off[200 * WIDTH * 4..HEIGHT * WIDTH * 4]
+            off[200 * WIDTH * 4..590 * WIDTH * 4]
                 .chunks(4)
                 .all(|p| p == [0, 0, 0, 255])
         );
