@@ -198,9 +198,9 @@ impl Rig {
     fn reach(&self) -> f64 {
         match self.on_camera {
             lens::Lens::Lumix100To300 => 0.095,
-            lens::Lens::Canon24To105
-            | lens::Lens::Canon24To105Reduced
-            | lens::Lens::Canon70To200 => 0.057,
+            lens::Lens::Canon24To105 | lens::Lens::Canon24To105Reduced => 0.057,
+            // Measured on a person on cam6, 30.12.2026: 0.12 to 0.20.
+            lens::Lens::Canon70To200 => 0.16,
         }
     }
 
@@ -496,6 +496,29 @@ fn a_person_stays_sharp_with_the_reduced_canon_of_cam2() {
     assert!(blurred.is_empty(), "{blurred:#?}");
     assert!(share > 0.85, "{share:.3}");
     assert!((0.99..=1.0).contains(&high), "{high}");
+}
+
+#[test]
+fn a_person_who_comes_nearer_stays_sharp_with_the_canon_of_poprad() {
+    // cam6, 30.12.2026, 19:43: the size went from 1.25 to 1.5 and back within seconds, at 130 mm.
+    let config = Config {
+        lens: lens::Lens::Canon70To200,
+        ..Config::default()
+    };
+    let (mut sharp, mut all) = (0, 0);
+    for phase in 0..8 {
+        let mut rig = Rig::on(lens::Lens::Canon70To200, 130.0, 0.0, config, 0);
+        rig.run(phase * 66);
+        for go in 0..400 {
+            rig.nearer = 0.25 - 0.25 * (f64::from(go) / 15.0).cos();
+            rig.run(66);
+            all += 1;
+            sharp += i32::from(rig.away() < 0.5);
+        }
+    }
+    let share = f64::from(sharp) / f64::from(all);
+    println!("70-200 at 130 mm {share:.3}");
+    assert!(share > 0.95, "{share:.3}");
 }
 
 #[test]
