@@ -323,6 +323,42 @@ mod tests {
         assert!(pixels.chunks(4).all(|p| p[3] == 255));
     }
 
+    /// The rows of the left panel from here on tell the buttons.
+    fn buttons(view: &View) -> Vec<u8> {
+        draw(view)[590 * WIDTH * 4..HEIGHT * WIDTH * 4].to_vec()
+    }
+
+    #[test]
+    fn it_tells_the_buttons_in_every_state() {
+        for hfr_switches in [false, true] {
+            let on = View {
+                hfr_switches,
+                ..VIEW
+            };
+            let told = buttons(&on);
+            assert!(told.chunks(4).any(|p| p == bgra(WHITE)), "{hfr_switches}");
+            for (activity, faces) in [
+                (Activity::Off, 0),
+                (Activity::Off, 1),
+                (Activity::NoFace, 0),
+                (Activity::Waiting, 0),
+                (Activity::Holding, 1),
+            ] {
+                let view = View {
+                    activity,
+                    faces,
+                    ..on
+                };
+                assert!(buttons(&view) == told, "{hfr_switches} {activity:?}");
+            }
+        }
+        let twice = View {
+            hfr_switches: true,
+            ..VIEW
+        };
+        assert!(buttons(&VIEW) != buttons(&twice));
+    }
+
     #[test]
     fn on_is_green_and_off_without_a_face_is_grey_with_nothing_below() {
         let on = draw(&VIEW);
