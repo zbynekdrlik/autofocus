@@ -532,6 +532,56 @@ fn a_person_who_comes_nearer_stays_sharp_with_the_canon_of_poprad() {
 }
 
 #[test]
+fn the_jitter_of_the_size_does_not_move_the_long_canon() {
+    // Somebody stands still, and the detector sees them 2.5 % bigger or smaller every 130 ms.
+    let config = Config {
+        lens: lens::Lens::Canon70To200,
+        ..Config::default()
+    };
+    for mm in [130.0, 200.0] {
+        let mut random = 7_u32;
+        let mut rig = Rig::on(lens::Lens::Canon70To200, mm, 0.0, config, 0);
+        let (mut way, mut worst, mut last) = (0.0, 0.0_f64, rig.lens.get());
+        let mut moves = 0;
+        for _ in 0..900 {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            rig.head = 1.0 + 0.025 * (f64::from(random >> 16) / 32_768.0 - 1.0) * 1.73;
+            rig.run(132);
+            let by = (rig.lens.get() - last).abs();
+            (way, last) = (way + by, rig.lens.get());
+            moves += i32::from(by > 0.0);
+            worst = worst.max(rig.away());
+        }
+        println!("jitter {mm}: {moves} moves in 2 minutes, way {way:.3}, worst {worst:.2}");
+        assert!(moves < 30 && worst < 0.7, "{mm}: {moves}, {worst:.2}");
+    }
+}
+
+#[test]
+fn switched_on_far_out_of_focus_before_a_visible_person_the_long_canon_comes_back() {
+    let config = Config {
+        lens: lens::Lens::Canon70To200,
+        ..Config::default()
+    };
+    let mut lost = Vec::new();
+    for mm in [70.0, 85.0, 100.0, 140.0] {
+        for start in [0.56, 0.58, 0.60, 0.62] {
+            let mut rig = Rig::on(lens::Lens::Canon70To200, mm, 0.0, config, 0);
+            rig.engine.set_on(false);
+            rig.vanishes = 12.0;
+            rig.lens.set(start);
+            rig.run(3000);
+            rig.engine.set_on(true);
+            rig.run(20_000);
+            if rig.away() > 0.7 {
+                lost.push(format!("{mm} from {start}: {:.1}", rig.away()));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
 fn the_canon_is_never_sent_to_an_end() {
     // At an end the scale of the lens shifts. Here the person walks until they would be sharp there.
     for (start, nearer) in [(0.96, -0.8), (0.05, 4.0)] {
