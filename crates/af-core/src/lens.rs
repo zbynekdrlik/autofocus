@@ -61,6 +61,10 @@ const CANON_WIDTH: f64 = 0.29;
 /// Estimated from the two sharp ranges, not measured: the same way of a person moves its focus by
 /// this part of what it is on the other lens.
 const CANON_GAIN: f64 = 0.6;
+/// The same for the 70-200, measured on a person on cam6 on 30.12.2026 (130 mm, size 1.2 to 1.5):
+/// 1.7, somewhere between 1.3 and 2.1. This one keeps a walking person sharp over all of that, and
+/// more would move the lens more with the jitter of the size.
+const LONG_GAIN: f64 = 1.4;
 /// The sensor of the 6K is so many times wider, so a face is that much smaller in the picture.
 const CANON_SENSOR: f64 = 1.22;
 /// At either end the scale of the Canon shifts by up to 0.04, and every place that was learnt is
@@ -153,9 +157,8 @@ impl Lens {
     pub fn gain(self, gain: f64) -> f64 {
         match self {
             Self::Lumix100To300 => gain,
-            Self::Canon24To105 | Self::Canon24To105Reduced | Self::Canon70To200 => {
-                CANON_GAIN * gain
-            }
+            Self::Canon24To105 | Self::Canon24To105Reduced => CANON_GAIN * gain,
+            Self::Canon70To200 => LONG_GAIN * gain,
         }
     }
 
