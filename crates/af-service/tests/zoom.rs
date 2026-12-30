@@ -10,6 +10,8 @@ use std::rc::Rc;
 
 /// The sharp position at the start, as on cam5.
 const START: f64 = 0.89;
+/// Where the 70-200 of cam6 and cam7 is sharp on the stage (30.12.2026).
+const LONG_START: f64 = 0.78;
 
 /// The real lens (LUMIX 100-300 II, measured on 20.12.2026): while the zoom moves and for a
 /// moment after, it ignores commands without an error and moves the focus by itself.
@@ -137,6 +139,7 @@ impl Rig {
         lens.set(match on_camera {
             lens::Lens::Canon24To105Reduced if mm > 45.0 => 0.986,
             lens::Lens::Canon24To105Reduced => 1.0,
+            lens::Lens::Canon70To200 => LONG_START,
             _ => START,
         });
         lens.deaf.set(600);
@@ -176,6 +179,7 @@ impl Rig {
                 lens::Lens::Lumix100To300 => 0.015 * (150.0 / self.mm).powf(1.8),
                 lens::Lens::Canon24To105 => 0.0083 * (105.0 / self.mm).powf(1.8),
                 lens::Lens::Canon24To105Reduced => 0.0113 * (67.0 / self.mm).powf(1.8),
+                lens::Lens::Canon70To200 => 0.0065 * (200.0 / self.mm).powf(1.8),
             }
     }
 
@@ -183,7 +187,9 @@ impl Rig {
     /// better than that.
     fn curve_error(&self) -> f64 {
         match self.on_camera {
-            lens::Lens::Lumix100To300 | lens::Lens::Canon24To105Reduced => 0.0,
+            lens::Lens::Lumix100To300
+            | lens::Lens::Canon24To105Reduced
+            | lens::Lens::Canon70To200 => 0.0,
             lens::Lens::Canon24To105 => 0.005 * ((self.mm - 70.0) / 35.0).max(0.0),
         }
     }
@@ -192,7 +198,9 @@ impl Rig {
     fn reach(&self) -> f64 {
         match self.on_camera {
             lens::Lens::Lumix100To300 => 0.095,
-            lens::Lens::Canon24To105 | lens::Lens::Canon24To105Reduced => 0.057,
+            lens::Lens::Canon24To105
+            | lens::Lens::Canon24To105Reduced
+            | lens::Lens::Canon70To200 => 0.057,
         }
     }
 
@@ -208,7 +216,11 @@ impl Rig {
             return far + self.offset - near;
         }
         // The error grows with the way from 150 mm.
-        START + self.offset + self.real.focus() + self.curve_error()
+        let start = match self.on_camera {
+            lens::Lens::Canon70To200 => LONG_START,
+            _ => START,
+        };
+        start + self.offset + self.real.focus() + self.curve_error()
             - self.reach() * self.nearer / (1.0 + 0.73 * self.nearer.max(0.0))
             + self.error * (self.mm - 150.0) / 100.0
     }
@@ -241,7 +253,7 @@ impl Rig {
         let usual = match self.on_camera {
             lens::Lens::Lumix100To300 | lens::Lens::Canon24To105Reduced => 1.3,
             // The sensor is wider.
-            lens::Lens::Canon24To105 => 1.3 / 1.22,
+            lens::Lens::Canon24To105 | lens::Lens::Canon70To200 => 1.3 / 1.22,
         };
         let size = usual * self.head * (1.0 + self.nearer) * self.mm / self.read.0;
         let frame = Frame {
@@ -2200,7 +2212,7 @@ fn looking_around_it_waits_at_each_place_until_the_picture_shows_it() {
 #[test]
 fn switched_on_at_the_end_where_the_camera_starts_the_canon_finds_the_person() {
     // After the camera of cam3 was switched on, its lens stood at 0.0.
-    use lens::Lens::{Canon24To105, Canon24To105Reduced, Lumix100To300};
+    use lens::Lens::{Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
     let mut lost = Vec::new();
     for (kind, mm) in [
         (Canon24To105, 24.0),
@@ -2208,6 +2220,9 @@ fn switched_on_at_the_end_where_the_camera_starts_the_canon_finds_the_person() {
         (Canon24To105, 105.0),
         (Canon24To105Reduced, 32.0),
         (Canon24To105Reduced, 67.0),
+        (Canon70To200, 70.0),
+        // From about 200 mm on no lens finds everybody from a complete blur (#1).
+        (Canon70To200, 140.0),
         (Lumix100To300, 150.0),
     ] {
         for start in [0.0, 0.3, 0.7] {
@@ -2264,11 +2279,13 @@ fn switched_on_without_anybody_the_lens_stays_where_somebody_could_be_sharp() {
 
 #[test]
 fn a_near_thing_that_the_operator_made_sharp_stays_sharp_without_a_face() {
-    use lens::Lens::{Canon24To105, Canon24To105Reduced, Lumix100To300};
+    use lens::Lens::{Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
     for (kind, mm) in [
         (Canon24To105, 24.0),
         (Canon24To105, 105.0),
         (Canon24To105Reduced, 67.0),
+        (Canon70To200, 70.0),
+        (Canon70To200, 200.0),
         (Lumix100To300, 150.0),
     ] {
         for choice in [0.3, 0.5, 0.7] {
@@ -2294,12 +2311,14 @@ fn a_near_thing_that_the_operator_made_sharp_stays_sharp_without_a_face() {
 fn a_lens_that_drops_after_the_camera_was_switched_on_is_not_the_operator() {
     // cam5 has to be switched off and on (23.12.2026). The pictures may be back before the lens
     // goes to its start, and nobody turned it.
-    use lens::Lens::{Canon24To105, Canon24To105Reduced, Lumix100To300};
+    use lens::Lens::{Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
     let mut lost = Vec::new();
     for (kind, mm) in [
         (Canon24To105, 24.0),
         (Canon24To105, 105.0),
         (Canon24To105Reduced, 67.0),
+        (Canon70To200, 70.0),
+        (Canon70To200, 200.0),
         (Lumix100To300, 150.0),
         (Lumix100To300, 290.0),
     ] {
@@ -2333,11 +2352,13 @@ fn a_lens_that_drops_after_the_camera_was_switched_on_is_not_the_operator() {
 
 #[test]
 fn a_box_that_starts_before_its_camera_does_not_take_the_lens_for_the_operator() {
-    use lens::Lens::{Canon24To105, Canon24To105Reduced, Lumix100To300};
+    use lens::Lens::{Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
     let mut lost = Vec::new();
     for (kind, mm) in [
         (Canon24To105, 105.0),
         (Canon24To105Reduced, 67.0),
+        (Canon70To200, 70.0),
+        (Canon70To200, 200.0),
         (Lumix100To300, 150.0),
     ] {
         for unread in [false, true] {
