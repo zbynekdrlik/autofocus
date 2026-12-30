@@ -13,6 +13,8 @@ pub enum Lens {
     Canon24To105Reduced,
     /// Canon EF 70-200 mm f/2.8 on a Pocket 6K (cam6 and cam7).
     Canon70To200,
+    /// Canon EF 16-35 mm f/4L IS USM on a Pocket 6K (cam1 or cam4, they change it).
+    Canon16To35,
 }
 
 /// The lens of cam5 (100-300 mm), measured on 20.12.2026 on a still target at the distance of the
@@ -55,6 +57,13 @@ const LONG_CURVE: [(f64, f64, f64); 4] = [
 /// Half of its sharpness is lost at about 0.0065 with 200 mm, 0.02 with 100 mm and 0.045 with 70 mm,
 /// at f/3.7: the same power as the others.
 const LONG_WIDTH: f64 = 0.73;
+/// The 16-35 on the stage of Poprad, measured on cam1 on 30.12.2026 after touching the far end:
+/// 0.90 to 0.92 at both ends of the zoom. Between them nobody has measured.
+const WIDE_CURVE: [(f64, f64, f64); 2] = [(16.0, 0.91, 0.91), (35.0, 0.91, 0.91)];
+/// Half of its sharpness is lost at 0.085 with 16 mm and at 0.0375 with 35 mm. That is the first
+/// power of the focal length, not the one of the others, and this part of the LUMIX.
+const WIDE_WIDTH: f64 = 0.583;
+const WIDE_NARROWER: f64 = 1.0;
 /// Half of its sharpness is lost at 0.0083 with 105 mm, and at 0.017, 0.033, 0.07 and 0.11 with 70,
 /// 50, 35 and 24 mm: the same power, and at the usual focal length this part of the other lens.
 const CANON_WIDTH: f64 = 0.29;
@@ -126,6 +135,7 @@ impl Lens {
             Self::Canon24To105 => &CANON_CURVE,
             Self::Canon24To105Reduced => &REDUCED_CURVE,
             Self::Canon70To200 => &LONG_CURVE,
+            Self::Canon16To35 => &WIDE_CURVE,
         }
     }
 
@@ -133,7 +143,9 @@ impl Lens {
     pub fn ends(self) -> (f64, f64) {
         match self {
             Self::Lumix100To300 => (0.0, 1.0),
-            Self::Canon24To105 | Self::Canon70To200 => (CANON_ENDS, 1.0 - CANON_ENDS),
+            Self::Canon24To105 | Self::Canon70To200 | Self::Canon16To35 => {
+                (CANON_ENDS, 1.0 - CANON_ENDS)
+            }
             // It is needed up to the far end, and that one always gives the same scale.
             Self::Canon24To105Reduced => (CANON_ENDS, 1.0),
         }
@@ -149,7 +161,10 @@ impl Lens {
         match self {
             Self::Lumix100To300 => 0.06,
             // The scale shifts by up to 0.04, and the scene of cam3 was sharp from 0.79 to 0.90.
-            Self::Canon24To105 | Self::Canon24To105Reduced | Self::Canon70To200 => 0.09,
+            Self::Canon24To105
+            | Self::Canon24To105Reduced
+            | Self::Canon70To200
+            | Self::Canon16To35 => 0.09,
         }
     }
 
@@ -157,7 +172,8 @@ impl Lens {
     pub fn gain(self, gain: f64) -> f64 {
         match self {
             Self::Lumix100To300 => gain,
-            Self::Canon24To105 | Self::Canon24To105Reduced => CANON_GAIN * gain,
+            // On the 16-35 it is a guess too: chairs near the camera were sharp at 0.80 to 0.86.
+            Self::Canon24To105 | Self::Canon24To105Reduced | Self::Canon16To35 => CANON_GAIN * gain,
             Self::Canon70To200 => LONG_GAIN * gain,
         }
     }
@@ -166,7 +182,7 @@ impl Lens {
     pub fn by_size(self, size: f64, gain: f64) -> f64 {
         let size = match self {
             Self::Lumix100To300 | Self::Canon24To105Reduced => size,
-            Self::Canon24To105 | Self::Canon70To200 => CANON_SENSOR * size,
+            Self::Canon24To105 | Self::Canon70To200 | Self::Canon16To35 => CANON_SENSOR * size,
         };
         by_size(size, self.gain(gain))
     }
@@ -179,6 +195,7 @@ impl Lens {
             Self::Canon24To105 => (CANON_WIDTH * width).clamp(0.4, 8.0),
             Self::Canon24To105Reduced => (REDUCED_WIDTH * width).clamp(0.4, 8.0),
             Self::Canon70To200 => (LONG_WIDTH * width).clamp(0.2, 8.0),
+            Self::Canon16To35 => (WIDE_WIDTH * (USUAL_MM / mm).powf(WIDE_NARROWER)).clamp(0.4, 8.0),
         }
     }
 }
@@ -256,6 +273,7 @@ impl Zoom {
             Lens::Canon24To105 => (23.0..=107.0, 0.0),
             Lens::Canon24To105Reduced => (14.0..=69.0, 0.0),
             Lens::Canon70To200 => (68.0..=205.0, 0.0),
+            Lens::Canon16To35 => (15.0..=36.0, 0.0),
         };
         let mm = self.focal_length.filter(|mm| told.contains(mm))?;
         let place = match self.direction {
@@ -332,6 +350,21 @@ mod tests {
             let place = zoom.usual_place().unwrap();
             assert!((place - focus).abs() < 0.012, "{mm}: {place}");
         }
+    }
+
+    #[test]
+    fn the_wide_canon_is_sharp_on_the_stage_and_as_wide_as_measured() {
+        // cam1, 30.12.2026, 19:50 and 19:58 CET: half of the sharpness was lost this far away.
+        for (mm, half) in [(16.0, 0.085), (35.0, 0.0375)] {
+            let mut zoom = Zoom::new(Lens::Canon16To35);
+            zoom.read(mm);
+            assert!((zoom.usual_place().unwrap() - 0.91).abs() < 0.01);
+            let width = 0.015 * zoom.width();
+            assert!((width / half - 1.0).abs() < 0.06, "{mm}: {width}");
+        }
+        let mut zoom = Zoom::new(Lens::Canon16To35);
+        zoom.read(70.0);
+        assert_eq!(zoom.usual_place(), None);
     }
 
     #[test]
