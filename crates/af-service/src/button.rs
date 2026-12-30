@@ -1,6 +1,7 @@
 //! The camera's focus peaking button as the autofocus switch (owner, 20.12.2026): the cameraman
 //! switches peaking off when done focusing by hand, and autofocus takes over. HFR picks the next
-//! person. A Pocket 6K does not tell its peaking, so there HFR does both (owner, 23.12.2026).
+//! person. A Pocket 6K does not tell its peaking, so there HFR does both (owner, 23.12.2026), and HFR
+//! off always means autofocus off (owner, 30.12.2026).
 
 use crate::api::Service;
 use crate::relay::{Assist, Relay};
@@ -72,9 +73,11 @@ pub struct Buttons {
     only_hfr: bool,
     switch: Button,
     presses: Presses,
+    /// HFR at the last reading, where it is the switch.
+    hfr: Option<bool>,
     /// Since when no reading came.
     silent: Option<Instant>,
-    /// When HFR was pressed while autofocus was on.
+    /// When HFR was switched off while autofocus was on.
     pressed: Option<Instant>,
 }
 
@@ -109,31 +112,43 @@ impl Buttons {
         }
     }
 
-    /// Every press switches, whatever the page has switched since the last one. So HFR on means
-    /// autofocus on only until somebody uses the page. Twice at once is the next person.
-    /// After a long silence nobody knows when it was pressed, so it does not switch off then.
+    /// HFR off means autofocus off, whoever switched it on and whenever HFR was pressed (owner,
+    /// 30.12.2026, #5). Going on switches on, but on alone promises nothing: the page may have
+    /// switched off since. Off and on at once is the next person.
     fn read_hfr(&mut self, service: &Service, off_speed: Option<bool>, now: Instant, long: bool) {
-        if self.switch.read(off_speed).is_none() {
+        let Some(hfr) = off_speed else {
             return;
+        };
+        let before = self.hfr.replace(hfr);
+        let changed = before.is_some_and(|before| before != hfr);
+        if changed {
+            // Switched off and on, it has to know who was followed.
+            service.watch_faces();
         }
-        // Switched off and on, it has to know who was followed.
-        service.watch_faces();
-        let pressed = self.pressed.take();
-        let twice = pressed.is_some_and(|at| now.saturating_duration_since(at) <= TWICE);
-        if twice {
-            if switch(service, PowerState::On, "camera HFR button, twice") {
-                service.faces().press();
+        if !hfr {
+            if service.is_on() {
+                // After a long silence nobody knows when it was pressed.
+                self.pressed = (changed && !long).then_some(now);
+                let why = if changed {
+                    "camera HFR button"
+                } else {
+                    "HFR is off on the camera"
+                };
+                switch(service, PowerState::Off, why);
             }
             return;
         }
-        let on = service.is_on();
-        if on && long {
-            tracing::info!("HFR was pressed while the relay was silent, autofocus stays on");
+        if !changed {
             return;
         }
-        self.pressed = on.then_some(now);
-        let state = if on { PowerState::Off } else { PowerState::On };
-        switch(service, state, "camera HFR button");
+        let pressed = self.pressed.take();
+        if pressed.is_some_and(|at| now.saturating_duration_since(at) <= TWICE) {
+            if switch(service, PowerState::On, "camera HFR button, twice") {
+                service.faces().press();
+            }
+        } else {
+            switch(service, PowerState::On, "camera HFR button");
+        }
     }
 }
 
