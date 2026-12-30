@@ -513,14 +513,13 @@ fn without_displays_hfr_switches_and_off_and_on_again_is_the_next_person() {
     assert_eq!(read(false, 20_000), (false, 0));
     assert_eq!(read(true, 20_600), (true, 1));
     assert_eq!(read(true, 20_800), (true, 0));
-    // Switched on the page meanwhile: a press still does something every time.
+    // Switched off on the page meanwhile: HFR off leaves it off, and on switches it on. Nobody was
+    // followed, so there is no next person.
     service.switch(PowerState::Off, "test").unwrap();
-    assert_eq!(read(false, 25_000), (true, 0));
-    assert_eq!(read(true, 27_900), (false, 0));
-    assert_eq!(read(false, 28_400), (true, 1));
-    service.switch(PowerState::Off, "test").unwrap();
-    assert_eq!(read(true, 50_000), (true, 0));
-    // From off, twice at once is off again.
+    assert_eq!(read(true, 24_000), (false, 0), "only going on switches on");
+    assert_eq!(read(false, 25_000), (false, 0));
+    assert_eq!(read(true, 25_600), (true, 0));
+    // On and off at once is off, and on again later is no next person.
     assert_eq!(read(false, 53_000), (false, 0));
     assert_eq!(read(true, 56_000), (true, 0));
     assert_eq!(read(false, 56_500), (false, 0));
@@ -534,33 +533,75 @@ fn without_displays_hfr_switches_and_off_and_on_again_is_the_next_person() {
 }
 
 #[test]
-fn a_press_from_a_break_of_the_relay_does_not_switch_off() {
-    // cam3, 27.12.2026, 8:59: it switched off when the relay came back (#11).
-    let dir = Dir::new("break");
+fn without_displays_hfr_off_is_autofocus_off() {
+    // Owner, 30.12.2026: when HFR is off on the camera, autofocus is off (#5).
+    let dir = Dir::new("hfr-off");
     let service = service(&dir);
     service.switch(PowerState::On, "test").unwrap();
+    let mut buttons = Buttons::default();
+    let start = std::time::Instant::now();
+    let mut read = |camera: Option<Assist>, ms| {
+        let now = start + std::time::Duration::from_millis(ms);
+        buttons.read(&service, camera.as_ref(), now);
+        (service.is_on(), service.faces().pressed())
+    };
+    let hfr = |on| camera(None, on);
+    let missing = || {
+        camera(None, false).map(|camera| Assist {
+            off_speed: None,
+            ..camera
+        })
+    };
+    assert_eq!(read(None, 0), (true, 0), "a failed reading is not off");
+    assert_eq!(read(missing(), 200), (true, 0), "nor is a missing one");
+    assert_eq!(read(hfr(false), 400), (false, 0), "the first after a start");
+
+    // Every switch is saved and logged once, not at every reading.
+    let saved = dir.0.join("state.json");
+    std::fs::remove_file(&saved).unwrap();
+    assert_eq!(read(hfr(false), 600), (false, 0));
+    assert!(!saved.exists(), "it was switched off again");
+
+    // The page cannot keep it on, and what it switched is no press.
+    service.switch(PowerState::On, "test").unwrap();
+    assert_eq!(read(None, 5000), (true, 0));
+    assert_eq!(read(missing(), 5200), (true, 0));
+    assert_eq!(read(hfr(false), 5400), (false, 0));
+    assert_eq!(read(hfr(true), 6000), (true, 0));
+    std::fs::remove_file(&saved).unwrap();
+    assert_eq!(read(hfr(true), 6200), (true, 0));
+    assert!(!saved.exists(), "it was switched on again");
+}
+
+#[test]
+fn hfr_switched_off_in_a_break_of_the_relay_switches_off_when_it_is_back() {
+    let dir = Dir::new("break");
+    let service = service(&dir);
     let mut buttons = Buttons::default();
     let start = std::time::Instant::now();
     let mut read = |hfr: Option<bool>, ms| {
         let now = start + std::time::Duration::from_millis(ms);
         let camera = hfr.and_then(|hfr| camera(None, hfr));
         buttons.read(&service, camera.as_ref(), now);
-        service.is_on()
+        (service.is_on(), service.faces().pressed())
     };
     read(Some(false), 0);
-    for ms in [200, 5000, 30_000] {
-        read(None, ms);
+    assert_eq!(read(Some(true), 200), (true, 0));
+    for ms in [400, 5000, 30_000] {
+        assert_eq!(read(None, ms), (true, 0));
     }
-    assert!(read(Some(true), 30_200), "nobody knows when it was pressed");
-    // A press after that counts, also right after it, and so does one in a short break.
-    assert!(!read(Some(false), 30_800));
-    assert!(read(Some(true), 40_000));
-    read(None, 40_200);
-    assert!(!read(Some(false), 41_000));
-    // Switching on is what they pressed for.
-    read(None, 42_000);
+    assert_eq!(read(Some(false), 30_200), (false, 0));
+    // Nobody knows when it was pressed, so this is not twice at once.
+    assert_eq!(read(Some(true), 30_800), (true, 0));
+    // In a short break it is.
+    read(None, 40_000);
+    assert_eq!(read(Some(false), 40_800), (false, 0));
+    assert_eq!(read(Some(true), 41_400), (true, 1));
+    // Switched on in a long break.
+    assert_eq!(read(Some(false), 50_000), (false, 0));
+    read(None, 50_200);
     read(None, 60_000);
-    assert!(read(Some(true), 60_200));
+    assert_eq!(read(Some(true), 60_200), (true, 0));
 }
 
 #[tokio::test]
