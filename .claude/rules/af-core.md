@@ -34,3 +34,5 @@ paths:
 - A resting lens is not left where the picture is never sharp for 8 s (`NEVER_SHARP_MS`). After a picture without a reading `now_seen` jumps, so compare the reading itself there.
 - Sideways a body gets narrower and stays as high. Only both smaller together is farther away.
 - The size of the followed face has to be smoothed on every way into `Target`: with raw detections the lens swings back 18 times a minute on the recorded walks instead of 3, and moves 30 times a minute in front of somebody who stands still.
+- The Canon 70-200 of cam6 and cam7 (30.12.2026, #29): the place on the stage hardly moves with the zoom, but the scale differs by up to 0.03 between two sweeps and by 0.18 before the far end was touched once after the camera was switched on. Sweep only with autofocus stopped, and never leave a watcher that sweeps by itself while operators zoom.
+- Known limit, all long lenses: from about 200 mm a person whose sharp place is more than about 6 half widths from the usual one is not found from a complete blur, because the search ends before it gets there (simulated: LUMIX at 200 and 290 mm, Canon at 200 mm).
