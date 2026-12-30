@@ -209,8 +209,9 @@ const HAND_NOTICED_MS: u64 = 800;
 const ZOOM_LAG_MS: u64 = 700;
 /// Smoothing of the face size, times how much narrower the sharp range is than usual, less one.
 const SIZE_SMOOTH_MS: f64 = 600.0;
-/// The jitter of the size part, in focus units.
-const SIZE_JITTER: f64 = 0.002;
+/// Standing farther than this before the usual place, the lens is astray, however near a person
+/// could be sharp: from there it would not find its way back to one at the usual distance.
+const ASTRAY: f64 = 0.146;
 /// The logarithm needs a number above 0.
 const LEAST: f64 = 1.0;
 /// Turned away the size is that of the body, and is smoothed at least this long.
@@ -1098,7 +1099,7 @@ impl Guide {
         };
         let (usual, reach) = (place - self.zoom.focus(), self.cfg.lens.unseen());
         let nearest = usual + self.cfg.lens.by_size(NEAREST, self.cfg.size_gain);
-        (nearest - reach..=usual + reach).contains(&offset)
+        ((nearest - reach).max(usual - ASTRAY)..=usual + reach).contains(&offset)
     }
 
     /// The nearest offset where a face can be sharp.
@@ -1251,7 +1252,7 @@ impl Guide {
         }
         // The sharp range of a long zoom is narrower than the jitter of the face size.
         // A real step is bigger than the jitter and is followed at once.
-        let step = (wanted - self.shift) / SIZE_JITTER;
+        let step = (wanted - self.shift) / self.cfg.lens.jitter();
         let mut smooth_ms =
             SIZE_SMOOTH_MS * (1.0 / self.zoom.width() - 1.0).max(0.0) / (1.0 + step.powi(4));
         if self.back {

@@ -178,6 +178,18 @@ impl Lens {
         }
     }
 
+    /// The jitter of the part of the focus that goes with the size of a face. A lens that goes
+    /// farther with the size makes more of the same 2 to 3 % of the detector.
+    pub fn jitter(self) -> f64 {
+        match self {
+            Self::Canon70To200 => 0.002 * LONG_GAIN / CANON_GAIN,
+            Self::Lumix100To300
+            | Self::Canon24To105
+            | Self::Canon24To105Reduced
+            | Self::Canon16To35 => 0.002,
+        }
+    }
+
     /// [`by_size`] for this lens and its camera.
     pub fn by_size(self, size: f64, gain: f64) -> f64 {
         let size = match self {
