@@ -500,7 +500,7 @@ fn a_person_stays_sharp_with_the_reduced_canon_of_cam2() {
 
 #[test]
 fn a_person_who_comes_nearer_stays_sharp_with_the_canon_of_poprad() {
-    // cam6, 30.12.2026, 19:43: the size went from 1.25 to 1.5 and back within seconds, at 130 mm.
+    // cam6, 30.12.2026, 19:43: the size went up by a fifth and back within seconds, at 130 mm.
     let config = Config {
         lens: lens::Lens::Canon70To200,
         ..Config::default()
@@ -510,7 +510,7 @@ fn a_person_who_comes_nearer_stays_sharp_with_the_canon_of_poprad() {
         let mut rig = Rig::on(lens::Lens::Canon70To200, 130.0, 0.0, config, 0);
         rig.run(phase * 66);
         for go in 0..400 {
-            rig.nearer = 0.25 - 0.25 * (f64::from(go) / 15.0).cos();
+            rig.nearer = 0.1 - 0.1 * (f64::from(go) / 15.0).cos();
             rig.run(66);
             all += 1;
             sharp += i32::from(rig.away() < 0.5);
