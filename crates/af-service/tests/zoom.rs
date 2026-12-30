@@ -12,6 +12,8 @@ use std::rc::Rc;
 const START: f64 = 0.89;
 /// Where the 70-200 of cam6 and cam7 is sharp on the stage (30.12.2026).
 const LONG_START: f64 = 0.78;
+/// The same for the 16-35 of cam1 (30.12.2026).
+const WIDE_START: f64 = 0.91;
 
 /// The real lens (LUMIX 100-300 II, measured on 20.12.2026): while the zoom moves and for a
 /// moment after, it ignores commands without an error and moves the focus by itself.
@@ -140,6 +142,7 @@ impl Rig {
             lens::Lens::Canon24To105Reduced if mm > 45.0 => 0.986,
             lens::Lens::Canon24To105Reduced => 1.0,
             lens::Lens::Canon70To200 => LONG_START,
+            lens::Lens::Canon16To35 => WIDE_START,
             _ => START,
         });
         lens.deaf.set(600);
@@ -180,6 +183,7 @@ impl Rig {
                 lens::Lens::Canon24To105 => 0.0083 * (105.0 / self.mm).powf(1.8),
                 lens::Lens::Canon24To105Reduced => 0.0113 * (67.0 / self.mm).powf(1.8),
                 lens::Lens::Canon70To200 => 0.0065 * (200.0 / self.mm).powf(1.8),
+                lens::Lens::Canon16To35 => 0.0375 * 35.0 / self.mm,
             }
     }
 
@@ -189,7 +193,8 @@ impl Rig {
         match self.on_camera {
             lens::Lens::Lumix100To300
             | lens::Lens::Canon24To105Reduced
-            | lens::Lens::Canon70To200 => 0.0,
+            | lens::Lens::Canon70To200
+            | lens::Lens::Canon16To35 => 0.0,
             lens::Lens::Canon24To105 => 0.005 * ((self.mm - 70.0) / 35.0).max(0.0),
         }
     }
@@ -200,7 +205,9 @@ impl Rig {
             lens::Lens::Lumix100To300 => 0.095,
             lens::Lens::Canon24To105
             | lens::Lens::Canon24To105Reduced
-            | lens::Lens::Canon70To200 => 0.057,
+            | lens::Lens::Canon16To35 => 0.057,
+            // Measured on a person on cam6, 30.12.2026: 0.12 to 0.20.
+            lens::Lens::Canon70To200 => 0.16,
         }
     }
 
@@ -218,6 +225,7 @@ impl Rig {
         // The error grows with the way from 150 mm.
         let start = match self.on_camera {
             lens::Lens::Canon70To200 => LONG_START,
+            lens::Lens::Canon16To35 => WIDE_START,
             _ => START,
         };
         start + self.offset + self.real.focus() + self.curve_error()
@@ -253,7 +261,9 @@ impl Rig {
         let usual = match self.on_camera {
             lens::Lens::Lumix100To300 | lens::Lens::Canon24To105Reduced => 1.3,
             // The sensor is wider.
-            lens::Lens::Canon24To105 | lens::Lens::Canon70To200 => 1.3 / 1.22,
+            lens::Lens::Canon24To105 | lens::Lens::Canon70To200 | lens::Lens::Canon16To35 => {
+                1.3 / 1.22
+            }
         };
         let size = usual * self.head * (1.0 + self.nearer) * self.mm / self.read.0;
         let frame = Frame {
@@ -496,6 +506,79 @@ fn a_person_stays_sharp_with_the_reduced_canon_of_cam2() {
     assert!(blurred.is_empty(), "{blurred:#?}");
     assert!(share > 0.85, "{share:.3}");
     assert!((0.99..=1.0).contains(&high), "{high}");
+}
+
+#[test]
+fn a_person_who_comes_nearer_stays_sharp_with_the_canon_of_poprad() {
+    // cam6, 30.12.2026, 19:43: the size went up by a fifth and back within seconds, at 130 mm.
+    let config = Config {
+        lens: lens::Lens::Canon70To200,
+        ..Config::default()
+    };
+    let (mut sharp, mut all) = (0, 0);
+    for phase in 0..8 {
+        let mut rig = Rig::on(lens::Lens::Canon70To200, 130.0, 0.0, config, 0);
+        rig.run(phase * 66);
+        for go in 0..400 {
+            rig.nearer = 0.1 - 0.1 * (f64::from(go) / 15.0).cos();
+            rig.run(66);
+            all += 1;
+            sharp += i32::from(rig.away() < 0.5);
+        }
+    }
+    let share = f64::from(sharp) / f64::from(all);
+    println!("70-200 at 130 mm {share:.3}");
+    assert!(share > 0.95, "{share:.3}");
+}
+
+#[test]
+fn the_jitter_of_the_size_does_not_move_the_long_canon() {
+    // Somebody stands still, and the detector sees them 2.5 % bigger or smaller every 130 ms.
+    let config = Config {
+        lens: lens::Lens::Canon70To200,
+        ..Config::default()
+    };
+    for mm in [130.0, 200.0] {
+        let mut random = 7_u32;
+        let mut rig = Rig::on(lens::Lens::Canon70To200, mm, 0.0, config, 0);
+        let (mut way, mut worst, mut last) = (0.0, 0.0_f64, rig.lens.get());
+        let mut moves = 0;
+        for _ in 0..900 {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            rig.head = 1.0 + 0.025 * (f64::from(random >> 16) / 32_768.0 - 1.0) * 1.73;
+            rig.run(132);
+            let by = (rig.lens.get() - last).abs();
+            (way, last) = (way + by, rig.lens.get());
+            moves += i32::from(by > 0.0);
+            worst = worst.max(rig.away());
+        }
+        println!("jitter {mm}: {moves} moves in 2 minutes, way {way:.3}, worst {worst:.2}");
+        assert!(moves < 30 && worst < 0.7, "{mm}: {moves}, {worst:.2}");
+    }
+}
+
+#[test]
+fn switched_on_far_out_of_focus_before_a_visible_person_the_long_canon_comes_back() {
+    let config = Config {
+        lens: lens::Lens::Canon70To200,
+        ..Config::default()
+    };
+    let mut lost = Vec::new();
+    for mm in [70.0, 85.0, 100.0, 140.0] {
+        for start in [0.56, 0.58, 0.60, 0.62] {
+            let mut rig = Rig::on(lens::Lens::Canon70To200, mm, 0.0, config, 0);
+            rig.engine.set_on(false);
+            rig.vanishes = 12.0;
+            rig.lens.set(start);
+            rig.run(3000);
+            rig.engine.set_on(true);
+            rig.run(20_000);
+            if rig.away() > 0.7 {
+                lost.push(format!("{mm} from {start}: {:.1}", rig.away()));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
 }
 
 #[test]
@@ -2212,9 +2295,11 @@ fn looking_around_it_waits_at_each_place_until_the_picture_shows_it() {
 #[test]
 fn switched_on_at_the_end_where_the_camera_starts_the_canon_finds_the_person() {
     // After the camera of cam3 was switched on, its lens stood at 0.0.
-    use lens::Lens::{Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
+    use lens::Lens::{Canon16To35, Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
     let mut lost = Vec::new();
     for (kind, mm) in [
+        (Canon16To35, 16.0),
+        (Canon16To35, 35.0),
         (Canon24To105, 24.0),
         (Canon24To105, 50.0),
         (Canon24To105, 105.0),
@@ -2279,8 +2364,10 @@ fn switched_on_without_anybody_the_lens_stays_where_somebody_could_be_sharp() {
 
 #[test]
 fn a_near_thing_that_the_operator_made_sharp_stays_sharp_without_a_face() {
-    use lens::Lens::{Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
+    use lens::Lens::{Canon16To35, Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
     for (kind, mm) in [
+        (Canon16To35, 16.0),
+        (Canon16To35, 35.0),
         (Canon24To105, 24.0),
         (Canon24To105, 105.0),
         (Canon24To105Reduced, 67.0),
@@ -2311,9 +2398,11 @@ fn a_near_thing_that_the_operator_made_sharp_stays_sharp_without_a_face() {
 fn a_lens_that_drops_after_the_camera_was_switched_on_is_not_the_operator() {
     // cam5 has to be switched off and on (23.12.2026). The pictures may be back before the lens
     // goes to its start, and nobody turned it.
-    use lens::Lens::{Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
+    use lens::Lens::{Canon16To35, Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
     let mut lost = Vec::new();
     for (kind, mm) in [
+        (Canon16To35, 16.0),
+        (Canon16To35, 35.0),
         (Canon24To105, 24.0),
         (Canon24To105, 105.0),
         (Canon24To105Reduced, 67.0),
@@ -2352,9 +2441,11 @@ fn a_lens_that_drops_after_the_camera_was_switched_on_is_not_the_operator() {
 
 #[test]
 fn a_box_that_starts_before_its_camera_does_not_take_the_lens_for_the_operator() {
-    use lens::Lens::{Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
+    use lens::Lens::{Canon16To35, Canon24To105, Canon24To105Reduced, Canon70To200, Lumix100To300};
     let mut lost = Vec::new();
     for (kind, mm) in [
+        (Canon16To35, 16.0),
+        (Canon16To35, 35.0),
         (Canon24To105, 105.0),
         (Canon24To105Reduced, 67.0),
         (Canon70To200, 70.0),

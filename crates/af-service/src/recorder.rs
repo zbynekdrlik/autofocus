@@ -185,7 +185,7 @@ fn read_back(lens: Lens) -> &'static str {
         // Pocket 4K: it tells the way of a move, and where a lens went by itself.
         Lens::Lumix100To300 => "lens",
         // Pocket 6K: 5 ms after a command it tells the commanded position.
-        Lens::Canon24To105 | Lens::Canon70To200 => "command",
+        Lens::Canon24To105 | Lens::Canon70To200 | Lens::Canon16To35 => "command",
         Lens::Canon24To105Reduced => "unknown",
     }
 }

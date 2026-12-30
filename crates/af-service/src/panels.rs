@@ -132,11 +132,12 @@ impl Panel {
         };
         self.rect(12, 80, WIDTH - 24, 84, colour);
         self.text(122, 40.0, word, BLACK);
+        self.buttons(view.hfr_switches);
         if !on && view.faces == 0 {
             return;
         }
 
-        self.label(250, "OBRAZ");
+        self.label(205, "OBRAZ");
         let lines: (&[&str], Colour) = match (view.activity, view.sharpness) {
             // The lens goes with the body until the face is back.
             (Activity::Holding | Activity::Searching, _) if view.turned => {
@@ -155,23 +156,34 @@ impl Panel {
             (Activity::Waiting, _) => (&["ČAKÁM NA", "KAMERU"], RED),
         };
         for (i, line) in lines.0.iter().enumerate() {
-            self.text(310 + 58 * i, 54.0, line, lines.1);
+            self.text(262 + 58 * i, 54.0, line, lines.1);
         }
 
-        self.label(500, "TVÁR");
+        self.label(410, "TVÁR");
         let faces = view.faces;
         let (text, colour) = match view.locked {
             Some(locked) => (format!("{locked} / {faces}"), WHITE),
             None => (format!("– / {faces}"), GREY),
         };
-        self.text(575, 72.0, &text, colour);
-        if on && faces > 1 {
-            let button = if view.hfr_switches {
-                "2x HFR = ďalšia"
-            } else {
-                "HFR = ďalšia"
-            };
-            self.text(650, 24.0, button, GREY);
+        self.text(480, 72.0, &text, colour);
+    }
+
+    /// How to switch it on, go on to another person and switch it off. Always at the same place, also
+    /// while it is off (owner, 30.12.2026).
+    fn buttons(&mut self, hfr_switches: bool) {
+        let (on, next, off) = if hfr_switches {
+            ("HFR zapnúť", "HFR 2x rýchlo", "HFR vypnúť")
+        } else {
+            ("tlačidlo 1", "HFR", "tlačidlo 1")
+        };
+        self.rect(12, 560, WIDTH - 24, 2, DARK);
+        for (i, (what, button)) in [("ZAPNÚŤ", on), ("ĎALŠIA OSOBA", next), ("VYPNÚŤ", off)]
+            .into_iter()
+            .enumerate()
+        {
+            let y = 605 + 70 * i;
+            self.text(y, 20.0, what, GREY);
+            self.text(y + 28, 28.0, button, WHITE);
         }
     }
 
@@ -323,6 +335,42 @@ mod tests {
         assert!(pixels.chunks(4).all(|p| p[3] == 255));
     }
 
+    /// The rows of the left panel from here on tell the buttons.
+    fn buttons(view: &View) -> Vec<u8> {
+        draw(view)[590 * WIDTH * 4..HEIGHT * WIDTH * 4].to_vec()
+    }
+
+    #[test]
+    fn it_tells_the_buttons_in_every_state() {
+        for hfr_switches in [false, true] {
+            let on = View {
+                hfr_switches,
+                ..VIEW
+            };
+            let told = buttons(&on);
+            assert!(told.chunks(4).any(|p| p == bgra(WHITE)), "{hfr_switches}");
+            for (activity, faces) in [
+                (Activity::Off, 0),
+                (Activity::Off, 1),
+                (Activity::NoFace, 0),
+                (Activity::Waiting, 0),
+                (Activity::Holding, 1),
+            ] {
+                let view = View {
+                    activity,
+                    faces,
+                    ..on
+                };
+                assert!(buttons(&view) == told, "{hfr_switches} {activity:?}");
+            }
+        }
+        let twice = View {
+            hfr_switches: true,
+            ..VIEW
+        };
+        assert!(buttons(&VIEW) != buttons(&twice));
+    }
+
     #[test]
     fn on_is_green_and_off_without_a_face_is_grey_with_nothing_below() {
         let on = draw(&VIEW);
@@ -334,7 +382,7 @@ mod tests {
         });
         assert_eq!(pixel(&off, 0, 15, 85), bgra(GREY));
         assert!(
-            off[200 * WIDTH * 4..HEIGHT * WIDTH * 4]
+            off[200 * WIDTH * 4..555 * WIDTH * 4]
                 .chunks(4)
                 .all(|p| p == [0, 0, 0, 255])
         );
@@ -385,7 +433,7 @@ mod tests {
             seen.push(left);
         }
         let font = FontRef::try_from_slice(FONT).unwrap();
-        for c in "AUTOFOCUSZPNÝVBRTÁEHĽDOČKMŤJÍLŽ–/=%ďalšiblízko0123456789".chars() {
+        for c in "AUTOFOCUSZPNÝVBRTÁEHĽDOČKMŤJÍLŽÚĎŠ–/%ďalekoblízkoHFRzapnúťvypnúťrýchlotlačidlox0123456789".chars() {
             assert_ne!(font.glyph_id(c).0, 0, "{c}");
         }
     }
