@@ -1,6 +1,7 @@
 //! Who is followed: the person whose face is known, and their body while the face says nothing. It
 //! knows nothing of pictures or detectors, so that the tests can ask it with any people.
 
+use af_core::across::Across;
 use af_core::body::{Body, Look};
 use af_core::memory::Portrait;
 use af_core::sharpness::Region;
@@ -21,6 +22,7 @@ pub struct Who {
     focal_length: Option<f64>,
     /// A face is seen at the head of the followed body, and nobody knows whether it is theirs.
     doubtful: bool,
+    across: Across,
 }
 
 impl Who {
@@ -32,6 +34,7 @@ impl Who {
             rounds: 0,
             focal_length: None,
             doubtful: false,
+            across: Across::default(),
         }
     }
 
@@ -50,6 +53,7 @@ impl Who {
         }
         self.body.chosen();
         self.target.forget_face();
+        self.across.missed();
     }
 
     /// Autofocus was switched off: nobody's face is remembered.
@@ -63,6 +67,7 @@ impl Who {
         if changed {
             self.body.forget();
             (self.turned, self.rounds) = (false, 0);
+            self.across.missed();
         }
         changed
     }
@@ -112,6 +117,11 @@ impl Who {
                 self.rounds -= 1;
             }
             None => self.rounds = 0,
+        }
+        // Also with a new number: the target gives one to a face that has made a big step.
+        match self.target.face(now).filter(|_| !self.turned) {
+            Some(face) => self.across.found(now, face.x),
+            None => self.across.missed(),
         }
         Ok(untied)
     }
@@ -200,6 +210,7 @@ impl Who {
             // It was somebody else, and so is the body.
             self.body.let_go();
             (self.turned, self.rounds) = (true, 0);
+            self.across.missed();
         }
     }
 
@@ -225,6 +236,11 @@ impl Who {
         self.target.face(now)
     }
 
+    /// How fast the face goes sideways, in pixels a second.
+    pub fn across(&self, now: u64) -> f64 {
+        self.across.speed(now)
+    }
+
     /// The part of it to measure.
     pub fn region(&self, now: u64) -> Option<Region> {
         self.target.region(now)
@@ -238,5 +254,62 @@ impl Who {
     /// The followed face was not found by the last detection.
     pub fn is_turned(&self) -> bool {
         self.turned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_speed_of_a_small_face_is_known_also_when_it_is_fast() {
+        // The fast ones step by more than half of their width, which the target takes for a jump.
+        for (speed, width) in [
+            (0.0, 100.0),
+            (150.0, 100.0),
+            (300.0, 100.0),
+            (400.0, 100.0),
+            (600.0, 240.0),
+        ] {
+            let mut who = Who::new(1920, 1080);
+            let mut told = Vec::new();
+            for i in 0..12_u64 {
+                let now = 1000 + i * 264;
+                // It stands for a second first.
+                let face = Face {
+                    x: 300.0 + speed * i.saturating_sub(4) as f64 * 0.264,
+                    y: 400.0,
+                    width,
+                    height: 1.3 * width,
+                };
+                who.found::<()>(now, &[face], (300.0, 400.0), || Ok(Vec::new()))
+                    .unwrap();
+                told.push(who.across(now + 33));
+            }
+            let end = &told[6..];
+            assert!(
+                end.iter().all(|v| (v - speed).abs() < 0.35 * speed + 1.0),
+                "{speed}: {told:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn switched_on_before_somebody_else_nobody_has_moved() {
+        let mut who = Who::new(1920, 1080);
+        let face = |x| Face {
+            x,
+            y: 400.0,
+            width: 150.0,
+            height: 195.0,
+        };
+        let found = |who: &mut Who, now, x| {
+            who.found::<()>(now, &[face(x)], (x, 400.0), || Ok(Vec::new()))
+                .unwrap();
+        };
+        found(&mut who, 1000, 400.0);
+        who.switched_on(1100);
+        found(&mut who, 1264, 500.0);
+        assert_eq!(who.across(1264), 0.0);
     }
 }

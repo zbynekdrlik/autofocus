@@ -104,6 +104,7 @@ impl Frames for Source {
             size: sized.then_some(1.3),
             zoom: sized.then_some(150.0),
             zooming: false,
+            across: 0.0,
         };
         Ok((
             self.0.time.fetch_add(33, Ordering::SeqCst),

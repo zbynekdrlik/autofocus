@@ -83,6 +83,9 @@ pub struct Frame {
     pub zoom: Option<f64>,
     /// The zoom is moving, so a changed size says nothing about the distance.
     pub zooming: bool,
+    /// How fast the face goes sideways, in pixels of the picture a second, 0 if nobody knows. It
+    /// smears the picture, and that is no blur of the lens.
+    pub across: f64,
 }
 
 /// Mean sharpness at one focus position, without the frames that may not show it yet.
@@ -311,6 +314,7 @@ impl Controller {
             size,
             zoom: _,
             zooming: _,
+            across: _,
         } = frame;
         if self.state == State::Off || !sharpness.is_finite() || !brightness.is_finite() {
             return None;

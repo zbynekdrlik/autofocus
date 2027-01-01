@@ -89,6 +89,14 @@ const PATIENCE_MAX_MS: u64 = 16_000;
 const PATIENCE_BACK_MS: u64 = 2000;
 /// So long nothing was measured, and the lens goes back once to where it was sharp last.
 const NOTHING_MS: u64 = 2000;
+/// A face that goes sideways faster than this, in pixels a second, is smeared: with the lens in
+/// place it has 0.85 of its sharpness at 250, and at 400 often less than half (cam5, 31.12.2026).
+const FAST: f64 = 250.0;
+/// The speed is told a little late, so what follows is not believed either.
+const FAST_AFTER_MS: u64 = 150;
+/// Somebody who never stands still must get sharp too: after so much waiting, every picture is
+/// believed for as long.
+const FAST_MAX_MS: u64 = 1500;
 /// The permission for a whole search is worth nothing any more after this time: nobody remembers
 /// having asked. A tour without a face takes up to 8 s with its wait.
 const ASKED_MS: u64 = 20_000;
@@ -542,6 +550,7 @@ pub struct Guide {
     moved_on: bool,
     /// Searches in vain, in a row.
     in_vain: u32,
+    smear: Smear,
     /// The permission for one whole search. Nothing else lets the lens go far.
     asked: Asked,
     asked_at: Option<u64>,
@@ -613,6 +622,46 @@ struct Content {
     measured: bool,
 }
 
+/// A face that goes sideways fast, or did just now: its sharpness says nothing about the lens.
+#[derive(Debug, Clone, Default)]
+struct Smear {
+    now: bool,
+    /// The last picture, and the last one with a fast face.
+    seen: u64,
+    fast: Option<u64>,
+    /// So long pictures were not believed, less the time in which they were.
+    waited: u64,
+    /// Until that is made up for, every picture is believed.
+    enough: bool,
+}
+
+impl Smear {
+    fn see(&mut self, now: u64, across: f64) {
+        let passed = now.saturating_sub(std::mem::replace(&mut self.seen, now));
+        if across > FAST {
+            self.fast = Some(now);
+        }
+        self.now = self
+            .fast
+            .is_some_and(|at| now.saturating_sub(at) <= FAST_AFTER_MS);
+        if !self.hides() {
+            self.waited = self.waited.saturating_sub(passed);
+            self.enough &= self.waited > 0;
+        }
+    }
+
+    /// A picture was not believed, so much after the last one.
+    fn wait(&mut self, passed: u64) {
+        self.waited += passed.min(200);
+        self.enough = self.waited >= FAST_MAX_MS;
+    }
+
+    /// Nothing is to be learnt from this picture.
+    fn hides(&self) -> bool {
+        self.now && !self.enough
+    }
+}
+
 impl Guide {
     pub fn new(cfg: Config) -> Self {
         Self {
@@ -648,6 +697,7 @@ impl Guide {
             face_offset: 0.0,
             moved_on: false,
             in_vain: 0,
+            smear: Smear::default(),
             asked: Asked::No,
             asked_at: None,
             measured_at: None,
@@ -818,6 +868,7 @@ impl Guide {
         self.stood = None;
         self.proven = None;
         self.measured_at = None;
+        self.smear = Smear::default();
         self.as_good_as_it_gets = None;
         (self.nothing_since, self.went_back) = (None, false);
         self.gap = None;
@@ -1022,6 +1073,7 @@ impl Guide {
     /// Sure of a focus that it found by itself, not one that the operator chose.
     pub fn sure(&self) -> bool {
         self.on
+            && !self.smear.now
             && !self.unsure
             && self.nothing_since.is_none()
             && !self.zoomed
@@ -1215,11 +1267,45 @@ impl Guide {
             .flatten()
     }
 
+    /// How far a test move that began at `since` is beside the place now: one side, the other side,
+    /// and again.
+    fn side(&self, now: u64, since: u64) -> f64 {
+        let even = (now.saturating_sub(since) / PROBE_MS).is_multiple_of(2);
+        let way = self.cfg.probe * self.zoom.width();
+        if even { way } else { -way }
+    }
+
+    /// Nothing is learnt from this picture, and the time since the last one does not count. The
+    /// lens follows the size, and a test move stays where it is.
+    fn wait(&mut self, now: u64, passed: u64) -> Option<f64> {
+        for since in [
+            &mut self.lost_since,
+            &mut self.soft_since,
+            &mut self.calm_since,
+            &mut self.probe_since,
+        ] {
+            *since = since.map(|since| since + passed);
+        }
+        self.trying = self.trying.map(|(since, from)| (since + passed, from));
+        self.brighter = self.brighter.map(|(since, then)| (since + passed, then));
+        if let Some(tried) = &mut self.tried {
+            tried.ended += passed;
+            tried.until += passed;
+        }
+        self.smear.wait(passed);
+        if now < self.next_command {
+            return None;
+        }
+        let side = self.probe_since.map_or(0.0, |since| self.side(now, since));
+        self.command(now, self.offset + self.shift + self.zoom.focus() + side)
+    }
+
     fn take(&mut self, now: u64, frame: Frame) -> Option<f64> {
         if !self.on || !frame.sharpness.is_finite() {
             return None;
         }
         self.expire(now);
+        self.smear.see(now, frame.across);
         let size = frame.size.filter(|s| s.is_finite() && *s > 0.0);
         if size.is_some() {
             if frame.zooming {
@@ -1374,6 +1460,11 @@ impl Guide {
         };
         (self.nothing_since, self.went_back) = (None, false);
         let zoomed = self.zoom.focus();
+        // What the operator asked for does not wait.
+        let asked = matches!(self.asked, Asked::Person | Asked::Whole);
+        if self.smear.hides() && !asked {
+            return self.wait(now, dt as u64);
+        }
         if self.is_as_good_as_it_gets(now, dt, seen) {
             return (now >= self.next_command)
                 .then(|| self.command(now, self.offset + shift + zoomed))
@@ -1470,13 +1561,7 @@ impl Guide {
         // Turned away or lost, a test move says little and only makes the picture jump.
         if tries && !self.lost {
             let since = *self.probe_since.get_or_insert(now);
-            // One side, the other side, and again.
-            let side = if (now.saturating_sub(since) / PROBE_MS).is_multiple_of(2) {
-                1.0
-            } else {
-                -1.0
-            };
-            target += side * self.cfg.probe * self.zoom.width();
+            target += self.side(now, since);
         } else {
             self.probe_since = None;
         }
@@ -2058,5 +2143,33 @@ impl Guide {
             let travel = self.cfg.max_travel;
             self.possible(next.clamp(self.anchor - travel - rest, self.anchor + travel - rest))
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_pictures_that_were_not_believed_use_up_the_waiting() {
+        let mut smear = Smear::default();
+        // A search goes on for five seconds, whatever the face does.
+        for i in 0..150 {
+            smear.see(1000 + i * 33, 400.0);
+        }
+        assert!(smear.hides());
+        let mut hidden = 0;
+        for i in 150..235 {
+            smear.see(1000 + i * 33, 400.0);
+            if smear.hides() {
+                smear.wait(33);
+                hidden += 33;
+            }
+        }
+        // And then as long every picture counts.
+        assert!(
+            (FAST_MAX_MS..FAST_MAX_MS + 100).contains(&hidden),
+            "{hidden}"
+        );
     }
 }

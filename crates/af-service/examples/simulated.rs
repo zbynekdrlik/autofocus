@@ -56,6 +56,7 @@ impl Frames for Stage {
             size: None,
             zoom: None,
             zooming: false,
+            across: 0.0,
         };
         Ok((t.as_millis() as u64, Some(Sight::Measured(frame))))
     }

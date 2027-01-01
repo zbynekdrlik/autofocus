@@ -96,6 +96,8 @@ struct Rig {
     /// on 22.12.2026.
     narrow: f64,
     brightness: f64,
+    /// How fast the face goes sideways, in pixels a second.
+    across: f64,
     /// The lens is sharp this far from where it usually is.
     offset: f64,
     /// Turned away: the size is that of the body and wrong by this part.
@@ -165,6 +167,7 @@ impl Rig {
             vanishes: f64::INFINITY,
             narrow: 1.0,
             brightness: 60.0,
+            across: 0.0,
             offset: 0.0,
             back: None,
             late,
@@ -273,6 +276,7 @@ impl Rig {
             size: Some(size),
             zoom: Some(self.read.0),
             zooming: self.read.2.is_some_and(|at| self.now < at + 1200),
+            across: self.across,
         };
         let found = self.away_in_picture() < self.vanishes;
         let sight = if let Some(wrong) = self.back.filter(|_| found) {
@@ -529,6 +533,275 @@ fn a_person_who_comes_nearer_stays_sharp_with_the_canon_of_poprad() {
     let share = f64::from(sharp) / f64::from(all);
     println!("70-200 at 130 mm {share:.3}");
     assert!(share > 0.95, "{share:.3}");
+}
+
+#[test]
+fn a_face_that_moves_sideways_fast_does_not_start_a_search() {
+    // cam5, 31.12.2026, 23:16, at 188 mm: sharp for 16 s, then the head went at 300 to 670 pixels a
+    // second. That took half of the sharpness and more, and the lens searched for 11 s.
+    let (mut all, mut blurred, mut pictures) = (0, 0, 0);
+    for mm in [120.0, 188.0] {
+        for mut rig in [
+            Rig::new(mm, 0.0),
+            Rig::on(
+                lens::Lens::Canon70To200,
+                mm,
+                0.0,
+                Config {
+                    lens: lens::Lens::Canon70To200,
+                    ..Config::default()
+                },
+                0,
+            ),
+        ] {
+            rig.run(20_000);
+            let (mut moves, mut worst, mut last) = (0, 0.0_f64, rig.lens.get());
+            for _ in 0..8 {
+                // Speed and detail every 0.3 s from 23:16:53.2, and then 3 s of calm.
+                let fast = [
+                    (110.0, 0.46),
+                    (294.0, 0.25),
+                    (666.0, 0.35),
+                    (209.0, 0.8),
+                    (94.0, 0.7),
+                    (181.0, 0.4),
+                    (576.0, 0.25),
+                    (332.0, 0.22),
+                    (249.0, 0.02),
+                    (462.0, 0.02),
+                    (557.0, 0.02),
+                    (130.0, 0.1),
+                    (260.0, 0.5),
+                    (315.0, 0.8),
+                ];
+                for (across, detail) in fast.into_iter().chain([(20.0, 1.0); 10]) {
+                    (rig.across, rig.detail) = (across, detail);
+                    for _ in 0..9 {
+                        rig.frame();
+                        moves += i32::from(rig.lens.get() != last);
+                        last = rig.lens.get();
+                        worst = worst.max(rig.away());
+                        pictures += 1;
+                        blurred += i32::from(rig.away() > 0.5);
+                    }
+                }
+            }
+            println!("sideways, {mm} mm: {moves} moves in a minute, worst {worst:.2}");
+            all += moves;
+        }
+    }
+    println!("sideways, {blurred} of {pictures} pictures more than half a width away");
+    // Without the rule 70 moves and 199 pictures. Slow soft pictures still move the lens.
+    assert!(blurred < 50, "{blurred} of {pictures}");
+    assert!(all < 40, "{all} moves in four minutes");
+}
+
+#[test]
+fn a_true_blur_is_repaired_also_while_the_face_goes_to_and_fro() {
+    // Never slow: then the speed is no excuse for ever.
+    for (mm, off) in [(120.0, 1.5), (120.0, -1.5), (188.0, 1.5), (188.0, -1.5)] {
+        let mut rig = Rig::new(mm, 0.0);
+        rig.run(20_000);
+        rig.across = 400.0;
+        rig.offset = off * rig.width();
+        rig.run(12_000);
+        println!("to and fro, {mm} mm, {off}: {:.2} away", rig.away());
+        assert!(rig.away() < 0.6, "{mm}, {off}: {:.2}", rig.away());
+    }
+}
+
+#[test]
+fn a_true_blur_is_repaired_while_fast_and_slow_moments_change() {
+    // Every slow moment is too short to be sure of a blur, so the fast ones must not put it off
+    // for ever.
+    for mm in [120.0, 188.0] {
+        let mut rig = Rig::new(mm, 0.0);
+        rig.run(20_000);
+        rig.offset = 1.5 * rig.width();
+        for _ in 0..6 {
+            for (across, ms) in [(400.0, 1000), (20.0, 400)] {
+                rig.across = across;
+                rig.run(ms);
+            }
+        }
+        println!("fast and slow, {mm} mm: {:.2} away", rig.away());
+        assert!(rig.away() < 0.6, "{mm}: {:.2}", rig.away());
+    }
+}
+
+#[test]
+fn a_look_beside_ends_when_the_camera_goes_on_air_also_with_a_fast_face() {
+    let mut rig = soft(OnAir::Preview, 0.7);
+    let from = rig.lens.get();
+    while (rig.lens.get() - from).abs() < 0.5 * rig.width() {
+        rig.frame();
+        assert!(rig.now < 30_000, "it never looks");
+    }
+    rig.across = 400.0;
+    rig.run(66);
+    rig.engine.set_on_air(OnAir::Program);
+    rig.run(200);
+    for _ in 0..30 {
+        rig.frame();
+        assert!(rig.away() < 0.5, "{:.2} away", rig.away());
+    }
+}
+
+#[test]
+fn the_first_look_at_another_person_does_not_wait_for_a_fast_face() {
+    let sharp_after = |across| {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.run(10_000);
+        rig.offset = 1.5 * rig.width();
+        rig.engine.another_person();
+        rig.frame();
+        rig.across = across;
+        let (from, mut blurred) = (rig.now, 0);
+        for _ in 0..150 {
+            rig.frame();
+            if rig.away() > 0.5 {
+                blurred = rig.now - from;
+            }
+        }
+        assert!(blurred < 4000, "never sharp at {across}");
+        blurred
+    };
+    let (still, fast) = (sharp_after(0.0), sharp_after(400.0));
+    assert!(fast <= still + 100, "{fast} ms, standing {still} ms");
+}
+
+#[test]
+fn a_smeared_face_does_not_teach_the_panel_what_is_sharp() {
+    // Also when it is fast for so long that the pictures are believed again.
+    for ms in [1400, 6000] {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.run(20_000);
+        let quality = |rig: &Rig| rig.engine.report().quality.unwrap();
+        assert!(quality(&rig) > 0.95);
+        (rig.across, rig.detail) = (400.0, 0.25);
+        rig.run(ms);
+        (rig.across, rig.detail) = (0.0, 0.5);
+        rig.run(1000);
+        println!("half as sharp as before, {ms} ms: {:.2}", quality(&rig));
+        assert!(quality(&rig) < 0.65, "{ms}: {:.2}", quality(&rig));
+    }
+}
+
+#[test]
+fn a_search_does_not_stand_at_a_blurred_place_while_the_face_is_fast() {
+    for (mm, off) in [(120.0, 1.2), (120.0, -1.2), (188.0, 1.2), (188.0, -1.2)] {
+        let mut rig = Rig::new(mm, 0.0);
+        rig.run(20_000);
+        rig.engine.set_on_air(OnAir::Program);
+        rig.offset = off * rig.width();
+        let (from, blurred) = (rig.lens.get(), rig.away());
+        // The search begins on the wrong side or on the right one, and then the face goes.
+        while (rig.lens.get() - from).abs() < 0.5 * rig.width() {
+            rig.frame();
+            assert!(rig.now < 60_000, "it never searches");
+        }
+        rig.across = 400.0;
+        rig.run(200);
+        for _ in 0..30 {
+            rig.frame();
+            let away = rig.away();
+            assert!(
+                away < blurred + 0.1,
+                "{mm}, {off}: {away:.2} instead of {blurred:.2}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_a_fast_face_shows_before_its_speed_is_known_starts_no_look() {
+    // The speed comes with the next detection, up to 264 ms after the head has gone.
+    let mut moves = 0;
+    for phase in 0..8 {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.engine.set_on_air(OnAir::Preview);
+        rig.run(20_000 + phase * 33);
+        let taken = rig.lens.taken.get();
+        for _ in 0..6 {
+            for (across, detail, ms) in [(0.0, 0.08, 264), (400.0, 0.08, 400), (0.0, 1.0, 2500)] {
+                (rig.across, rig.detail) = (across, detail);
+                rig.run(ms);
+            }
+        }
+        moves += rig.lens.taken.get() - taken;
+    }
+    println!("unknown speed: {moves} moves for 48 heads");
+    assert!(moves < 10, "{moves}");
+}
+
+#[test]
+fn pictures_whose_clock_begins_anew_are_believed() {
+    let repaired = |fast| {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.now = 3_600_000;
+        rig.run(20_000);
+        rig.across = if fast { 400.0 } else { 0.0 };
+        rig.run(300);
+        rig.across = 0.0;
+        rig.now = 1000;
+        rig.read = (rig.mm, 0, None);
+        rig.run(20_000);
+        rig.offset = 1.5 * rig.width();
+        let from = rig.now;
+        while rig.away() > 0.6 {
+            rig.frame();
+            assert!(rig.now < from + 20_000, "never sharp");
+        }
+        rig.now - from
+    };
+    let (still, fast) = (repaired(false), repaired(true));
+    assert!(fast <= still + 300, "{fast} ms instead of {still}");
+}
+
+#[test]
+fn a_fast_moment_does_not_call_a_test_move_back() {
+    let moves = |across| {
+        let mut all = 0;
+        for phase in 0..12 {
+            let mut rig = Rig::new(150.0, 0.0);
+            rig.run(10_000);
+            // So it is not sure any more, and makes test moves.
+            rig.offset = 0.85 * rig.width();
+            rig.run(phase * 66);
+            let taken = rig.lens.taken.get();
+            for _ in 0..8 {
+                rig.across = across;
+                rig.run(200);
+                rig.across = 0.0;
+                rig.run(300);
+            }
+            all += rig.lens.taken.get() - taken;
+        }
+        all
+    };
+    let (still, fast) = (moves(0.0), moves(400.0));
+    println!("test moves: {fast}, standing {still}");
+    assert!(still > 9 && fast <= still + 6, "{fast}, standing {still}");
+}
+
+#[test]
+fn after_a_zoom_a_fast_face_is_not_learnt_from_either() {
+    let mut worst = 0.0_f64;
+    for phase in 0..8 {
+        let mut rig = Rig::new(120.0, 0.0);
+        rig.run(10_000 + phase * 66);
+        rig.across = 400.0;
+        rig.detail = 0.3;
+        rig.zoom_to(180.0, 1500);
+        // Until the end of the zoom is known, and then for as long as the rule holds.
+        rig.run(1300);
+        for _ in 0..40 {
+            rig.frame();
+            worst = worst.max(rig.away());
+        }
+    }
+    println!("fast after a zoom: {worst:.2} away");
+    assert!(worst < 0.5, "{worst:.2}");
 }
 
 #[test]

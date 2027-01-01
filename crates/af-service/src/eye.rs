@@ -390,6 +390,11 @@ impl Eye {
             .then(|| self.who.face(now))
             .flatten()
             .map(|f| (f.width * f.height).sqrt());
+        let across = if config.follow_face {
+            self.who.across(now)
+        } else {
+            0.0
+        };
         let measured = self.measure(picture, region)?;
         Ok(match measured {
             Some((sharpness, brightness)) => Sight::Measured(Frame {
@@ -398,6 +403,7 @@ impl Eye {
                 size,
                 zoom: None,
                 zooming: false,
+                across,
             }),
             None => Sight::no_face(None),
         })
@@ -616,6 +622,7 @@ impl Eye {
                 size: Some((head.width * head.height).sqrt()),
                 zoom: None,
                 zooming: false,
+                across: 0.0,
             })
         }))
     }

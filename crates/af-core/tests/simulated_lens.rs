@@ -86,6 +86,7 @@ impl Rig {
                 .then(|| size_at(subject - START, self.gain) * (1.0 + 0.03 * self.noise())),
             zoom: None,
             zooming: false,
+            across: 0.0,
         };
         if let Some(focus) = self.controller.on_frame(self.now, frame) {
             self.commands.push(focus);
@@ -239,6 +240,7 @@ fn a_broken_measurement_is_ignored() {
             size: Some(if i % 5 == 0 { f64::NAN } else { 190.0 }),
             zoom: None,
             zooming: false,
+            across: 0.0,
         };
         assert_eq!(controller.on_frame(i * 33, frame), None);
     }

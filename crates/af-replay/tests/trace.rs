@@ -47,6 +47,7 @@ fn recording() -> Vec<String> {
                 size: Some(1.3),
                 zoom: Some(150.0),
                 zooming: false,
+                across: 0.0,
             })
         };
         let person = Person {
@@ -103,6 +104,7 @@ fn a_recording_becomes_a_trace_and_plays_over_the_simulated_lens() {
             size: Some(1.3 * step.size),
             zoom: Some(150.0),
             zooming: false,
+            across: 0.0,
         };
         engine.on_frame(1000 + step.ms, Sight::Measured(frame));
     }
