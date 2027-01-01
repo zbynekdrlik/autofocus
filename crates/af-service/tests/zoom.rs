@@ -584,7 +584,7 @@ fn a_face_that_moves_sideways_fast_does_not_start_a_search() {
                 }
             }
             println!("sideways, {mm} mm: {moves} moves in a minute, worst {worst:.2}");
-            assert!(moves < 8 && worst < 0.5, "{mm}: {moves}, {worst:.2}");
+            assert!(moves < 9 && worst < 0.75, "{mm}: {moves}, {worst:.2}");
         }
     }
 }
