@@ -96,6 +96,8 @@ struct Rig {
     /// on 22.12.2026.
     narrow: f64,
     brightness: f64,
+    /// How fast the face goes sideways, in pixels a second.
+    across: f64,
     /// The lens is sharp this far from where it usually is.
     offset: f64,
     /// Turned away: the size is that of the body and wrong by this part.
@@ -165,6 +167,7 @@ impl Rig {
             vanishes: f64::INFINITY,
             narrow: 1.0,
             brightness: 60.0,
+            across: 0.0,
             offset: 0.0,
             back: None,
             late,
@@ -273,6 +276,7 @@ impl Rig {
             size: Some(size),
             zoom: Some(self.read.0),
             zooming: self.read.2.is_some_and(|at| self.now < at + 1200),
+            across: self.across,
         };
         let found = self.away_in_picture() < self.vanishes;
         let sight = if let Some(wrong) = self.back.filter(|_| found) {
@@ -529,6 +533,74 @@ fn a_person_who_comes_nearer_stays_sharp_with_the_canon_of_poprad() {
     let share = f64::from(sharp) / f64::from(all);
     println!("70-200 at 130 mm {share:.3}");
     assert!(share > 0.95, "{share:.3}");
+}
+
+#[test]
+fn a_face_that_moves_sideways_fast_does_not_start_a_search() {
+    // cam5, 31.12.2026, 23:16, at 188 mm: sharp for 16 s, then the head went at 300 to 670 pixels a
+    // second. That took half of the sharpness and more, and the lens searched for 11 s.
+    for mm in [120.0, 188.0] {
+        for mut rig in [
+            Rig::new(mm, 0.0),
+            Rig::on(
+                lens::Lens::Canon70To200,
+                mm,
+                0.0,
+                Config {
+                    lens: lens::Lens::Canon70To200,
+                    ..Config::default()
+                },
+                0,
+            ),
+        ] {
+            rig.run(20_000);
+            let (mut moves, mut worst, mut last) = (0, 0.0_f64, rig.lens.get());
+            for _ in 0..8 {
+                // Speed and detail every 0.3 s from 23:16:53.2, and then 3 s of calm.
+                let fast = [
+                    (110.0, 0.46),
+                    (294.0, 0.25),
+                    (666.0, 0.35),
+                    (209.0, 0.8),
+                    (94.0, 0.7),
+                    (181.0, 0.4),
+                    (576.0, 0.25),
+                    (332.0, 0.22),
+                    (249.0, 0.02),
+                    (462.0, 0.02),
+                    (557.0, 0.02),
+                    (130.0, 0.1),
+                    (260.0, 0.5),
+                    (315.0, 0.8),
+                ];
+                for (across, detail) in fast.into_iter().chain([(20.0, 1.0); 10]) {
+                    (rig.across, rig.detail) = (across, detail);
+                    for _ in 0..9 {
+                        rig.frame();
+                        moves += i32::from(rig.lens.get() != last);
+                        last = rig.lens.get();
+                        worst = worst.max(rig.away());
+                    }
+                }
+            }
+            println!("sideways, {mm} mm: {moves} moves in a minute, worst {worst:.2}");
+            assert!(moves < 8 && worst < 0.5, "{mm}: {moves}, {worst:.2}");
+        }
+    }
+}
+
+#[test]
+fn a_true_blur_is_repaired_also_while_the_face_goes_to_and_fro() {
+    // Never slow: then the speed is no excuse for ever.
+    for mm in [120.0, 188.0] {
+        let mut rig = Rig::new(mm, 0.0);
+        rig.run(20_000);
+        rig.across = 400.0;
+        rig.offset = 1.5 * rig.width();
+        rig.run(12_000);
+        println!("to and fro, {mm} mm: {:.2} away", rig.away());
+        assert!(rig.away() < 0.6, "{mm}: {:.2}", rig.away());
+    }
 }
 
 #[test]

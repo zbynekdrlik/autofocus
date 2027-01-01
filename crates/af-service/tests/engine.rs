@@ -117,6 +117,7 @@ impl Rig {
                 size: self.sizes.then_some(size),
                 zoom: None,
                 zooming: self.zooming,
+                across: 0.0,
             };
             // A face that is too blurred is not found.
             let found = self.face && away.abs() < self.visible;

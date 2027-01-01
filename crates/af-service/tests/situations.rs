@@ -415,6 +415,7 @@ impl Scene {
         );
         // A real face wanders a little, the same in every run.
         let wander = 1.0 + 0.06 * (now as f64 / 700.0).sin();
+        let across = self.who.across(now);
         let measured = |place: &Face| {
             let sharpness = self.at(place).map_or(0.0, |i| {
                 let person = &self.people[i];
@@ -428,6 +429,7 @@ impl Scene {
                 size: Some((place.width * place.height).sqrt() / self.mm),
                 zoom: Some(self.mm),
                 zooming,
+                across,
             }
         };
         let guess = self.who.guess(now);

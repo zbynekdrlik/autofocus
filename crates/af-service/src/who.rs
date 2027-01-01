@@ -1,6 +1,7 @@
 //! Who is followed: the person whose face is known, and their body while the face says nothing. It
 //! knows nothing of pictures or detectors, so that the tests can ask it with any people.
 
+use af_core::across::Across;
 use af_core::body::{Body, Look};
 use af_core::memory::Portrait;
 use af_core::sharpness::Region;
@@ -21,6 +22,7 @@ pub struct Who {
     focal_length: Option<f64>,
     /// A face is seen at the head of the followed body, and nobody knows whether it is theirs.
     doubtful: bool,
+    across: Across,
 }
 
 impl Who {
@@ -32,6 +34,7 @@ impl Who {
             rounds: 0,
             focal_length: None,
             doubtful: false,
+            across: Across::default(),
         }
     }
 
@@ -63,6 +66,7 @@ impl Who {
         if changed {
             self.body.forget();
             (self.turned, self.rounds) = (false, 0);
+            self.across.forget();
         }
         changed
     }
@@ -223,6 +227,17 @@ impl Who {
     /// The followed face, if it was seen lately.
     pub fn face(&self, now: u64) -> Option<Face> {
         self.target.face(now)
+    }
+
+    /// How fast the face goes sideways, in pixels a second. To be asked for every picture.
+    pub fn across(&mut self, now: u64) -> f64 {
+        match self.target.face(now) {
+            Some(face) => self.across.speed(now, face.x),
+            None => {
+                self.across.forget();
+                0.0
+            }
+        }
     }
 
     /// The part of it to measure.

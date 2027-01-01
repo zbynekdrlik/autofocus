@@ -213,6 +213,7 @@ fn follow(walk: &str, seed: u64, world: &World) -> Result {
             size: Some(size(&face) / RECORDED_MM),
             zoom: Some(world.mm),
             zooming: false,
+            across: 0.0,
         };
         if let Some(focus) = controller.on_frame(now, frame) {
             command(focus);
