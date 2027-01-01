@@ -53,6 +53,7 @@ impl Who {
         }
         self.body.chosen();
         self.target.forget_face();
+        self.across.missed();
     }
 
     /// Autofocus was switched off: nobody's face is remembered.
@@ -209,6 +210,7 @@ impl Who {
             // It was somebody else, and so is the body.
             self.body.let_go();
             (self.turned, self.rounds) = (true, 0);
+            self.across.missed();
         }
     }
 

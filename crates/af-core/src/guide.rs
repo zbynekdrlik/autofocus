@@ -641,17 +641,19 @@ impl Smear {
         if across > FAST {
             self.fast = Some(now);
         }
-        let waits = self.hides();
         self.now = self
             .fast
             .is_some_and(|at| now.saturating_sub(at) <= FAST_AFTER_MS);
-        if waits && self.hides() {
-            self.waited += passed.min(200);
-            self.enough = self.waited >= FAST_MAX_MS;
-        } else if !self.hides() {
+        if !self.hides() {
             self.waited = self.waited.saturating_sub(passed);
             self.enough &= self.waited > 0;
         }
+    }
+
+    /// A picture was not believed, so much after the last one.
+    fn wait(&mut self, passed: u64) {
+        self.waited += passed.min(200);
+        self.enough = self.waited >= FAST_MAX_MS;
     }
 
     /// Nothing is to be learnt from this picture.
@@ -1285,6 +1287,11 @@ impl Guide {
             *since = since.map(|since| since + passed);
         }
         self.trying = self.trying.map(|(since, from)| (since + passed, from));
+        if let Some(tried) = &mut self.tried {
+            tried.ended += passed;
+            tried.until += passed;
+        }
+        self.smear.wait(passed);
         if now < self.next_command {
             return None;
         }
@@ -1452,14 +1459,15 @@ impl Guide {
         };
         (self.nothing_since, self.went_back) = (None, false);
         let zoomed = self.zoom.focus();
+        // What the operator asked for does not wait.
+        let asked = matches!(self.asked, Asked::Person | Asked::Whole);
+        if self.smear.hides() && !asked {
+            return self.wait(now, dt as u64);
+        }
         if self.is_as_good_as_it_gets(now, dt, seen) {
             return (now >= self.next_command)
                 .then(|| self.command(now, self.offset + shift + zoomed))
                 .flatten();
-        }
-        // What the operator asked for does not wait.
-        if self.smear.hides() && self.asked == Asked::No {
-            return self.wait(now, dt as u64);
         }
         self.learn(dt.min(200.0), shown - shift - zoomed, seen);
         let rests = self.has_tried(now);
@@ -2134,5 +2142,33 @@ impl Guide {
             let travel = self.cfg.max_travel;
             self.possible(next.clamp(self.anchor - travel - rest, self.anchor + travel - rest))
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_pictures_that_were_not_believed_use_up_the_waiting() {
+        let mut smear = Smear::default();
+        // A search goes on for five seconds, whatever the face does.
+        for i in 0..150 {
+            smear.see(1000 + i * 33, 400.0);
+        }
+        assert!(smear.hides());
+        let mut hidden = 0;
+        for i in 150..235 {
+            smear.see(1000 + i * 33, 400.0);
+            if smear.hides() {
+                smear.wait(33);
+                hidden += 33;
+            }
+        }
+        // And then as long every picture counts.
+        assert!(
+            (FAST_MAX_MS..FAST_MAX_MS + 100).contains(&hidden),
+            "{hidden}"
+        );
     }
 }
