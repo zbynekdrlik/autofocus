@@ -1287,6 +1287,7 @@ impl Guide {
             *since = since.map(|since| since + passed);
         }
         self.trying = self.trying.map(|(since, from)| (since + passed, from));
+        self.brighter = self.brighter.map(|(since, then)| (since + passed, then));
         if let Some(tried) = &mut self.tried {
             tried.ended += passed;
             tried.until += passed;

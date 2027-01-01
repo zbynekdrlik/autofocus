@@ -4,6 +4,8 @@
 /// The usual time is 264 ms (measured on cam5, 31.12.2026).
 const LEAST_MS: u64 = 90;
 const MOST_MS: u64 = 450;
+/// Faster than this it is somebody else. Of 9949 steps in that service the fastest was 1580.
+const FASTEST: f64 = 1800.0;
 
 /// Where the face was found by the last detection, and how fast it came there.
 #[derive(Debug, Default)]
@@ -25,6 +27,7 @@ impl Across {
             Some(took @ LEAST_MS..=MOST_MS) => (x - last.x).abs() * 1000.0 / took as f64,
             _ => 0.0,
         });
+        let speed = if speed > FASTEST { 0.0 } else { speed };
         self.last = Some(Found { at, x, speed });
     }
 
