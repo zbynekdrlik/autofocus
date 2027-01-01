@@ -863,6 +863,7 @@ impl Guide {
         self.stood = None;
         self.proven = None;
         self.measured_at = None;
+        self.smear = Smear::default();
         self.as_good_as_it_gets = None;
         (self.nothing_since, self.went_back) = (None, false);
         self.gap = None;
@@ -1261,21 +1262,16 @@ impl Guide {
             .flatten()
     }
 
-    /// Nothing is learnt from this picture and no time counts. The lens only follows the size, and
-    /// a search measures its place once more afterwards.
+    /// Nothing is learnt from this picture and no time counts. The lens only follows the size. A
+    /// search ends at the sharpest place it has seen, and begins anew if that stays blurred.
     fn wait(&mut self, now: u64, reading: Reading) -> Option<f64> {
         if reading != Reading::Nothing {
             self.measured_at = Some(now);
         }
-        if let Some(look) = self.cut_look() {
-            return self.end_look(now, &look);
-        }
-        if let Some(scan) = &mut self.scan {
-            // Unless the lens is still on its way there.
-            let shown = now.saturating_sub(self.cfg.delay_ms + SCAN_SETTLE_MS);
-            scan.since = scan.since.max(shown);
-            (scan.sum, scan.pictures, scan.dark_since) = (0.0, 0, None);
-            return None;
+        self.cut = false;
+        if let Some(scan) = self.scan.take() {
+            // Nobody knows how long it takes, and a test place is no place to wait at.
+            return self.end_look(now, &scan);
         }
         let passed = self.last.map_or(0, |last| now.saturating_sub(last));
         for since in [
@@ -1289,10 +1285,20 @@ impl Guide {
         }
         self.trying = self.trying.map(|(since, from)| (since + passed, from));
         self.last = Some(now);
-        let target = self.offset + self.shift + self.zoom.focus();
+        // A test move stays where it is: back and out again would be seen twice.
+        let side = self.probe_since.map_or(0.0, |since| self.side(now, since));
+        let target = self.offset + self.shift + self.zoom.focus() + side;
         (now >= self.next_command)
             .then(|| self.command(now, target))
             .flatten()
+    }
+
+    /// How far a test move that began at `since` is beside the place now: one side, the other side,
+    /// and again.
+    fn side(&self, now: u64, since: u64) -> f64 {
+        let even = (now.saturating_sub(since) / PROBE_MS).is_multiple_of(2);
+        let way = self.cfg.probe * self.zoom.width();
+        if even { way } else { -way }
     }
 
     fn take(&mut self, now: u64, frame: Frame) -> Option<f64> {
@@ -1558,13 +1564,7 @@ impl Guide {
         // Turned away or lost, a test move says little and only makes the picture jump.
         if tries && !self.lost {
             let since = *self.probe_since.get_or_insert(now);
-            // One side, the other side, and again.
-            let side = if (now.saturating_sub(since) / PROBE_MS).is_multiple_of(2) {
-                1.0
-            } else {
-                -1.0
-            };
-            target += side * self.cfg.probe * self.zoom.width();
+            target += self.side(now, since);
         } else {
             self.probe_since = None;
         }
