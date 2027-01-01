@@ -622,14 +622,12 @@ struct Content {
     measured: bool,
 }
 
-/// Whether the face goes sideways so fast, or did just now, that its sharpness says nothing about
-/// the lens.
+/// A face that goes sideways fast, or did just now: its sharpness says nothing about the lens.
 #[derive(Debug, Clone, Default)]
 struct Smear {
-    /// The last picture tells nothing.
     now: bool,
     /// The last picture, and the last one with a fast face.
-    judged: u64,
+    seen: u64,
     fast: Option<u64>,
     /// So long pictures were not believed, less the time in which they were.
     waited: u64,
@@ -638,22 +636,27 @@ struct Smear {
 }
 
 impl Smear {
-    fn hides(&mut self, now: u64, across: f64, may_wait: bool) -> bool {
-        let passed = now.saturating_sub(std::mem::replace(&mut self.judged, now));
+    fn see(&mut self, now: u64, across: f64) {
+        let passed = now.saturating_sub(std::mem::replace(&mut self.seen, now));
         if across > FAST {
             self.fast = Some(now);
         }
-        let lately = |at| now.saturating_sub(at) <= FAST_AFTER_MS;
-        self.now = may_wait && !self.enough && self.fast.is_some_and(lately);
-        if self.now {
-            // What was before the first picture did not wait.
-            self.waited += passed.min(100);
+        let waits = self.hides();
+        self.now = self
+            .fast
+            .is_some_and(|at| now.saturating_sub(at) <= FAST_AFTER_MS);
+        if waits && self.hides() {
+            self.waited += passed.min(200);
             self.enough = self.waited >= FAST_MAX_MS;
-        } else {
+        } else if !self.hides() {
             self.waited = self.waited.saturating_sub(passed);
             self.enough &= self.waited > 0;
         }
-        self.now
+    }
+
+    /// Nothing is to be learnt from this picture.
+    fn hides(&self) -> bool {
+        self.now && !self.enough
     }
 }
 
@@ -1262,37 +1265,6 @@ impl Guide {
             .flatten()
     }
 
-    /// Nothing is learnt from this picture and no time counts. The lens only follows the size. A
-    /// search ends at the sharpest place it has seen, and begins anew if that stays blurred.
-    fn wait(&mut self, now: u64, reading: Reading) -> Option<f64> {
-        if reading != Reading::Nothing {
-            self.measured_at = Some(now);
-        }
-        self.cut = false;
-        if let Some(scan) = self.scan.take() {
-            // Nobody knows how long it takes, and a test place is no place to wait at.
-            return self.end_look(now, &scan);
-        }
-        let passed = self.last.map_or(0, |last| now.saturating_sub(last));
-        for since in [
-            &mut self.lost_since,
-            &mut self.soft_since,
-            &mut self.nothing_since,
-            &mut self.calm_since,
-            &mut self.probe_since,
-        ] {
-            *since = since.map(|since| since + passed);
-        }
-        self.trying = self.trying.map(|(since, from)| (since + passed, from));
-        self.last = Some(now);
-        // A test move stays where it is: back and out again would be seen twice.
-        let side = self.probe_since.map_or(0.0, |since| self.side(now, since));
-        let target = self.offset + self.shift + self.zoom.focus() + side;
-        (now >= self.next_command)
-            .then(|| self.command(now, target))
-            .flatten()
-    }
-
     /// How far a test move that began at `since` is beside the place now: one side, the other side,
     /// and again.
     fn side(&self, now: u64, since: u64) -> f64 {
@@ -1301,12 +1273,31 @@ impl Guide {
         if even { way } else { -way }
     }
 
+    /// Nothing is learnt from this picture, and the time since the last one does not count. The
+    /// lens follows the size, and a test move stays where it is.
+    fn wait(&mut self, now: u64, passed: u64) -> Option<f64> {
+        for since in [
+            &mut self.lost_since,
+            &mut self.soft_since,
+            &mut self.calm_since,
+            &mut self.probe_since,
+        ] {
+            *since = since.map(|since| since + passed);
+        }
+        self.trying = self.trying.map(|(since, from)| (since + passed, from));
+        if now < self.next_command {
+            return None;
+        }
+        let side = self.probe_since.map_or(0.0, |since| self.side(now, since));
+        self.command(now, self.offset + self.shift + self.zoom.focus() + side)
+    }
+
     fn take(&mut self, now: u64, frame: Frame) -> Option<f64> {
         if !self.on || !frame.sharpness.is_finite() {
             return None;
         }
         self.expire(now);
-        self.smear.now = false;
+        self.smear.see(now, frame.across);
         let size = frame.size.filter(|s| s.is_finite() && *s > 0.0);
         if size.is_some() {
             if frame.zooming {
@@ -1403,16 +1394,9 @@ impl Guide {
                 self.now_seen = seen;
             }
         }
+        let nobody_at = self.blind.take().and_then(|blind| blind.from);
         self.met = true;
         (self.had_face, self.face_at) = (true, now);
-        // The first look at somebody, a search the operator asked for and the focus they chose have
-        // their own rules.
-        let asked = self.scan.as_ref().is_some_and(|s| s.first || s.whole);
-        let may_wait = !self.back && !self.stranger && !asked && self.content.is_none();
-        if self.smear.hides(now, frame.across, may_wait) {
-            return self.wait(now, reading);
-        }
-        let nobody_at = self.blind.take().and_then(|blind| blind.from);
         while self.lens.len() > 1 && self.lens[1].0 + self.cfg.delay_ms <= now {
             self.lens.pop_front();
         }
@@ -1472,6 +1456,10 @@ impl Guide {
             return (now >= self.next_command)
                 .then(|| self.command(now, self.offset + shift + zoomed))
                 .flatten();
+        }
+        // What the operator asked for does not wait.
+        if self.smear.hides() && self.asked == Asked::No {
+            return self.wait(now, dt as u64);
         }
         self.learn(dt.min(200.0), shown - shift - zoomed, seen);
         let rests = self.has_tried(now);

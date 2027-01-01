@@ -66,6 +66,7 @@ impl Who {
         if changed {
             self.body.forget();
             (self.turned, self.rounds) = (false, 0);
+            self.across.missed();
         }
         changed
     }
@@ -116,9 +117,9 @@ impl Who {
             }
             None => self.rounds = 0,
         }
-        let found = self.target.face(now).filter(|_| !self.turned);
-        match self.target.held().zip(found) {
-            Some((who, face)) => self.across.found(now, who, face.x),
+        // Also with a new number: the target gives one to a face that has made a big step.
+        match self.target.face(now).filter(|_| !self.turned) {
+            Some(face) => self.across.found(now, face.x),
             None => self.across.missed(),
         }
         Ok(untied)

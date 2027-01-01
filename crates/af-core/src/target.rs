@@ -927,11 +927,6 @@ impl Target {
         self.held.is_some()
     }
 
-    /// The number of the face that is followed.
-    pub fn held(&self) -> Option<u32> {
-        self.held
-    }
-
     /// Whether the followed face was found by the last detection.
     pub fn is_found(&self) -> bool {
         self.followed.is_some()
