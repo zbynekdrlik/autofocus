@@ -682,6 +682,103 @@ fn a_smeared_face_does_not_teach_the_panel_what_is_sharp() {
 }
 
 #[test]
+fn a_search_does_not_stand_at_a_blurred_place_while_the_face_is_fast() {
+    for (mm, off) in [(120.0, 1.2), (120.0, -1.2), (188.0, 1.2), (188.0, -1.2)] {
+        let mut rig = Rig::new(mm, 0.0);
+        rig.run(20_000);
+        rig.engine.set_on_air(OnAir::Program);
+        rig.offset = off * rig.width();
+        let (from, blurred) = (rig.lens.get(), rig.away());
+        // The search begins on the wrong side or on the right one, and then the face goes.
+        while (rig.lens.get() - from).abs() < 0.5 * rig.width() {
+            rig.frame();
+            assert!(rig.now < 60_000, "it never searches");
+        }
+        rig.across = 400.0;
+        rig.run(200);
+        for _ in 0..30 {
+            rig.frame();
+            let away = rig.away();
+            assert!(
+                away < blurred + 0.1,
+                "{mm}, {off}: {away:.2} instead of {blurred:.2}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_a_fast_face_shows_before_its_speed_is_known_starts_no_look() {
+    // The speed comes with the next detection, up to 264 ms after the head has gone.
+    let mut moves = 0;
+    for phase in 0..8 {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.engine.set_on_air(OnAir::Preview);
+        rig.run(20_000 + phase * 33);
+        let taken = rig.lens.taken.get();
+        for _ in 0..6 {
+            for (across, detail, ms) in [(0.0, 0.08, 264), (400.0, 0.08, 400), (0.0, 1.0, 2500)] {
+                (rig.across, rig.detail) = (across, detail);
+                rig.run(ms);
+            }
+        }
+        moves += rig.lens.taken.get() - taken;
+    }
+    println!("unknown speed: {moves} moves for 48 heads");
+    assert!(moves < 10, "{moves}");
+}
+
+#[test]
+fn pictures_whose_clock_begins_anew_are_believed() {
+    let repaired = |fast| {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.now = 3_600_000;
+        rig.run(20_000);
+        rig.across = if fast { 400.0 } else { 0.0 };
+        rig.run(300);
+        rig.across = 0.0;
+        rig.now = 1000;
+        rig.read = (rig.mm, 0, None);
+        rig.run(20_000);
+        rig.offset = 1.5 * rig.width();
+        let from = rig.now;
+        while rig.away() > 0.6 {
+            rig.frame();
+            assert!(rig.now < from + 20_000, "never sharp");
+        }
+        rig.now - from
+    };
+    let (still, fast) = (repaired(false), repaired(true));
+    assert!(fast <= still + 300, "{fast} ms instead of {still}");
+}
+
+#[test]
+fn a_fast_moment_does_not_call_a_test_move_back() {
+    let moves = |across| {
+        let mut all = 0;
+        for phase in 0..12 {
+            let mut rig = Rig::new(150.0, 0.0);
+            rig.run(10_000);
+            // So it is not sure any more, and makes test moves.
+            rig.offset = 0.85 * rig.width();
+            rig.run(phase * 66);
+            let taken = rig.lens.taken.get();
+            for _ in 0..8 {
+                rig.across = across;
+                rig.run(200);
+                rig.across = 0.0;
+                rig.run(300);
+            }
+            all += rig.lens.taken.get() - taken;
+        }
+        all
+    };
+    let (still, fast) = (moves(0.0), moves(400.0));
+    println!("test moves: {fast}, standing {still}");
+    assert!(still > 9 && fast <= still + 6, "{fast}, standing {still}");
+}
+
+#[test]
 fn the_jitter_of_the_size_does_not_move_the_long_canon() {
     // Somebody stands still, and the detector sees them 2.5 % bigger or smaller every 130 ms.
     let config = Config {
