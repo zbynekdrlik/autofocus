@@ -84,7 +84,9 @@ mod tests {
         assert_eq!(across.speed(2056), 0.0, "not seen before");
         across.found(2320, 1832.0);
         assert!((across.speed(2400) - 500.0).abs() < 1.0);
-        assert_eq!(across.speed(2800), 0.0, "too long ago");
+        across.found(2584, 2432.0);
+        assert_eq!(across.speed(2584), 0.0, "somebody else, 600 pixels away");
+        assert_eq!(across.speed(3050), 0.0, "too long ago");
         assert_eq!(across.speed(500), 0.0, "the clock went back");
         across.found(600, 400.0);
         assert_eq!(across.speed(600), 0.0);
