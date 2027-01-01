@@ -604,6 +604,77 @@ fn a_true_blur_is_repaired_also_while_the_face_goes_to_and_fro() {
 }
 
 #[test]
+fn a_true_blur_is_repaired_while_fast_and_slow_moments_change() {
+    // Every slow moment is too short to be sure of a blur, so the fast ones must not put it off
+    // for ever.
+    for mm in [120.0, 188.0] {
+        let mut rig = Rig::new(mm, 0.0);
+        rig.run(20_000);
+        rig.offset = 1.5 * rig.width();
+        for _ in 0..6 {
+            for (across, ms) in [(400.0, 1000), (20.0, 400)] {
+                rig.across = across;
+                rig.run(ms);
+            }
+        }
+        println!("fast and slow, {mm} mm: {:.2} away", rig.away());
+        assert!(rig.away() < 0.6, "{mm}: {:.2}", rig.away());
+    }
+}
+
+#[test]
+fn a_look_beside_ends_when_the_camera_goes_on_air_also_with_a_fast_face() {
+    let mut rig = soft(OnAir::Preview, 0.7);
+    let from = rig.lens.get();
+    while (rig.lens.get() - from).abs() < 0.5 * rig.width() {
+        rig.frame();
+        assert!(rig.now < 30_000, "it never looks");
+    }
+    rig.across = 400.0;
+    rig.run(66);
+    rig.engine.set_on_air(OnAir::Program);
+    rig.run(200);
+    for _ in 0..30 {
+        rig.frame();
+        assert!(rig.away() < 0.5, "{:.2} away", rig.away());
+    }
+}
+
+#[test]
+fn the_first_look_at_another_person_does_not_wait_for_a_fast_face() {
+    let sharp_after = |across| {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.run(10_000);
+        rig.offset = 1.5 * rig.width();
+        rig.engine.another_person();
+        rig.frame();
+        rig.across = across;
+        let from = rig.now;
+        while rig.away() > 0.5 || rig.engine.report().activity != af_api::Activity::Holding {
+            rig.frame();
+            assert!(rig.now < from + 10_000, "never sharp at {across}");
+        }
+        rig.now - from
+    };
+    let (still, fast) = (sharp_after(0.0), sharp_after(400.0));
+    assert!(fast <= still + 100, "{fast} ms, standing {still} ms");
+}
+
+#[test]
+fn a_smeared_face_does_not_teach_the_panel_what_is_sharp() {
+    let mut rig = Rig::new(150.0, 0.0);
+    rig.run(20_000);
+    let quality = |rig: &Rig| rig.engine.report().quality.unwrap();
+    assert!(quality(&rig) > 0.95);
+    (rig.across, rig.detail) = (400.0, 0.25);
+    rig.run(1400);
+    (rig.across, rig.detail) = (0.0, 0.5);
+    rig.run(1000);
+    println!("half as sharp as before: {:.2}", quality(&rig));
+    assert!(quality(&rig) < 0.65, "{:.2}", quality(&rig));
+}
+
+#[test]
 fn the_jitter_of_the_size_does_not_move_the_long_canon() {
     // Somebody stands still, and the detector sees them 2.5 % bigger or smaller every 130 ms.
     let config = Config {
