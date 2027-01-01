@@ -89,6 +89,13 @@ const PATIENCE_MAX_MS: u64 = 16_000;
 const PATIENCE_BACK_MS: u64 = 2000;
 /// So long nothing was measured, and the lens goes back once to where it was sharp last.
 const NOTHING_MS: u64 = 2000;
+/// A face that goes sideways faster than this, in pixels a second, is smeared: with the lens in
+/// place it has 0.85 of its sharpness at 250, and at 400 often less than half (cam5, 31.12.2026).
+const FAST: f64 = 250.0;
+/// The speed is told a little late, so what follows is not believed either.
+const FAST_AFTER_MS: u64 = 300;
+/// Somebody who never stands still must get sharp too.
+const FAST_MAX_MS: u64 = 1500;
 /// The permission for a whole search is worth nothing any more after this time: nobody remembers
 /// having asked. A tour without a face takes up to 8 s with its wait.
 const ASKED_MS: u64 = 20_000;
@@ -542,6 +549,8 @@ pub struct Guide {
     moved_on: bool,
     /// Searches in vain, in a row.
     in_vain: u32,
+    /// Since when the face goes sideways fast, and when it did last.
+    fast: Option<(u64, u64)>,
     /// The permission for one whole search. Nothing else lets the lens go far.
     asked: Asked,
     asked_at: Option<u64>,
@@ -648,6 +657,7 @@ impl Guide {
             face_offset: 0.0,
             moved_on: false,
             in_vain: 0,
+            fast: None,
             asked: Asked::No,
             asked_at: None,
             measured_at: None,
@@ -1215,6 +1225,50 @@ impl Guide {
             .flatten()
     }
 
+    /// The face goes sideways so fast, or did just now, that its sharpness says nothing about the
+    /// lens.
+    fn is_smeared(&mut self, now: u64, across: f64) -> bool {
+        let before = self
+            .fast
+            .filter(|(_, last)| now.saturating_sub(*last) <= FAST_AFTER_MS);
+        self.fast = if across > FAST {
+            Some((before.map_or(now, |(since, _)| since), now))
+        } else {
+            before
+        };
+        // A first look and the focus of the operator have their own rules.
+        let steers = !self.back && !self.stranger && self.content.is_none();
+        steers
+            && self
+                .fast
+                .is_some_and(|(since, _)| now.saturating_sub(since) < FAST_MAX_MS)
+    }
+
+    /// Nothing is learnt from this picture and no time counts. The lens only follows the size, and
+    /// a search measures its place once more afterwards.
+    fn wait(&mut self, now: u64) -> Option<f64> {
+        if let Some(scan) = &mut self.scan {
+            // Unless the lens is still on its way there.
+            let shown = now.saturating_sub(self.cfg.delay_ms + SCAN_SETTLE_MS);
+            scan.since = scan.since.max(shown);
+            (scan.sum, scan.pictures) = (0.0, 0);
+            return None;
+        }
+        let passed = self.last.map_or(0, |last| now.saturating_sub(last));
+        for since in [
+            &mut self.lost_since,
+            &mut self.soft_since,
+            &mut self.nothing_since,
+        ] {
+            *since = since.map(|since| since + passed);
+        }
+        self.last = Some(now);
+        let target = self.offset + self.shift + self.zoom.focus();
+        (now >= self.next_command)
+            .then(|| self.command(now, target))
+            .flatten()
+    }
+
     fn take(&mut self, now: u64, frame: Frame) -> Option<f64> {
         if !self.on || !frame.sharpness.is_finite() {
             return None;
@@ -1316,9 +1370,12 @@ impl Guide {
                 self.now_seen = seen;
             }
         }
-        let nobody_at = self.blind.take().and_then(|blind| blind.from);
         self.met = true;
         (self.had_face, self.face_at) = (true, now);
+        if self.is_smeared(now, frame.across) {
+            return self.wait(now);
+        }
+        let nobody_at = self.blind.take().and_then(|blind| blind.from);
         while self.lens.len() > 1 && self.lens[1].0 + self.cfg.delay_ms <= now {
             self.lens.pop_front();
         }
