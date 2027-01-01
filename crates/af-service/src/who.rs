@@ -66,7 +66,6 @@ impl Who {
         if changed {
             self.body.forget();
             (self.turned, self.rounds) = (false, 0);
-            self.across.forget();
         }
         changed
     }
@@ -116,6 +115,11 @@ impl Who {
                 self.rounds -= 1;
             }
             None => self.rounds = 0,
+        }
+        let found = self.target.face(now).filter(|_| !self.turned);
+        match self.target.held().zip(found) {
+            Some((who, face)) => self.across.found(now, who, face.x),
+            None => self.across.missed(),
         }
         Ok(untied)
     }
@@ -229,15 +233,9 @@ impl Who {
         self.target.face(now)
     }
 
-    /// How fast the face goes sideways, in pixels a second. To be asked for every picture.
-    pub fn across(&mut self, now: u64) -> f64 {
-        match self.target.face(now) {
-            Some(face) => self.across.speed(now, face.x),
-            None => {
-                self.across.forget();
-                0.0
-            }
-        }
+    /// How fast the face goes sideways, in pixels a second.
+    pub fn across(&self, now: u64) -> f64 {
+        self.across.speed(now)
     }
 
     /// The part of it to measure.

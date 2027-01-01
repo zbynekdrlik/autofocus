@@ -93,8 +93,9 @@ const NOTHING_MS: u64 = 2000;
 /// place it has 0.85 of its sharpness at 250, and at 400 often less than half (cam5, 31.12.2026).
 const FAST: f64 = 250.0;
 /// The speed is told a little late, so what follows is not believed either.
-const FAST_AFTER_MS: u64 = 300;
-/// Somebody who never stands still must get sharp too.
+const FAST_AFTER_MS: u64 = 150;
+/// Somebody who never stands still must get sharp too: after so much waiting, every picture is
+/// believed for as long.
 const FAST_MAX_MS: u64 = 1500;
 /// The permission for a whole search is worth nothing any more after this time: nobody remembers
 /// having asked. A tour without a face takes up to 8 s with its wait.
@@ -549,8 +550,7 @@ pub struct Guide {
     moved_on: bool,
     /// Searches in vain, in a row.
     in_vain: u32,
-    /// Since when the face goes sideways fast, and when it did last.
-    fast: Option<(u64, u64)>,
+    smear: Smear,
     /// The permission for one whole search. Nothing else lets the lens go far.
     asked: Asked,
     asked_at: Option<u64>,
@@ -622,6 +622,41 @@ struct Content {
     measured: bool,
 }
 
+/// Whether the face goes sideways so fast, or did just now, that its sharpness says nothing about
+/// the lens.
+#[derive(Debug, Clone, Default)]
+struct Smear {
+    /// The last picture tells nothing.
+    now: bool,
+    /// The last picture, and the last one with a fast face.
+    judged: u64,
+    fast: Option<u64>,
+    /// So long pictures were not believed, less the time in which they were.
+    waited: u64,
+    /// Until that is made up for, every picture is believed.
+    enough: bool,
+}
+
+impl Smear {
+    fn hides(&mut self, now: u64, across: f64, may_wait: bool) -> bool {
+        let passed = now.saturating_sub(std::mem::replace(&mut self.judged, now));
+        if across > FAST {
+            self.fast = Some(now);
+        }
+        let lately = |at| now.saturating_sub(at) <= FAST_AFTER_MS;
+        self.now = may_wait && !self.enough && self.fast.is_some_and(lately);
+        if self.now {
+            // What was before the first picture did not wait.
+            self.waited += passed.min(100);
+            self.enough = self.waited >= FAST_MAX_MS;
+        } else {
+            self.waited = self.waited.saturating_sub(passed);
+            self.enough &= self.waited > 0;
+        }
+        self.now
+    }
+}
+
 impl Guide {
     pub fn new(cfg: Config) -> Self {
         Self {
@@ -657,7 +692,7 @@ impl Guide {
             face_offset: 0.0,
             moved_on: false,
             in_vain: 0,
-            fast: None,
+            smear: Smear::default(),
             asked: Asked::No,
             asked_at: None,
             measured_at: None,
@@ -1032,6 +1067,7 @@ impl Guide {
     /// Sure of a focus that it found by itself, not one that the operator chose.
     pub fn sure(&self) -> bool {
         self.on
+            && !self.smear.now
             && !self.unsure
             && self.nothing_since.is_none()
             && !self.zoomed
@@ -1225,33 +1261,20 @@ impl Guide {
             .flatten()
     }
 
-    /// The face goes sideways so fast, or did just now, that its sharpness says nothing about the
-    /// lens.
-    fn is_smeared(&mut self, now: u64, across: f64) -> bool {
-        let before = self
-            .fast
-            .filter(|(_, last)| now.saturating_sub(*last) <= FAST_AFTER_MS);
-        self.fast = if across > FAST {
-            Some((before.map_or(now, |(since, _)| since), now))
-        } else {
-            before
-        };
-        // A first look and the focus of the operator have their own rules.
-        let steers = !self.back && !self.stranger && self.content.is_none();
-        steers
-            && self
-                .fast
-                .is_some_and(|(since, _)| now.saturating_sub(since) < FAST_MAX_MS)
-    }
-
     /// Nothing is learnt from this picture and no time counts. The lens only follows the size, and
     /// a search measures its place once more afterwards.
-    fn wait(&mut self, now: u64) -> Option<f64> {
+    fn wait(&mut self, now: u64, reading: Reading) -> Option<f64> {
+        if reading != Reading::Nothing {
+            self.measured_at = Some(now);
+        }
+        if let Some(look) = self.cut_look() {
+            return self.end_look(now, &look);
+        }
         if let Some(scan) = &mut self.scan {
             // Unless the lens is still on its way there.
             let shown = now.saturating_sub(self.cfg.delay_ms + SCAN_SETTLE_MS);
             scan.since = scan.since.max(shown);
-            (scan.sum, scan.pictures) = (0.0, 0);
+            (scan.sum, scan.pictures, scan.dark_since) = (0.0, 0, None);
             return None;
         }
         let passed = self.last.map_or(0, |last| now.saturating_sub(last));
@@ -1259,9 +1282,12 @@ impl Guide {
             &mut self.lost_since,
             &mut self.soft_since,
             &mut self.nothing_since,
+            &mut self.calm_since,
+            &mut self.probe_since,
         ] {
             *since = since.map(|since| since + passed);
         }
+        self.trying = self.trying.map(|(since, from)| (since + passed, from));
         self.last = Some(now);
         let target = self.offset + self.shift + self.zoom.focus();
         (now >= self.next_command)
@@ -1274,6 +1300,7 @@ impl Guide {
             return None;
         }
         self.expire(now);
+        self.smear.now = false;
         let size = frame.size.filter(|s| s.is_finite() && *s > 0.0);
         if size.is_some() {
             if frame.zooming {
@@ -1372,8 +1399,12 @@ impl Guide {
         }
         self.met = true;
         (self.had_face, self.face_at) = (true, now);
-        if self.is_smeared(now, frame.across) {
-            return self.wait(now);
+        // The first look at somebody, a search the operator asked for and the focus they chose have
+        // their own rules.
+        let asked = self.scan.as_ref().is_some_and(|s| s.first || s.whole);
+        let may_wait = !self.back && !self.stranger && !asked && self.content.is_none();
+        if self.smear.hides(now, frame.across, may_wait) {
+            return self.wait(now, reading);
         }
         let nobody_at = self.blind.take().and_then(|blind| blind.from);
         while self.lens.len() > 1 && self.lens[1].0 + self.cfg.delay_ms <= now {

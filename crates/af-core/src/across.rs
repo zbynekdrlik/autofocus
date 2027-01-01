@@ -1,40 +1,46 @@
 //! How fast a face goes sideways in the picture.
 
-use std::collections::VecDeque;
+/// Two detections closer together tell the jitter, and farther apart one was missed between them.
+/// The usual time is 264 ms (measured on cam5, 31.12.2026).
+const LEAST_MS: u64 = 90;
+const MOST_MS: u64 = 450;
 
-/// Over so much time. The detector tells a new place only every 130 ms or so.
-const OVER_MS: u64 = 300;
-/// A shorter way says nothing.
-const LEAST_MS: u64 = 100;
-
-/// Where the face was lately.
+/// Where the face was found by the last detection, and how fast it came there.
 #[derive(Debug, Default)]
 pub struct Across {
-    places: VecDeque<(u64, f64)>,
+    last: Option<Found>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Found {
+    at: u64,
+    who: u32,
+    x: f64,
+    speed: f64,
 }
 
 impl Across {
-    /// The face is at `x` now. Returns its speed in pixels a second, 0 while nobody can tell.
-    pub fn speed(&mut self, now: u64, x: f64) -> f64 {
-        if self.places.back().is_some_and(|last| now < last.0) {
-            // The clock went back.
-            self.forget();
-        }
-        self.places.push_back((now, x));
-        while self.places.front().is_some_and(|p| p.0 + OVER_MS < now) {
-            self.places.pop_front();
-        }
-        let (since, from) = self.places[0];
-        let took = now - since;
-        if took < LEAST_MS {
-            return 0.0;
-        }
-        (x - from).abs() * 1000.0 / took as f64
+    /// A detection has found the face of `who` at `x`.
+    pub fn found(&mut self, at: u64, who: u32, x: f64) {
+        let speed = self
+            .last
+            .filter(|last| last.who == who)
+            .map_or(0.0, |last| match at.checked_sub(last.at) {
+                Some(took @ LEAST_MS..=MOST_MS) => (x - last.x).abs() * 1000.0 / took as f64,
+                _ => 0.0,
+            });
+        self.last = Some(Found { at, who, x, speed });
     }
 
-    /// It is another face, or none.
-    pub fn forget(&mut self) {
-        self.places.clear();
+    /// A detection has not found it.
+    pub fn missed(&mut self) {
+        self.last = None;
+    }
+
+    /// Its speed in pixels a second, 0 while nobody can tell.
+    pub fn speed(&self, now: u64) -> f64 {
+        let fresh = |last: &Found| now.checked_sub(last.at).is_some_and(|age| age <= MOST_MS);
+        self.last.filter(fresh).map_or(0.0, |last| last.speed)
     }
 }
 
@@ -42,31 +48,48 @@ impl Across {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_speed_is_that_of_the_last_moment() {
+    /// The speeds told for every picture, of a face that goes at `speed` and is found every 264 ms.
+    fn told(speed: f64) -> Vec<f64> {
         let mut across = Across::default();
-        let mut speeds = Vec::new();
-        for i in 0..60_u64 {
-            let now = 1000 + i * 33;
-            // It stands for a second and then goes to the left, seen anew every fourth picture.
-            let way = (i / 4 * 4 * 33).saturating_sub(1000) as f64;
-            speeds.push(across.speed(now, 900.0 - 0.4 * way));
-        }
-        assert!(speeds[..30].iter().all(|&v| v == 0.0), "{speeds:?}");
-        let end = &speeds[45..];
-        assert!(end.iter().all(|v| (250.0..600.0).contains(v)), "{speeds:?}");
+        (0..60_u64)
+            .map(|i| {
+                let now = 1000 + i * 33;
+                if i % 8 == 0 {
+                    across.found(now, 1, 400.0 + speed * (now - 1000) as f64 / 1000.0);
+                }
+                across.speed(now)
+            })
+            .collect()
     }
 
     #[test]
-    fn another_face_elsewhere_is_no_movement() {
-        let mut across = Across::default();
-        for i in 0..10 {
-            across.speed(1000 + i * 33, 400.0);
+    fn the_speed_is_right_in_every_picture_between_two_detections() {
+        for speed in [0.0, 150.0, -240.0, 400.0] {
+            let told = told(speed);
+            assert!(told[..8].iter().all(|&v| v == 0.0), "{told:?}");
+            assert!(
+                told[8..].iter().all(|v| (v - speed.abs()).abs() < 1.0),
+                "{speed}: {told:?}"
+            );
         }
-        across.forget();
-        assert_eq!(across.speed(1330, 1400.0), 0.0);
-        // Nor is one that was away for a while, or a clock that went back.
-        assert_eq!(across.speed(2330, 400.0), 0.0);
-        assert_eq!(across.speed(500, 1400.0), 0.0);
+    }
+
+    #[test]
+    fn a_jump_to_another_face_or_after_a_gap_is_no_movement() {
+        let mut across = Across::default();
+        across.found(1000, 1, 400.0);
+        across.found(1264, 2, 1400.0);
+        assert_eq!(across.speed(1264), 0.0, "another one");
+        across.found(1792, 2, 1500.0);
+        assert_eq!(across.speed(1792), 0.0, "one detection was missed");
+        across.missed();
+        across.found(2056, 2, 1700.0);
+        assert_eq!(across.speed(2056), 0.0, "not seen before");
+        across.found(2320, 2, 1832.0);
+        assert!((across.speed(2400) - 500.0).abs() < 1.0);
+        assert_eq!(across.speed(2800), 0.0, "too long ago");
+        assert_eq!(across.speed(500), 0.0, "the clock went back");
+        across.found(600, 2, 400.0);
+        assert_eq!(across.speed(600), 0.0);
     }
 }
