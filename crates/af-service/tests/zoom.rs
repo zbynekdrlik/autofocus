@@ -539,7 +539,7 @@ fn a_person_who_comes_nearer_stays_sharp_with_the_canon_of_poprad() {
 fn a_face_that_moves_sideways_fast_does_not_start_a_search() {
     // cam5, 31.12.2026, 23:16, at 188 mm: sharp for 16 s, then the head went at 300 to 670 pixels a
     // second. That took half of the sharpness and more, and the lens searched for 11 s.
-    let mut all = 0;
+    let (mut all, mut blurred, mut pictures) = (0, 0, 0);
     for mm in [120.0, 188.0] {
         for mut rig in [
             Rig::new(mm, 0.0),
@@ -581,15 +581,18 @@ fn a_face_that_moves_sideways_fast_does_not_start_a_search() {
                         moves += i32::from(rig.lens.get() != last);
                         last = rig.lens.get();
                         worst = worst.max(rig.away());
+                        pictures += 1;
+                        blurred += i32::from(rig.away() > 0.5);
                     }
                 }
             }
             println!("sideways, {mm} mm: {moves} moves in a minute, worst {worst:.2}");
-            assert!(worst < 0.75, "{mm}: {worst:.2}");
             all += moves;
         }
     }
-    // 70 when the speed was not known. Slow soft pictures still move the lens.
+    println!("sideways, {blurred} of {pictures} pictures more than half a width away");
+    // Without the rule 70 moves and 199 pictures. Slow soft pictures still move the lens.
+    assert!(blurred < 50, "{blurred} of {pictures}");
     assert!(all < 40, "{all} moves in four minutes");
 }
 
