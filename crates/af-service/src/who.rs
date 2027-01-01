@@ -291,4 +291,23 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn switched_on_before_somebody_else_nobody_has_moved() {
+        let mut who = Who::new(1920, 1080);
+        let face = |x| Face {
+            x,
+            y: 400.0,
+            width: 150.0,
+            height: 195.0,
+        };
+        let found = |who: &mut Who, now, x| {
+            who.found::<()>(now, &[face(x)], (x, 400.0), || Ok(Vec::new()))
+                .unwrap();
+        };
+        found(&mut who, 1000, 400.0);
+        who.switched_on(1100);
+        found(&mut who, 1264, 500.0);
+        assert_eq!(who.across(1264), 0.0);
+    }
 }

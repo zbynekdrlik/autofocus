@@ -782,6 +782,26 @@ fn a_fast_moment_does_not_call_a_test_move_back() {
 }
 
 #[test]
+fn after_a_zoom_a_fast_face_is_not_learnt_from_either() {
+    let mut worst = 0.0_f64;
+    for phase in 0..8 {
+        let mut rig = Rig::new(120.0, 0.0);
+        rig.run(10_000 + phase * 66);
+        rig.across = 400.0;
+        rig.detail = 0.3;
+        rig.zoom_to(180.0, 1500);
+        // Until the end of the zoom is known, and then for as long as the rule holds.
+        rig.run(1300);
+        for _ in 0..40 {
+            rig.frame();
+            worst = worst.max(rig.away());
+        }
+    }
+    println!("fast after a zoom: {worst:.2} away");
+    assert!(worst < 0.5, "{worst:.2}");
+}
+
+#[test]
 fn the_jitter_of_the_size_does_not_move_the_long_canon() {
     // Somebody stands still, and the detector sees them 2.5 % bigger or smaller every 130 ms.
     let config = Config {
