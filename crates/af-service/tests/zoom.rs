@@ -596,14 +596,14 @@ fn a_face_that_moves_sideways_fast_does_not_start_a_search() {
 #[test]
 fn a_true_blur_is_repaired_also_while_the_face_goes_to_and_fro() {
     // Never slow: then the speed is no excuse for ever.
-    for mm in [120.0, 188.0] {
+    for (mm, off) in [(120.0, 1.5), (120.0, -1.5), (188.0, 1.5), (188.0, -1.5)] {
         let mut rig = Rig::new(mm, 0.0);
         rig.run(20_000);
         rig.across = 400.0;
-        rig.offset = 1.5 * rig.width();
+        rig.offset = off * rig.width();
         rig.run(12_000);
-        println!("to and fro, {mm} mm: {:.2} away", rig.away());
-        assert!(rig.away() < 0.6, "{mm}: {:.2}", rig.away());
+        println!("to and fro, {mm} mm, {off}: {:.2} away", rig.away());
+        assert!(rig.away() < 0.6, "{mm}, {off}: {:.2}", rig.away());
     }
 }
 
@@ -669,16 +669,19 @@ fn the_first_look_at_another_person_does_not_wait_for_a_fast_face() {
 
 #[test]
 fn a_smeared_face_does_not_teach_the_panel_what_is_sharp() {
-    let mut rig = Rig::new(150.0, 0.0);
-    rig.run(20_000);
-    let quality = |rig: &Rig| rig.engine.report().quality.unwrap();
-    assert!(quality(&rig) > 0.95);
-    (rig.across, rig.detail) = (400.0, 0.25);
-    rig.run(1400);
-    (rig.across, rig.detail) = (0.0, 0.5);
-    rig.run(1000);
-    println!("half as sharp as before: {:.2}", quality(&rig));
-    assert!(quality(&rig) < 0.65, "{:.2}", quality(&rig));
+    // Also when it is fast for so long that the pictures are believed again.
+    for ms in [1400, 6000] {
+        let mut rig = Rig::new(150.0, 0.0);
+        rig.run(20_000);
+        let quality = |rig: &Rig| rig.engine.report().quality.unwrap();
+        assert!(quality(&rig) > 0.95);
+        (rig.across, rig.detail) = (400.0, 0.25);
+        rig.run(ms);
+        (rig.across, rig.detail) = (0.0, 0.5);
+        rig.run(1000);
+        println!("half as sharp as before, {ms} ms: {:.2}", quality(&rig));
+        assert!(quality(&rig) < 0.65, "{ms}: {:.2}", quality(&rig));
+    }
 }
 
 #[test]

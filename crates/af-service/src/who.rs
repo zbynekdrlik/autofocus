@@ -253,3 +253,41 @@ impl Who {
         self.turned
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_speed_of_a_small_face_is_known_also_when_it_is_fast() {
+        // The fast ones step by more than half of their width, which the target takes for a jump.
+        for (speed, width) in [
+            (0.0, 100.0),
+            (150.0, 100.0),
+            (300.0, 100.0),
+            (400.0, 100.0),
+            (600.0, 240.0),
+        ] {
+            let mut who = Who::new(1920, 1080);
+            let mut told = Vec::new();
+            for i in 0..12_u64 {
+                let now = 1000 + i * 264;
+                // It stands for a second first.
+                let face = Face {
+                    x: 300.0 + speed * i.saturating_sub(4) as f64 * 0.264,
+                    y: 400.0,
+                    width,
+                    height: 1.3 * width,
+                };
+                who.found::<()>(now, &[face], (300.0, 400.0), || Ok(Vec::new()))
+                    .unwrap();
+                told.push(who.across(now + 33));
+            }
+            let end = &told[6..];
+            assert!(
+                end.iter().all(|v| (v - speed).abs() < 0.35 * speed + 1.0),
+                "{speed}: {told:?}"
+            );
+        }
+    }
+}
