@@ -27,7 +27,7 @@ const DARKEST: f64 = 30.0;
 /// Below this brightness there are only a few grey values, and their steps look like detail.
 const BLACK: f64 = 10.0;
 
-/// What a movement takes away sideways and not up and down is given back by this part (cam5,
+/// What a movement takes away one way and not the other is given back by this part (cam5,
 /// 31.12.2026: with the lens in place, the sharpness of a preacher scatters least so).
 const GIVEN_BACK: f64 = 0.5;
 
@@ -45,7 +45,8 @@ struct Ways {
 /// completely blurred 0 to 1.
 ///
 /// People move sideways, and that smears only the detail along the rows. The lens blurs both ways
-/// alike. So the detail along the columns counts, and the difference tells the movement.
+/// alike. So the detail along the columns counts, and the difference tells the movement. Also the
+/// other way round: of a nod, or of a curtain with upright edges only, half of the rest counts.
 ///
 /// `None` when the region is too small or does not fit into `luma` with the given `stride`.
 pub fn sharpness(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
@@ -65,7 +66,7 @@ pub fn sharpness(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
     };
     let sideways = part(fine.sideways, coarse.sideways, noise.sideways);
     let upright = part(fine.upright, coarse.upright, noise.upright);
-    Some(upright + GIVEN_BACK * (upright - sideways).max(0.0))
+    Some(upright + GIVEN_BACK * (upright - sideways).abs())
 }
 
 /// The gradient that the sensor noise alone makes in this region.
