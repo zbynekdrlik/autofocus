@@ -22,6 +22,11 @@ pub trait Frames {
         false
     }
 
+    /// Whether another person was taken without the button since the last call.
+    fn another_by_itself(&mut self) -> bool {
+        false
+    }
+
     /// Whether the button was pressed since the last call and there is nobody else.
     fn look_again(&mut self) -> bool {
         false
@@ -111,6 +116,7 @@ pub fn run<S: Source>(service: &Arc<Service>, lens: impl Lens, mut camera: S) ->
                     != (report.activity, report.unknown, &report.problem)
         });
         engine.set_on_air(service.on_air());
+        service.allow_choice();
         if due {
             service.publish(report.clone());
             shown = Some((Instant::now(), report));
@@ -163,6 +169,12 @@ pub fn run<S: Source>(service: &Arc<Service>, lens: impl Lens, mut camera: S) ->
                     engine.another_person();
                     if is_on {
                         record.event(at, Event::Hfr { another: true });
+                    }
+                }
+                if source.another_by_itself() {
+                    engine.another_person();
+                    if is_on {
+                        record.event(at, Event::Another);
                     }
                 }
                 if source.look_again() {

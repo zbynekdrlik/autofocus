@@ -7,7 +7,7 @@ use af_replay::numbers;
 fn everyone_is_held_as_well_as_before() {
     let mut faults = Vec::new();
     let names = Clip::all().unwrap();
-    assert!(names.len() >= 12, "{names:?}");
+    assert!(names.len() >= 13, "{names:?}");
     for name in names {
         let clip = Clip::load(&name).unwrap();
         let plays = numbers::play(&clip).unwrap();

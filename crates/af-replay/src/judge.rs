@@ -147,7 +147,7 @@ pub fn judge(clip: &Clip, states: &[State]) -> Outcome {
     let end = last + 0.2;
     let (mut run, mut right) = (0.0, 0.0);
     for at in times {
-        let begun = clip.presses.iter().map(|p| p.0).chain([0.0]);
+        let begun = clip.changes().map(|c| c.0).chain([0.0]);
         if at > end || begun.into_iter().any(|b| (b..b + BEGINS).contains(&at)) {
             run = 0.0;
             continue;

@@ -1,5 +1,5 @@
-//! What goes on in the hall: the scene and the microphones. It is logged and shown. Nothing that
-//! moves the lens reads it (issue #32).
+//! What goes on in the hall: the scene and the microphones. They are logged and shown, and the scene
+//! tells when another person may be followed without a press of the button (issue #32).
 
 use af_core::controller::OnAir;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,11 @@ use tokio::time::Instant;
 const BEGINS: Duration = Duration::from_millis(900);
 /// Breaths and the pauses between sentences are shorter.
 const ENDS: Duration = Duration::from_secs(3);
+
+/// The scene of the songs, as Companion calls it.
+const WORSHIP: &str = "chvaly";
+/// So long after its beginning a scene may bring another person.
+const NEW_SCENE: Duration = Duration::from_secs(20);
 
 /// A program that is listened to.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -91,8 +96,14 @@ pub struct Hall {
 impl Hall {
     /// Whether autofocus may go on to another person by itself when the held one is gone (the
     /// owner, 28. and 29.12.2026).
-    pub fn may_choose(&self, _on_air: OnAir, _now: Instant) -> bool {
-        false
+    pub fn may_choose(&self, on_air: OnAir, now: Instant) -> bool {
+        let Some(scene) = &self.scene else {
+            return false;
+        };
+        let new = |began: Instant| now.saturating_duration_since(began) < NEW_SCENE;
+        // From singer to singer, but nobody on air sees the lens go to another one.
+        let worship = scene == WORSHIP && matches!(on_air, OnAir::Preview | OnAir::No);
+        worship || self.scene_began.is_some_and(new)
     }
 
     /// For the status.

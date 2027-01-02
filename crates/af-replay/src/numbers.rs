@@ -291,6 +291,7 @@ fn play_once(clip: &Clip, moments: &[Moment], (answer_ms, begins): (u64, usize))
     let mut presses = clip.presses.iter().peekable();
     let mut answer: Option<(u64, u32, Option<Portrait>)> = None;
     let (mut states, mut looks) = (Vec::new(), 0);
+    who.may_choose(!clip.goes.is_empty());
     who.switched_on(time(0));
     for (i, moment) in moments.iter().enumerate().skip(begins) {
         let now = time(i * EVERY);
