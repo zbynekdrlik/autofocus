@@ -854,6 +854,44 @@ fn switched_on_far_out_of_focus_before_a_visible_person_the_long_canon_comes_bac
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
+/// Poprad, 30.12.2026: switched on at 140 mm with the lens at 0.64 to 0.66 it never came back.
+#[test]
+fn switched_on_in_a_complete_blur_it_goes_where_somebody_can_be_sharp() {
+    let (canon, lumix) = (lens::Lens::Canon70To200, lens::Lens::Lumix100To300);
+    let mut slow = Vec::new();
+    for (on, mms, starts) in [
+        (canon, [100.0, 140.0, 200.0], [0.56, 0.65, 0.70, 0.86, 0.95]),
+        (lumix, [120.0, 188.0, 290.0], [0.70, 0.75, 0.80, 0.95, 0.98]),
+    ] {
+        let config = Config {
+            lens: on,
+            ..Config::default()
+        };
+        for (mm, start) in mms.into_iter().flat_map(|mm| starts.map(|s| (mm, s))) {
+            // The face is found in every blur, or only near the sharp place. And somebody was sharp
+            // before, or nobody yet.
+            for (vanishes, ms) in [(f64::INFINITY, 2500), (12.0, 6000)] {
+                for known in [true, false] {
+                    let mut rig = Rig::on(on, mm, 0.0, config, 0);
+                    rig.engine.set_on(false);
+                    if !known {
+                        rig.engine = Engine::new(Handle(rig.lens.clone()), config);
+                    }
+                    rig.vanishes = vanishes;
+                    rig.lens.set(start);
+                    rig.run(3000);
+                    rig.engine.set_on(true);
+                    rig.run(ms);
+                    if rig.away() > 0.7 {
+                        slow.push(format!("{mm} from {start}, {vanishes}, {known}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(slow.is_empty(), "{} of 60: {slow:#?}", slow.len());
+}
+
 #[test]
 fn a_lens_that_is_recognised_right_after_switching_on_still_may_search() {
     // Switching on allows one search over the whole way, and only the operator can allow another.
