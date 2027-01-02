@@ -123,7 +123,6 @@ pub fn play(
     (config.area.width, config.area.height) = (MIN_SIDE, MIN_SIDE);
 
     let faces = Faces::default();
-    faces.allow_choice(clip.may_choose());
     let mut eye = Eye::new(faces.clone())?.replayed(answer_ms);
     eye.switched_on();
     let mut presses = clip.presses.iter().peekable();
@@ -136,6 +135,7 @@ pub fn play(
             continue;
         }
         let at = i as f64 / PICTURES_PER_SECOND;
+        faces.allow_choice(clip.may_choose(at));
         while presses.next_if(|p| p.0 <= at).is_some() {
             faces.press();
         }

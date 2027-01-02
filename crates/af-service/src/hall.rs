@@ -5,6 +5,7 @@ use af_core::controller::OnAir;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -16,6 +17,10 @@ const ENDS: Duration = Duration::from_secs(3);
 
 /// The scene of the songs, as Companion calls it.
 const WORSHIP: &str = "chvaly";
+/// From then on, and so long after it began, a new scene may bring another person. Sooner it may have
+/// been pressed by mistake (27.12.2026: taken back after 4 s). In the services of 27. and 31.12.2026 the
+/// next one was there within 16 s.
+const NEW_SCENE: Range<Duration> = Duration::from_secs(3)..Duration::from_secs(20);
 
 /// A program that is listened to.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -84,6 +89,9 @@ pub struct Microphones {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Hall {
     pub scene: Option<String>,
+    /// The last one with a name since Companion was found, and when it began, if that was seen.
+    last_scene: Option<String>,
+    scene_began: Option<Instant>,
     pub companion: Contact,
     pub microphones: Option<Microphones>,
     pub fohmixer: Contact,
@@ -91,20 +99,27 @@ pub struct Hall {
 
 impl Hall {
     /// Whether autofocus may go on to another person by itself when the held one is gone: from singer to
-    /// singer, while nobody on air sees it (the owner, 29.12.2026).
-    pub fn may_choose(&self, on_air: OnAir, _now: Instant) -> bool {
+    /// singer, while nobody on air sees it (the owner, 29.12.2026), and for a while after a new scene,
+    /// whoever sees it (28.12.2026).
+    pub fn may_choose(&self, on_air: OnAir, now: Instant) -> bool {
         let worship = self.scene.as_deref() == Some(WORSHIP);
-        worship && matches!(on_air, OnAir::Preview | OnAir::No)
+        let off_air = matches!(on_air, OnAir::Preview | OnAir::No);
+        let new = |began| NEW_SCENE.contains(&now.saturating_duration_since(began));
+        worship && off_air || self.scene_began.is_some_and(new)
     }
 
     /// The scene as Companion tells it, twice a second.
-    pub fn scene_is(&mut self, scene: String, _now: Instant) {
+    pub fn scene_is(&mut self, scene: String, now: Instant) {
+        if !scene.is_empty() && self.last_scene.as_ref() != Some(&scene) {
+            // Of the first one nobody knows how old it is.
+            self.scene_began = self.last_scene.replace(scene.clone()).map(|_| now);
+        }
         self.scene = Some(scene);
     }
 
     /// Companion does not tell it any more.
     pub fn scene_is_lost(&mut self) {
-        self.scene = None;
+        (self.scene, self.last_scene, self.scene_began) = (None, None, None);
     }
 
     /// For the status.

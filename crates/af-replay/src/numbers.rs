@@ -278,16 +278,16 @@ fn made_up(seeing: &Seeing, look: usize) -> Option<Portrait> {
 
 /// Play the numbers of a clip in every way.
 pub fn play(clip: &Clip) -> Result<Plays, String> {
-    play_with(clip, clip.may_choose())
+    play_with(clip, |at| clip.may_choose(at))
 }
 
 /// The same with this permission to take another person without the button.
-pub fn play_with(clip: &Clip, may: bool) -> Result<Plays, String> {
+pub fn play_with(clip: &Clip, may: impl Fn(f64) -> bool) -> Result<Plays, String> {
     let path = path(&clip.name);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{path:?}: {e}"))?;
     let moments = read(&text).map_err(|e| format!("{path:?}: {e}"))?;
     let ways = (0..BEGINS).flat_map(|begins| ANSWERS_MS.map(|answer| (answer, begins)));
-    let outcome = |way| judge(clip, &play_once(clip, &moments, way, may));
+    let outcome = |way| judge(clip, &play_once(clip, &moments, way, &may));
     Ok(Plays(ways.map(outcome).collect()))
 }
 
@@ -295,19 +295,19 @@ fn play_once(
     clip: &Clip,
     moments: &[Moment],
     (answer_ms, begins): (u64, usize),
-    may: bool,
+    may: &impl Fn(f64) -> bool,
 ) -> Vec<State> {
     let mut who = Who::new(WIDTH, HEIGHT);
     let mut presses = clip.presses.iter().peekable();
     let mut answer: Option<(u64, u32, Option<Portrait>)> = None;
     let (mut states, mut looks) = (Vec::new(), 0);
-    who.may_choose(may);
     who.switched_on(time(0));
     for (i, moment) in moments.iter().enumerate().skip(begins) {
         let now = time(i * EVERY);
         if let Some((_, track, portrait)) = answer.take_if(|a| a.0 <= now) {
             who.told(now, track, portrait);
         }
+        who.may_choose(may(moment.at));
         let pressed = presses.next_if(|p| p.0 <= moment.at).is_some();
         if pressed {
             who.look_everywhere();

@@ -50,7 +50,7 @@ fn with_the_permission_to_choose_nobody_in_the_picture_is_left() {
             },
             _ => clip.numbers,
         };
-        let plays = numbers::play_with(&clip, true).unwrap();
+        let plays = numbers::play_with(&clip, |_| true).unwrap();
         faults.extend(plays.faults(&limits).iter().map(|f| format!("{name}: {f}")));
     }
     assert!(faults.is_empty(), "{faults:#?}");
