@@ -173,6 +173,8 @@ pub struct Engine<L> {
     zoomed_from: Option<f64>,
     /// Switched on, but the focus was not checked yet.
     fresh: bool,
+    /// The operator has set the focus where the lens is, and other settings came after that.
+    by_hand: bool,
     /// The button was pressed while the pilot could not be told: it was off, the relay was away or
     /// the operator had the lens in the hand.
     pressed: bool,
@@ -238,6 +240,7 @@ impl<L: Lens> Engine<L> {
             zoomed_at: None,
             zoomed_from: None,
             fresh: false,
+            by_hand: false,
             pressed: false,
             failed: false,
             sharpness: None,
@@ -289,6 +292,7 @@ impl<L: Lens> Engine<L> {
             self.fresh = on;
             // The choice may come before the switch, then it counts for this start.
             self.pressed &= on;
+            self.by_hand = false;
             self.hands_off = false;
             self.hands_off_until = 0;
             self.told = None;
@@ -305,11 +309,14 @@ impl<L: Lens> Engine<L> {
 
     /// Take new settings. The region may have changed too, so autofocus starts over.
     pub fn set_config(&mut self, config: controller::Config) {
+        let another = self.on && self.kind != config.lens;
+        self.by_hand |= another && (self.hands_off || self.pilot.keeps_choice());
         self.pilot = Pilot::new(config);
         self.pilot.on_air(self.on_air);
         self.delay_ms = config.delay_ms;
         // With the wrong lens nothing was found, so the search that switching on allows comes again.
-        self.fresh |= self.on && self.kind != config.lens;
+        // But not when the operator has set the focus themselves.
+        self.fresh |= another && !self.by_hand;
         self.kind = config.lens;
         self.meter = Meter::default();
         self.start_over();
@@ -808,7 +815,9 @@ impl<L: Lens> Engine<L> {
             }
             None => {
                 tracing::info!(real, "starting from the lens position");
-                if std::mem::take(&mut self.fresh) {
+                if std::mem::take(&mut self.by_hand) {
+                    self.pilot.operator(real);
+                } else if std::mem::take(&mut self.fresh) {
                     self.pilot.switched_on(real);
                 } else {
                     let short = away.is_some_and(|away| away <= SHORT_BREAK_MS);

@@ -49,9 +49,9 @@ pub enum Lens {
     Canon16To35,
 }
 
-/// Below the first one only the 16-35 can be on the camera, above the second one only the 24-105.
+/// In the first range only the 16-35 can be on the camera, above the second one only the 24-105.
 /// Each is a millimetre beside the end of the other lens, because the camera rounds.
-const ONLY_WIDE: f64 = 23.0;
+const ONLY_WIDE: std::ops::Range<f64> = 15.0..23.0;
 const ONLY_LONG: f64 = 36.0;
 
 impl Lens {
@@ -60,7 +60,9 @@ impl Lens {
     /// what it is set to, and between the two limits these do too.
     pub fn at(self, focal_length: f64) -> Self {
         match self {
-            Self::Canon24To105 | Self::Canon16To35 if focal_length < ONLY_WIDE => Self::Canon16To35,
+            Self::Canon24To105 | Self::Canon16To35 if ONLY_WIDE.contains(&focal_length) => {
+                Self::Canon16To35
+            }
             Self::Canon24To105 | Self::Canon16To35 if focal_length > ONLY_LONG => {
                 Self::Canon24To105
             }

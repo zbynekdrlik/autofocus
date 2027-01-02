@@ -316,10 +316,14 @@ impl Service {
     }
 
     /// Another lens was seen on the camera. It is saved like a setting made on the page.
-    /// When it cannot be saved, it counts until the next start.
-    pub fn set_lens(&self, _judged: Lens, lens: Lens) {
+    /// When it cannot be saved, it counts until the next start. `judged` is the setting that was found
+    /// wrong: when somebody has changed it meanwhile, theirs counts.
+    pub fn set_lens(&self, judged: Lens, lens: Lens) {
         let _change = self.change();
         let before = self.wanted.borrow().config;
+        if before.lens != judged {
+            return;
+        }
         let config = Config { lens, ..before };
         if let Err(e) = self.store.save_config(&config) {
             tracing::error!(e, "the lens is not saved");

@@ -1164,6 +1164,11 @@ impl Guide {
         offset.clamp(near - rest, far - rest)
     }
 
+    /// Whether the lens stays where the operator has set it.
+    pub fn keeps_choice(&self) -> bool {
+        self.content.is_some()
+    }
+
     /// The zoom may have moved unseen. Start over after this.
     pub fn forget_zoom(&mut self) {
         self.zoom = Zoom::new(self.cfg.lens);
