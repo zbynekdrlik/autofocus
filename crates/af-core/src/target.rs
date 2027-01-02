@@ -1369,7 +1369,26 @@ mod tests {
                 t.has_chosen()
             });
             assert_eq!(when.is_some(), taken, "{may:?}, {somebody_else}: {when:?}");
-            assert!(when.is_none_or(|at| (6900..8500).contains(&at)), "{when:?}");
+            assert!(
+                when.is_none_or(|at| (8900..10_500).contains(&at)),
+                "{when:?}"
+            );
+        }
+    }
+
+    /// Review of pull request 45: on air a step of the covered preacher counted as a turn of the camera,
+    /// and whoever stood beside was taken after 1.6 s.
+    #[test]
+    fn after_a_new_scene_a_turn_of_the_camera_takes_nobody_sooner() {
+        let mut t = known();
+        t.may_choose(May::Gone);
+        t.found(4160, &[face(1180.0, 300.0)], 960.0, 540.0);
+        for now in (4420..9000).step_by(260) {
+            t.found(now, &[face(1400.0, 320.0)], 960.0, 540.0);
+            if let Some((id, _)) = t.wants(now) {
+                t.told(now + 100, id, Some(portrait(1)));
+            }
+            assert!(!t.has_chosen(), "{now}");
         }
     }
 

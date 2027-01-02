@@ -238,7 +238,8 @@ mod tests {
         let mut heard = vec![Some("oznamy"); 5];
         heard.extend([Some("zbierka"); 2]);
         heard.extend([Some("oznamy"); 30]);
-        assert!(!allowed(&heard).contains(&8));
+        // The time goes on from the first one and does not begin anew.
+        assert_eq!(allowed(&heard), (8..25).collect::<Vec<_>>());
     }
 
     #[test]

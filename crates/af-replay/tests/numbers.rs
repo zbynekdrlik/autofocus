@@ -56,12 +56,33 @@ fn with_the_permission_to_choose_nobody_in_the_picture_is_left() {
             },
             _ => clip.numbers,
         };
-        // As in songs off air, and as after a new scene, but for the whole clip.
-        for may in [May::Left, May::Gone] {
-            let plays = numbers::play_with(&clip, |_| may).unwrap();
-            let told = plays.faults(&limits);
-            faults.extend(told.iter().map(|f| format!("{name}, {may:?}: {f}")));
+        let plays = numbers::play_with(&clip, |_| May::Left).unwrap();
+        faults.extend(plays.faults(&limits).iter().map(|f| format!("{name}: {f}")));
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// After a new scene everybody may see it, in a sermon too. So there nothing may be worse than without
+/// the permission, although it holds for the whole clip here.
+#[test]
+fn after_a_new_scene_nobody_in_the_picture_is_left() {
+    let mut faults = Vec::new();
+    for name in Clip::all().unwrap() {
+        // There the held one really goes.
+        if [
+            "song",
+            "worship-by-turns",
+            "another-comes",
+            "scene-collection",
+        ]
+        .contains(&name.as_str())
+        {
+            continue;
         }
+        let clip = Clip::load(&name).unwrap();
+        let plays = numbers::play_with(&clip, |_| May::Gone).unwrap();
+        let told = plays.faults(&clip.numbers);
+        faults.extend(told.iter().map(|f| format!("{name}: {f}")));
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }
