@@ -932,6 +932,53 @@ fn switched_on_in_a_complete_blur_it_finds_somebody_far_from_the_usual_place_too
     assert!(lost.is_empty(), "{} of 24: {lost:#?}", lost.len());
 }
 
+/// Fourth review of pull request 44: the face is found only near the sharp place, and the lens left it
+/// for the usual place.
+#[test]
+fn a_face_that_goes_on_the_way_to_the_usual_place_brings_the_lens_back() {
+    let mut lost = Vec::new();
+    for (on, mm) in [
+        (lens::Lens::Lumix100To300, 290.0),
+        (lens::Lens::Lumix100To300, 200.0),
+        (lens::Lens::Canon70To200, 200.0),
+        (lens::Lens::Canon70To200, 140.0),
+    ] {
+        let config = Config {
+            lens: on,
+            ..Config::default()
+        };
+        for off in [-0.04, 0.04] {
+            for widths in [-8.0, -4.0, 4.0, 8.0] {
+                if mm == 290.0 && f64::abs(widths) > 5.0 {
+                    // It was never found there: eight widths are 0.03 of the travel, and the face is lost
+                    // at once.
+                    continue;
+                }
+                for again in [false, true] {
+                    let mut rig = Rig::on(on, mm, 0.0, config, 0);
+                    rig.engine.set_on(false);
+                    rig.engine = Engine::new(Handle(rig.lens.clone()), config);
+                    rig.vanishes = 12.0;
+                    rig.offset = off;
+                    rig.lens.set(rig.best() + widths * rig.width());
+                    rig.run(3000);
+                    rig.engine.set_on(true);
+                    rig.run(1600);
+                    if again {
+                        // HFR in the middle of the search.
+                        rig.engine.look_again();
+                    }
+                    rig.run(18_000);
+                    if rig.away() > 0.7 {
+                        lost.push(format!("{on:?} {mm}, {off}, {widths}, {again}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} of 56: {lost:#?}", lost.len());
+}
+
 #[test]
 fn a_lens_that_is_recognised_right_after_switching_on_still_may_search() {
     // Switching on allows one search over the whole way, and only the operator can allow another.
