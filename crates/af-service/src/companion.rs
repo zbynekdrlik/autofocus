@@ -52,6 +52,9 @@ async fn listen(
             let stood = last.as_ref().map(|(_, since)| since.elapsed().as_secs());
             let before = last.as_ref().map(|(before, _)| before);
             tracing::info!(?scene, ?before, stood_s = stood, "the scene has changed");
+            if before.is_some() {
+                service.change_hall(|hall| hall.scene_began = Some(Instant::now()));
+            }
             *last = Some((scene.clone(), Instant::now()));
         }
         service.change_hall(|hall| {

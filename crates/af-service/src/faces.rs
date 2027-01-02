@@ -90,6 +90,7 @@ struct Shared {
     found: Option<Found>,
     held: Option<Held>,
     pressed: u32,
+    may_choose: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -158,6 +159,16 @@ impl Faces {
         let shared = self.shared();
         let found = shared.found.as_ref().filter(|f| f.at.elapsed() <= OLD);
         found.map_or((0, None), |f| (f.faces.len(), f.followed))
+    }
+
+    /// Whether the next person may be taken without a press, when the held one is gone.
+    pub fn allow_choice(&self, may: bool) {
+        self.shared().may_choose = may;
+    }
+
+    /// For the engine's thread.
+    pub fn may_choose(&self) -> bool {
+        self.shared().may_choose
     }
 
     /// The cameraman wants the next face.

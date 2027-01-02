@@ -23,6 +23,9 @@ pub struct Who {
     /// A face is seen at the head of the followed body, and nobody knows whether it is theirs.
     doubtful: bool,
     across: Across,
+    /// The next person may be taken without the operator, and was.
+    may_choose: bool,
+    has_chosen: bool,
 }
 
 impl Who {
@@ -35,6 +38,8 @@ impl Who {
             focal_length: None,
             doubtful: false,
             across: Across::default(),
+            may_choose: false,
+            has_chosen: false,
         }
     }
 
@@ -65,11 +70,25 @@ impl Who {
     pub fn next(&mut self, now: u64) -> bool {
         let changed = self.target.next(now);
         if changed {
-            self.body.forget();
-            (self.turned, self.rounds) = (false, 0);
-            self.across.missed();
+            self.is_another();
         }
         changed
+    }
+
+    fn is_another(&mut self) {
+        self.body.forget();
+        (self.turned, self.rounds) = (false, 0);
+        self.across.missed();
+    }
+
+    /// Whether somebody else may be taken without the operator, when the held one is gone.
+    pub fn may_choose(&mut self, may: bool) {
+        self.may_choose = may;
+    }
+
+    /// Whether somebody else was taken that way since the last call.
+    pub fn has_chosen(&mut self) -> bool {
+        std::mem::take(&mut self.has_chosen)
     }
 
     /// Take the faces of a detection, the one nearest to `wish` when nobody is followed. `people`
@@ -83,6 +102,9 @@ impl Who {
         mut people: impl FnMut() -> Result<Vec<(Face, Look)>, E>,
     ) -> Result<Option<Face>, E> {
         self.target.somebody_beside(self.body.is_beside(now));
+        // Turned away they are not gone.
+        let gone = self.body.head_in_sight(now).is_none();
+        self.target.may_choose(self.may_choose && gone);
         let held = self.target.is_held();
         if self.turned && self.body.is_followed() {
             let people = people()?;
@@ -108,6 +130,10 @@ impl Who {
             let only = faces.len() == 1 && people.len() == 1 && self.target.is_alone();
             self.with_body(now, faces, wish, &people, !only);
             self.turned = !self.target.is_found();
+        }
+        if self.target.has_chosen() {
+            self.is_another();
+            self.has_chosen = true;
         }
         let mut untied = None;
         match self.target.face(now).filter(|_| !self.turned) {

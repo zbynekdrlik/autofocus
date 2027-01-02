@@ -1,6 +1,7 @@
-//! What goes on in the hall: the scene and the microphones. It is logged and shown. Nothing that
-//! moves the lens reads it (issue #32).
+//! What goes on in the hall: the scene and the microphones. They are logged and shown, and the scene
+//! tells when another person may be followed without a press of the button (issue #32).
 
+use af_core::controller::OnAir;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -12,6 +13,11 @@ use tokio::time::Instant;
 const BEGINS: Duration = Duration::from_millis(900);
 /// Breaths and the pauses between sentences are shorter.
 const ENDS: Duration = Duration::from_secs(3);
+
+/// The scene of the songs, as Companion calls it.
+const WORSHIP: &str = "chvaly";
+/// So long after its beginning a scene may bring another person.
+const NEW_SCENE: Duration = Duration::from_secs(20);
 
 /// A program that is listened to.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -80,12 +86,26 @@ pub struct Microphones {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Hall {
     pub scene: Option<String>,
+    /// When it changed last. Not the first one that was heard: nobody knows how old that is.
+    pub scene_began: Option<Instant>,
     pub companion: Contact,
     pub microphones: Option<Microphones>,
     pub fohmixer: Contact,
 }
 
 impl Hall {
+    /// Whether autofocus may go on to another person by itself when the held one is gone (the
+    /// owner, 28. and 29.12.2026).
+    pub fn may_choose(&self, on_air: OnAir, now: Instant) -> bool {
+        let Some(scene) = &self.scene else {
+            return false;
+        };
+        let new = |began: Instant| now.saturating_duration_since(began) < NEW_SCENE;
+        // From singer to singer, but nobody on air sees the lens go to another one.
+        let worship = scene == WORSHIP && matches!(on_air, OnAir::Preview | OnAir::No);
+        worship || self.scene_began.is_some_and(new)
+    }
+
     /// For the status.
     pub fn shown(&self) -> Value {
         json!({"scene": self.scene, "microphones": self.microphones})
@@ -129,6 +149,29 @@ impl Voices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_person_may_be_chosen_in_worship_off_air_and_after_a_new_scene() {
+        let began = Instant::now();
+        let may = |scene: Option<&str>, on_air, after| {
+            let hall = Hall {
+                scene: scene.map(str::to_owned),
+                scene_began: Some(began),
+                ..Hall::default()
+            };
+            hall.may_choose(on_air, began + Duration::from_secs(after))
+        };
+        for on_air in [OnAir::Program, OnAir::Preview, OnAir::No, OnAir::Unknown] {
+            // A new scene allows it for a while, whoever sees the camera.
+            assert!(may(Some("kazen"), on_air, 5), "{on_air:?}");
+            assert!(!may(Some("kazen"), on_air, 25), "{on_air:?}");
+            // Companion was lost meanwhile.
+            assert!(!may(None, on_air, 5), "{on_air:?}");
+            let seen = matches!(on_air, OnAir::Program | OnAir::Unknown);
+            assert_eq!(may(Some("chvaly"), on_air, 600), !seen, "{on_air:?}");
+        }
+        assert!(!Hall::default().may_choose(OnAir::No, began));
+    }
 
     #[test]
     fn a_pause_between_sentences_and_a_cough_change_nothing() {
