@@ -49,11 +49,6 @@ fn with_the_permission_to_choose_nobody_in_the_picture_is_left() {
                 right: 52.5,
                 least: 33.0,
             },
-            // Here it holds the right one 82 % of the time with the permission, instead of 66 %.
-            "blurred-start" => Limits {
-                mean: 0.5,
-                ..clip.numbers
-            },
             _ => clip.numbers,
         };
         let plays = numbers::play_with(&clip, |_| May::Left).unwrap();
@@ -81,7 +76,12 @@ fn after_a_new_scene_nobody_in_the_picture_is_left() {
         }
         let clip = Clip::load(&name).unwrap();
         let plays = numbers::play_with(&clip, |_| May::Gone).unwrap();
-        let told = plays.faults(&clip.numbers);
+        let mut limits = clip.numbers;
+        if name == "blurred-start" {
+            // One play of ten more at its beginning, and the right one is held longer.
+            limits.mean = 0.4;
+        }
+        let told = plays.faults(&limits);
         faults.extend(told.iter().map(|f| format!("{name}: {f}")));
     }
     assert!(faults.is_empty(), "{faults:#?}");

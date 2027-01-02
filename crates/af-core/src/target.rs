@@ -92,6 +92,7 @@ const GUESS_MS: u64 = 2500;
 /// seen, longer when nobody knows their face, and so long the other one has been in the picture.
 const GONE_MS: u64 = 1500;
 const GONE_LONG_MS: u64 = 3000;
+const GONE_ON_AIR_MS: u64 = 5000;
 /// They leave the picture when they are seen so near to its side, in widths, or when any face goes so
 /// far from one look to the next: that is the camera. It counts so shortly before and after they were
 /// seen last.
@@ -235,7 +236,8 @@ pub enum May {
     No,
     /// When the camera has left them.
     Left,
-    /// Also when they went out of sight by themselves: a new scene brings another person.
+    /// After a new scene, which brings another person, when they are out of sight for long and one single
+    /// other face is there.
     Gone,
 }
 
@@ -403,13 +405,13 @@ impl Target {
         }
         // Of somebody whose face nobody knows no look can tell that it is not them.
         let unknown = self.memory.is_empty() || self.mistaken;
-        let left = self.has_left();
-        let after = if unknown || !left {
-            GONE_LONG_MS
-        } else {
-            GONE_MS
+        let (may, after) = match self.may_choose {
+            May::No => (false, 0),
+            May::Left if unknown => (self.has_left(), GONE_LONG_MS),
+            May::Left => (self.has_left(), GONE_MS),
+            // Everybody may see it. A turn of the camera says too little there.
+            May::Gone => (!unknown, GONE_ON_AIR_MS),
         };
-        let may = left || self.may_choose == May::Gone && !unknown;
         if !may || now.saturating_sub(self.sight) < after {
             return None;
         }
@@ -423,7 +425,7 @@ impl Target {
             unknown || lately.all(|t| t.unlike >= UNLIKE || other(t))
         } else {
             // Of somebody unknown nobody could tell which of two it is.
-            !unknown && left && lately.all(other)
+            !unknown && self.may_choose == May::Left && lately.all(other)
         };
         if !clear {
             return None;

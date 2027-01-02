@@ -23,6 +23,9 @@ const WORSHIP: &str = "chvaly";
 /// next one was there within 16 s.
 const NEW_SCENE: Range<Duration> = Duration::from_secs(3)..Duration::from_secs(20);
 
+/// The one before is pressed again so soon after a new one: that was a mistake, and the time goes on.
+const TAKEN_BACK: Duration = Duration::from_secs(10);
+
 /// A program that is listened to.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Contact {
@@ -92,6 +95,7 @@ pub struct Hall {
     pub scene: Option<String>,
     /// The last one with a name since Companion was found, and when it began, if that was seen.
     last_scene: Option<String>,
+    scene_before: Option<String>,
     scene_began: Option<Instant>,
     pub companion: Contact,
     pub microphones: Option<Microphones>,
@@ -106,10 +110,10 @@ impl Hall {
         let worship = self.scene.as_deref() == Some(WORSHIP);
         let off_air = matches!(on_air, OnAir::Preview | OnAir::No);
         let new = |began| NEW_SCENE.contains(&now.saturating_duration_since(began));
-        if self.scene_began.is_some_and(new) {
-            May::Gone
-        } else if worship && off_air {
+        if worship && off_air {
             May::Left
+        } else if self.scene_began.is_some_and(new) {
+            May::Gone
         } else {
             May::No
         }
@@ -118,8 +122,14 @@ impl Hall {
     /// The scene as Companion tells it, twice a second.
     pub fn scene_is(&mut self, scene: String, now: Instant) {
         if !scene.is_empty() && self.last_scene.as_ref() != Some(&scene) {
-            // Of the first one nobody knows how old it is.
-            self.scene_began = self.last_scene.replace(scene.clone()).map(|_| now);
+            let before = self.last_scene.replace(scene.clone());
+            let lately = |at| now.saturating_duration_since(at) < TAKEN_BACK;
+            let back = self.scene_before.as_ref() == Some(&scene);
+            if !(back && self.scene_began.is_some_and(lately)) {
+                // Of the first one nobody knows how old it is.
+                self.scene_began = before.as_ref().map(|_| now);
+            }
+            self.scene_before = before;
         }
         self.scene = Some(scene);
     }
@@ -127,6 +137,7 @@ impl Hall {
     /// Companion does not tell it any more.
     pub fn scene_is_lost(&mut self) {
         (self.scene, self.last_scene, self.scene_began) = (None, None, None);
+        self.scene_before = None;
     }
 
     /// For the status.
