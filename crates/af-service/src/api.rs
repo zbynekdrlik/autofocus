@@ -8,7 +8,7 @@ use crate::recorder::Recorder;
 use crate::store::Store;
 use crate::tally::Tally;
 use crate::tap::FocalLength;
-use af_api::config::Config;
+use af_api::config::{Config, Lens};
 use af_api::{Activity, Report};
 use af_core::controller::OnAir;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -162,6 +162,7 @@ impl Service {
             }
         }
         View {
+            lens: self.lens(),
             hfr_switches: self.hfr_switches.load(Ordering::Relaxed),
             ..View::new(activity, self.faces.counted(), &report, zoom, &mut travel)
         }
@@ -312,6 +313,24 @@ impl Service {
             "state changed"
         );
         saved
+    }
+
+    /// Another lens was seen on the camera. It is saved like a setting made on the page.
+    /// When it cannot be saved, it counts until the next start.
+    pub fn set_lens(&self, lens: Lens) {
+        let _change = self.change();
+        let before = self.wanted.borrow().config;
+        let config = Config { lens, ..before };
+        if let Err(e) = self.store.save_config(&config) {
+            tracing::error!(e, "the lens is not saved");
+        }
+        self.wanted.send_modify(|w| w.config = config);
+        tracing::info!(before = ?before.lens, after = ?lens, "another lens is on the camera");
+    }
+
+    /// The lens that autofocus counts with.
+    pub fn lens(&self) -> Lens {
+        self.wanted.borrow().config.lens
     }
 
     fn change(&self) -> MutexGuard<'_, ()> {

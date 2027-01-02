@@ -2,6 +2,7 @@
 //! copies the pixels to the screen (zbynekdrlik/vstack#119).
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
+use af_api::config::Lens;
 use af_api::{Activity, Report};
 
 pub const WIDTH: usize = 240;
@@ -43,6 +44,8 @@ pub struct View {
     /// Lens position in thousandths, and the ends of its scale.
     pub focus: Option<(u16, u16, u16)>,
     pub millimetres: Option<u16>,
+    /// The one that autofocus counts with.
+    pub lens: Lens,
     /// The HFR button switches autofocus, and only twice at once it goes on to the next person.
     pub hfr_switches: bool,
 }
@@ -71,6 +74,7 @@ impl View {
                 .map(|q| (q.clamp(0.0, 1.0) * STEPS).round() as u8 * (100.0 / STEPS) as u8),
             focus: travel.show(position),
             millimetres: millimetres.map(|mm| mm.round() as u16),
+            lens: Lens::default(),
             hfr_switches: false,
         }
     }
@@ -226,6 +230,7 @@ impl Panel {
             Some(mm) => self.text(762, 44.0, &format!("{mm} mm"), WHITE),
             None => self.text(762, 44.0, "–", GREY),
         }
+        self.text(795, 18.0, view.lens.millimetres(), GREY);
     }
 
     fn label(&mut self, y: usize, text: &str) {
@@ -307,6 +312,7 @@ mod tests {
         sharpness: Some(92),
         focus: Some((893, 863, 923)),
         millimetres: Some(171),
+        lens: Lens::Lumix100To300,
         hfr_switches: false,
     };
 
@@ -369,6 +375,16 @@ mod tests {
             ..VIEW
         };
         assert!(buttons(&VIEW) != buttons(&twice));
+    }
+
+    #[test]
+    fn it_says_which_lens_it_counts_with() {
+        let wide = View {
+            lens: Lens::Canon16To35,
+            ..VIEW
+        };
+        let right = |view| draw(view)[HEIGHT * WIDTH * 4..].to_vec();
+        assert!(right(&VIEW) != right(&wide));
     }
 
     #[test]
