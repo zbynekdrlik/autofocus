@@ -1029,6 +1029,8 @@ impl Guide {
                 blind.order.reverse();
                 // The last sharp place once more at the end: it stays there if nobody is found.
                 blind.order.splice(0..0, last);
+                // Where the lens stands says nothing, so first where somebody was or usually is sharp.
+                blind.order.extend(self.places.sharp.or(usual));
                 (self.asked, self.asked_at) = (Asked::Person, None);
             }
             blind.since = now;
@@ -1045,7 +1047,12 @@ impl Guide {
             next.clamp(nearest - reach, home + reach)
         });
         // A place is free of the zoom, so that it still holds after one.
-        self.send(now, next + self.zoom.focus())
+        let target = next + self.zoom.focus();
+        if (target - self.anchor).abs() > self.cfg.max_travel {
+            // Whoever is found there has to stay sharp.
+            self.anchor = target;
+        }
+        self.send(now, target)
     }
 
     /// Who sees the picture from now on. On air the lens makes no picture worse to find a better
@@ -1256,7 +1263,12 @@ impl Guide {
         (self.lost_since, self.soft_since, self.unsure) = (None, None, false);
         if !dark && self.may_search_whole() && (self.stranger || long >= PATIENCE_MS) {
             let first = std::mem::take(&mut self.stranger);
-            let middle = self.possible(self.sharp_offset);
+            let begin = self.begin();
+            let middle = self.possible(begin.unwrap_or(self.sharp_offset));
+            if begin.is_some() {
+                // It may be farther from where it was switched on than the lens travels otherwise.
+                self.anchor = middle + self.shift + self.zoom.focus();
+            }
             let target = self.search(now, middle, first);
             if let Some(scan) = &mut self.scan {
                 scan.first = first;
@@ -1270,6 +1282,16 @@ impl Guide {
         (now >= self.next_command)
             .then(|| self.command(now, target))
             .flatten()
+    }
+
+    /// Where to look for somebody of whom nothing can be measured: where the lens stands says nothing
+    /// then. Where somebody was sharp last says most, and where this lens usually is sharp.
+    fn begin(&self) -> Option<f64> {
+        if self.home.is_some() || self.chosen {
+            return None;
+        }
+        let sharp = self.places.sharp.map(|place| place - self.shift);
+        Some(sharp.or(self.zoom.usual_place())? - self.zoom.focus())
     }
 
     /// How far a test move that began at `since` is beside the place now: one side, the other side,
