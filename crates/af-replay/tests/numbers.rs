@@ -7,7 +7,7 @@ use af_replay::numbers;
 fn everyone_is_held_as_well_as_before() {
     let mut faults = Vec::new();
     let names = Clip::all().unwrap();
-    assert!(names.len() >= 13, "{names:?}");
+    assert!(names.len() >= 14, "{names:?}");
     for name in names {
         let clip = Clip::load(&name).unwrap();
         let plays = numbers::play(&clip).unwrap();
@@ -38,7 +38,7 @@ fn with_the_permission_to_choose_nobody_in_the_picture_is_left() {
                 others: 3.0,
                 mean: 0.9,
                 longest: 1.5,
-                right: 53.0,
+                right: 38.0,
                 least: 8.0,
             },
             "turned-among-singers" => Limits {

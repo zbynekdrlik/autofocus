@@ -396,16 +396,24 @@ impl Target {
         if !self.has_left() || now.saturating_sub(self.sight) < after {
             return None;
         }
-        // The camera has left them, and this is the only face: less is enough.
-        let alone = self.seen.len() == 1;
-        let is_other = |t: &Track| alone && t.unlike >= UNLIKE || matches!(t.said, Said::Other(_));
-        let mut here = self.tracks.iter().filter(|t| self.is_here(t));
-        if !unknown && !here.clone().all(is_other) {
+        // Everybody who was seen meanwhile may be them, and may only not be found for a moment.
+        let lately = |t: &&Track| now.saturating_sub(t.seen) < after;
+        let mut lately = self.tracks.iter().filter(lately);
+        // One face alone, and the camera has left them: less is enough.
+        let alone = lately.clone().count() == 1;
+        let other = |t: &Track| matches!(t.said, Said::Other(_));
+        let clear = if alone {
+            unknown || lately.all(|t| t.unlike >= UNLIKE || other(t))
+        } else {
+            // Of somebody unknown nobody could tell which of two it is.
+            !unknown && lately.all(other)
+        };
+        if !clear {
             return None;
         }
         let away = |t: &Track| t.face.distance(wish.0, wish.1);
         let stays = |t: &&Track| now.saturating_sub(t.born) >= STAYS_MS;
-        let here = here.by_ref().filter(stays);
+        let here = self.tracks.iter().filter(|t| self.is_here(t)).filter(stays);
         let nearest = here.min_by(|a, b| away(a).total_cmp(&away(b)));
         nearest.map(|t| t.face)
     }
@@ -1250,6 +1258,38 @@ mod tests {
                 };
                 t.told(now + 100, id, Some(look));
             }
+            assert!(!t.has_chosen(), "{now}");
+        }
+    }
+
+    /// Third review of pull request 44: one quick step counted as the camera leaving, and the time since
+    /// then as the time they were gone.
+    #[test]
+    fn with_the_permission_a_step_and_one_missed_look_are_no_leaving() {
+        let mut t = known();
+        t.may_choose(true);
+        let there = |t: &mut Target, now: u64, faces: &[Face]| {
+            t.found(now, faces, 400.0, 300.0);
+            if let Some((id, f)) = t.wants(now) {
+                let look = if f.x < 800.0 {
+                    portrait(1)
+                } else {
+                    Portrait {
+                        good: false,
+                        turned: true,
+                        ..portrait(2)
+                    }
+                };
+                t.told(now + 100, id, Some(look));
+            }
+        };
+        let both = [face(500.0, 300.0), face(1150.0, 300.0)];
+        for now in (4160..9000).step_by(260) {
+            there(&mut t, now, &both);
+        }
+        // The held one is not found for a second.
+        for now in (9100..10_100).step_by(260) {
+            there(&mut t, now, &both[..1]);
             assert!(!t.has_chosen(), "{now}");
         }
     }

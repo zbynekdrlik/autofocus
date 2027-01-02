@@ -220,6 +220,8 @@ const SIZE_SMOOTH_MS: f64 = 600.0;
 /// Standing farther than this before the usual place, the lens is astray, however near a person
 /// could be sharp: from there it would not find its way back to one at the usual distance.
 const ASTRAY: f64 = 0.146;
+/// Somebody very near is sharp so far before the usual place (70-200, 30.12.2026: 0.12 to 0.20).
+const FAR_FROM_USUAL: f64 = 0.2;
 /// The logarithm needs a number above 0.
 const LEAST: f64 = 1.0;
 /// Turned away the size is that of the body, and is smoothed at least this long.
@@ -565,6 +567,8 @@ pub struct Guide {
     chosen: bool,
     /// Nobody knows yet how sharp this person gets.
     stranger: bool,
+    /// Where the lens stood and its limits counted from, while it searches from the usual place.
+    stood_at: Option<(f64, f64)>,
     /// The part of the focus position that follows the face size.
     shift: f64,
     last: Option<u64>,
@@ -706,6 +710,7 @@ impl Guide {
             gap: None,
             chosen: false,
             stranger: false,
+            stood_at: None,
             shift: 0.0,
             last: None,
             now_seen: cfg.usual.ln(),
@@ -876,6 +881,7 @@ impl Guide {
         self.chosen = false;
         self.started_astray = false;
         self.stranger = false;
+        self.stood_at = None;
         self.shift = 0.0;
         self.offset = focus - self.zoom.focus();
         self.sharp_offset = self.offset;
@@ -1266,7 +1272,9 @@ impl Guide {
             let begin = self.begin();
             let middle = self.possible(begin.unwrap_or(self.sharp_offset));
             if begin.is_some() {
-                // It may be farther from where it was switched on than the lens travels otherwise.
+                // It may be farther from where it was switched on than the lens travels otherwise. When
+                // nobody is found there, the other place is next.
+                self.stood_at = Some((self.offset, self.anchor));
                 self.anchor = middle + self.shift + self.zoom.focus();
             }
             let target = self.search(now, middle, first);
@@ -1909,11 +1917,20 @@ impl Guide {
         self.command(now, self.offset + self.shift + self.zoom.focus())
     }
 
+    /// How far the lens may go from the anchor. While somebody is looked for from the usual place, as far
+    /// as a person can be from it.
+    fn travel(&self) -> f64 {
+        match self.stood_at {
+            Some(_) => self.cfg.max_travel.max(FAR_FROM_USUAL),
+            None => self.cfg.max_travel,
+        }
+    }
+
     /// Send the lens somewhere, if it is worth a move.
     fn command(&mut self, now: u64, target: f64) -> Option<f64> {
         // Where a face of this size can be sharp is known better than how far the lens may travel
         // from where it was switched on: that may have been out of focus.
-        let travel = self.cfg.max_travel;
+        let travel = self.travel();
         let target = match self.home() {
             Some(_) if self.content.is_none() => {
                 let rest = self.shift + self.zoom.focus();
@@ -2045,6 +2062,23 @@ impl Guide {
             }
             self.known = 0.0;
         }
+        if !found
+            && peak.sharpness < self.least()
+            && let Some((offset, anchor)) = self.stood_at.take()
+        {
+            // Somebody who is much nearer than usual: now from where the lens stood.
+            self.anchor = anchor;
+            self.permit(Asked::Person);
+            let target = self.search(now, self.possible(offset), scan.first);
+            if let Some(next) = &mut self.scan {
+                next.first = scan.first;
+            }
+            return target;
+        }
+        if self.stood_at.take().is_some() {
+            // Where they were found they have to stay sharp.
+            self.anchor = self.offset + rest;
+        }
         if !found && peak.sharpness < self.least() {
             // Blurred everywhere, so none of it says anything: go where faces are sharp.
             // If that was the operator's choice, it is no use any more.
@@ -2167,7 +2201,7 @@ impl Guide {
             self.possible(next)
         } else {
             let rest = self.shift + self.zoom.focus();
-            let travel = self.cfg.max_travel;
+            let travel = self.travel();
             self.possible(next.clamp(self.anchor - travel - rest, self.anchor + travel - rest))
         };
     }
