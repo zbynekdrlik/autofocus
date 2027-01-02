@@ -178,17 +178,32 @@ mod tests {
         }
     }
 
-    /// Stripes of the given width and strength around grey.
-    fn stripes(width: usize, strength: u8) -> Vec<u8> {
+    /// Checks of the given width and strength around grey: detail both ways, as a face has.
+    fn checks(width: usize, strength: u8) -> Vec<u8> {
         (0..64 * 64)
             .map(|i| {
-                if (i % 64 / width).is_multiple_of(2) {
+                if (i % 64 / width + i / 64 / width).is_multiple_of(2) {
                     120 - strength
                 } else {
                     120 + strength
                 }
             })
             .collect()
+    }
+
+    /// The mean of so many pixels on each side: what moves sideways while the shutter is open.
+    fn smeared(luma: &[u8], reach: usize) -> Vec<u8> {
+        (0..64 * 64)
+            .map(|i| {
+                let row = &luma[i / 64 * 64..][..64];
+                let near = &row[(i % 64).saturating_sub(reach)..(i % 64 + reach + 1).min(64)];
+                (near.iter().map(|&p| u32::from(p)).sum::<u32>() / near.len() as u32) as u8
+            })
+            .collect()
+    }
+
+    fn turned(luma: &[u8]) -> Vec<u8> {
+        (0..64 * 64).map(|i| luma[i % 64 * 64 + i / 64]).collect()
     }
 
     const BIG: Region = Region {
@@ -200,8 +215,8 @@ mod tests {
 
     #[test]
     fn contrast_and_light_cancel_out() {
-        let low = sharpness(&stripes(6, 30), 64, BIG).unwrap();
-        let high = sharpness(&stripes(6, 60), 64, BIG).unwrap();
+        let low = sharpness(&checks(6, 30), 64, BIG).unwrap();
+        let high = sharpness(&checks(6, 60), 64, BIG).unwrap();
         // Little contrast counts a little less: a blurred face has none at all.
         assert!((0.85..1.0).contains(&(low / high)), "{low} {high}");
     }
@@ -244,21 +259,16 @@ mod tests {
         for strength in [0, 2, 4, 6, 8] {
             let s = sharpness(&noisy(&blurred, strength), 64, BIG).unwrap();
             assert!(s < 2.0, "{strength}: {s}");
-            let edges = sharpness(&noisy(&stripes(12, 40), strength), 64, BIG).unwrap();
+            let edges = sharpness(&noisy(&checks(12, 40), strength), 64, BIG).unwrap();
             assert!(edges > 12.0, "{strength}: {edges}");
         }
     }
 
     #[test]
     fn blur_lowers_it() {
-        let sharp = stripes(12, 60);
-        let blurred: Vec<u8> = (0..64 * 64)
-            .map(|i| {
-                let row = &sharp[i / 64 * 64..][..64];
-                let near = &row[(i % 64).saturating_sub(3)..(i % 64 + 4).min(64)];
-                (near.iter().map(|&p| u32::from(p)).sum::<u32>() / near.len() as u32) as u8
-            })
-            .collect();
+        let sharp = checks(12, 60);
+        // The lens blurs both ways.
+        let blurred = turned(&smeared(&turned(&smeared(&sharp, 3)), 3));
         let (a, b) = (
             sharpness(&sharp, 64, BIG).unwrap(),
             sharpness(&blurred, 64, BIG).unwrap(),
@@ -268,6 +278,6 @@ mod tests {
 
     #[test]
     fn sensor_noise_alone_is_not_sharp() {
-        assert_eq!(sharpness(&stripes(1, 2), 64, BIG), Some(0.0));
+        assert_eq!(sharpness(&checks(1, 2), 64, BIG), Some(0.0));
     }
 }
