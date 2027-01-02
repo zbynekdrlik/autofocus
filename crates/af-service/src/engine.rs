@@ -395,6 +395,14 @@ impl<L: Lens> Engine<L> {
         self.press();
     }
 
+    /// The same without the button. While the operator turns the focus, that counts.
+    pub fn another_by_itself(&mut self) {
+        self.meter = Meter::default();
+        if self.on && self.focus.is_some() && !self.hands_off {
+            self.pilot.another_by_itself();
+        }
+    }
+
     fn press(&mut self) {
         let in_hand = self
             .last_frame

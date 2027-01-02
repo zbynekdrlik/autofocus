@@ -91,7 +91,14 @@ const GUESS_MS: u64 = 2500;
 /// Where it is allowed to go on to another person without the operator: so long the held one is not
 /// seen, longer when nobody knows their face, and so long the other one has been in the picture.
 const GONE_MS: u64 = 1500;
-const GONE_UNKNOWN_MS: u64 = 3000;
+const GONE_LONG_MS: u64 = 3000;
+const GONE_STILL_MS: u64 = 10_000;
+/// They leave the picture when they are seen so near to its side, in widths, or when any face goes so
+/// far from one look to the next: that is the camera. It counts so shortly before and after they were
+/// seen last.
+const AT_SIDE: f64 = 1.0;
+const PANNED: f64 = 0.6;
+const LEAVES_MS: u64 = 1000;
 const STAYS_MS: u64 = 1000;
 const UNLIKE: u32 = 2;
 /// Before anybody's face is known, a lost one is taken again only where they were, in widths, and
@@ -254,6 +261,10 @@ pub struct Target {
     guess: Option<Guess>,
     /// They were known since the last guess.
     may_guess: bool,
+    /// When the held person was really seen last, the face or the body.
+    sight: u64,
+    /// When they were on the way out of the picture last.
+    leaves: Option<u64>,
     /// The next person may be taken without the operator, and was.
     may_choose: bool,
     has_chosen: bool,
@@ -305,6 +316,8 @@ impl Target {
             guess: None,
             may_guess: false,
             may_choose: false,
+            sight: 0,
+            leaves: None,
             has_chosen: false,
             asked: None,
             mistaken: false,
@@ -356,29 +369,45 @@ impl Target {
         std::mem::take(&mut self.has_chosen)
     }
 
-    /// The held one is gone and somebody else is there, who is known not to be them: the one nearest
-    /// to the wish. Nobody whom the camera only passes.
+    /// The held one is gone and somebody else is there, who is not them: the one nearest to the wish.
+    /// Nobody whom the camera only passes, and nobody while a face is there that may be the held one:
+    /// turned away, somebody in plain view is not known either.
     fn another_one(&self, now: u64, wish: (f64, f64)) -> Option<Face> {
-        // Of somebody whose face nobody knows no look can tell that it is not them.
-        let unknown = self.memory.is_empty() || self.mistaken;
-        let after = if unknown { GONE_UNKNOWN_MS } else { GONE_MS };
-        let gone = |(seen, _): (u64, Face)| now.saturating_sub(seen) >= after;
-        if !self.may_choose || !self.last.is_some_and(gone) {
+        if !self.may_choose || self.last.is_none() {
             return None;
         }
-        let away = |f: &Face| f.distance(wish.0, wish.1);
-        let another = |t: &&Track| {
-            let stays = now.saturating_sub(t.born) >= STAYS_MS;
-            let other = unknown || t.unlike >= UNLIKE || matches!(t.said, Said::Other(_));
-            self.is_here(t) && stays && other
+        // Of somebody whose face nobody knows no look can tell that it is not them.
+        let unknown = self.memory.is_empty() || self.mistaken;
+        let left = self
+            .leaves
+            .is_some_and(|at| at.abs_diff(self.sight) <= LEAVES_MS);
+        let after = match left {
+            true if unknown => GONE_LONG_MS,
+            true => GONE_MS,
+            // Covered, or the face is not found: they are still there.
+            false => GONE_STILL_MS,
         };
-        let faces = self.tracks.iter().filter(another).map(|t| t.face);
-        faces.min_by(|a, b| away(a).total_cmp(&away(b)))
+        if now.saturating_sub(self.sight) < after {
+            return None;
+        }
+        // The camera has left them, and this is the only face: less is enough.
+        let alone = left && self.seen.len() == 1;
+        let is_other = |t: &Track| alone && t.unlike >= UNLIKE || matches!(t.said, Said::Other(_));
+        let mut here = self.tracks.iter().filter(|t| self.is_here(t));
+        if !unknown && !here.clone().all(is_other) {
+            return None;
+        }
+        let away = |t: &Track| t.face.distance(wish.0, wish.1);
+        let stays = |t: &&Track| now.saturating_sub(t.born) >= STAYS_MS;
+        let here = here.by_ref().filter(stays);
+        let nearest = here.min_by(|a, b| away(a).total_cmp(&away(b)));
+        nearest.map(|t| t.face)
     }
 
     /// The operator starts anew: whoever is nearest to the wish.
     pub fn forget(&mut self) {
         (self.last, self.head, self.held, self.followed) = (None, None, None, None);
+        self.leaves = None;
         self.forget_face();
     }
 
@@ -557,6 +586,10 @@ impl Target {
             let Some(j) = taken[i] else {
                 continue;
             };
+            let way = (self.seen[j].x - track.face.x).abs();
+            if track.seen == before && way > PANNED * track.face.width {
+                self.leaves = Some(now);
+            }
             let gap = now.saturating_sub(track.seen);
             let unknown = either[i] || gap > LONG_MS;
             let is_held = self.held == Some(track.id);
@@ -756,6 +789,10 @@ impl Target {
                 && size_ratio(old, &face) < OTHER
                 && old.distance(face.x, face.y) <= NEAR * old.width
         });
+        if face.x.min(self.width as f64 - face.x) < AT_SIDE * face.width {
+            self.leaves = Some(now);
+        }
+        self.sight = now;
         self.last = Some((now, lately.map_or(face, |(_, old)| smooth(old, face))));
         self.held = Some(id);
         self.followed = self.seen.iter().position(|f| *f == face);
@@ -989,6 +1026,7 @@ impl Target {
 
     /// The followed person is turned away and has the head here.
     pub fn turned(&mut self, now: u64, head: Face) {
+        self.sight = now;
         self.head = Some((now, head));
     }
 
@@ -1128,7 +1166,9 @@ mod tests {
     /// when they were taken.
     fn another_comes(t: &mut Target, may: bool, who: usize, x: f64) -> Option<u64> {
         t.may_choose(may);
-        (4160..12_000).step_by(260).find(|&now| {
+        // The camera goes on to the next one.
+        t.found(4160, &[face(1150.0, 300.0)], 960.0, 540.0);
+        (4420..12_000).step_by(260).find(|&now| {
             t.found(now, &[face(x, 320.0)], 960.0, 540.0);
             let taken = t.is_found();
             if !taken && let Some((id, _)) = t.wants(now) {
@@ -1142,7 +1182,7 @@ mod tests {
     fn with_the_permission_the_next_singer_is_taken() {
         let mut t = known();
         let taken = another_comes(&mut t, true, 1, 700.0).expect("nobody is taken");
-        assert!((5000..6300).contains(&taken), "{taken}");
+        assert!((5600..6700).contains(&taken), "{taken}");
         assert!(t.has_chosen() && !t.has_chosen(), "told once");
         // From now on this one is held, and the first one is somebody else.
         assert!(!t.knows_them());
@@ -1158,7 +1198,8 @@ mod tests {
         let mut t = known();
         t.may_choose(true);
         let mut looks = 0;
-        let taken = (4160..12_000).step_by(260).find(|&now| {
+        t.found(4160, &[face(1150.0, 300.0)], 960.0, 540.0);
+        let taken = (4420..12_000).step_by(260).find(|&now| {
             t.found(now, &[face(700.0, 320.0)], 960.0, 540.0);
             if !t.is_found()
                 && let Some((id, _)) = t.wants(now)
@@ -1170,8 +1211,52 @@ mod tests {
             }
             t.is_found()
         });
-        assert!(taken.is_some_and(|at| at < 6500), "{taken:?}");
+        assert!(taken.is_some_and(|at| at < 6800), "{taken:?}");
         assert!((2..=3).contains(&looks), "{looks}");
+    }
+
+    /// Review of pull request 44: the preacher was in plain view, in profile, and not known for a while.
+    #[test]
+    fn with_the_permission_nobody_is_taken_while_an_unclear_face_may_be_them() {
+        let mut t = known();
+        t.may_choose(true);
+        t.found(4160, &[face(1150.0, 300.0)], 960.0, 540.0);
+        for now in (4420..30_000).step_by(260) {
+            t.found(
+                now,
+                &[face(500.0, 300.0), face(1150.0, 300.0)],
+                400.0,
+                300.0,
+            );
+            if let Some((id, f)) = t.wants(now) {
+                let look = if f.x < 800.0 {
+                    portrait(1)
+                } else {
+                    Portrait {
+                        good: false,
+                        turned: true,
+                        ..portrait(2)
+                    }
+                };
+                t.told(now + 100, id, Some(look));
+            }
+            assert!(!t.has_chosen(), "{now}");
+        }
+    }
+
+    #[test]
+    fn with_the_permission_somebody_covered_is_waited_for() {
+        // They did not leave the picture: a head or a hand is in front of them.
+        let mut t = known();
+        t.may_choose(true);
+        let taken = (4160..30_000).step_by(260).find(|&now| {
+            t.found(now, &[face(500.0, 300.0)], 960.0, 540.0);
+            if let Some((id, _)) = t.wants(now) {
+                t.told(now + 100, id, Some(portrait(1)));
+            }
+            t.has_chosen()
+        });
+        assert!(taken.is_some_and(|at| at > 13_900), "{taken:?}");
     }
 
     #[test]
@@ -1182,15 +1267,16 @@ mod tests {
             for now in (0..1100).step_by(260) {
                 t.found(now, &[face(1000.0, 300.0)], 960.0, 540.0);
             }
+            t.found(1300, &[face(1150.0, 300.0)], 960.0, 540.0);
             // Nobody is looked at then until the operator chooses again.
             t.mistaken = mistaken;
             t.may_choose(true);
-            let taken = (1300..9000).step_by(260).find(|&now| {
+            let taken = (1560..9000).step_by(260).find(|&now| {
                 t.found(now, &[face(300.0, 400.0)], 960.0, 540.0);
                 t.is_found()
             });
             let taken = taken.expect("nobody is taken");
-            assert!((3900..5000).contains(&taken), "{taken}");
+            assert!((4300..5300).contains(&taken), "{taken}");
             assert!(t.has_chosen() && t.wants(taken).is_some());
         }
     }

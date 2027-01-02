@@ -6,7 +6,7 @@ step 0.5
 goes 17 B
 goes 32 D
 goes 66.5 M
-pictures 1.0 1.0 1.0 91.0 89.1
+pictures 1.0 1.0 1.0 79.6 71.0
 numbers 1.0 0.8 1.0 97.8 92.0
 0 M 988 255 v
 0.5 M 965 304 v

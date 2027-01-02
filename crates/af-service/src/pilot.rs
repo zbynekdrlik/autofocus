@@ -49,6 +49,11 @@ impl Pilot {
         self.keep(focus);
     }
 
+    /// Another person, and not by the operator.
+    pub fn another_by_itself(&mut self) {
+        self.guide.another_by_itself();
+    }
+
     /// Whether the lens stays where the operator has set it.
     pub fn keeps_choice(&self) -> bool {
         self.guided && self.guide.keeps_choice()
