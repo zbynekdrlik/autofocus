@@ -399,7 +399,7 @@ impl<L: Lens> Engine<L> {
     pub fn another_by_itself(&mut self) {
         self.meter = Meter::default();
         if self.on && self.focus.is_some() && !self.hands_off {
-            self.pilot.another_by_itself();
+            self.pilot.another_person();
         }
     }
 

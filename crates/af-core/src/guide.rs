@@ -565,8 +565,6 @@ pub struct Guide {
     chosen: bool,
     /// Nobody knows yet how sharp this person gets.
     stranger: bool,
-    /// The last choice was not made by the operator.
-    unasked: bool,
     /// The part of the focus position that follows the face size.
     shift: f64,
     last: Option<u64>,
@@ -708,7 +706,6 @@ impl Guide {
             gap: None,
             chosen: false,
             stranger: false,
-            unasked: false,
             shift: 0.0,
             last: None,
             now_seen: cfg.usual.ln(),
@@ -772,15 +769,8 @@ impl Guide {
         self.ask();
     }
 
-    /// The same without the operator, while nobody on air sees it. A cut to this camera ends the search.
-    pub fn another_by_itself(&mut self) {
-        self.another_person();
-        self.unasked = true;
-    }
-
     /// The operator wants a sharp picture now: one whole search is allowed.
     pub fn ask(&mut self) {
-        self.unasked = false;
         self.permit(Asked::Whole);
         self.tried = None;
         self.in_vain = 0;
@@ -1065,10 +1055,6 @@ impl Guide {
             return;
         }
         self.cut = on_air == OnAir::Program;
-        if self.cut && self.unasked {
-            self.stranger = false;
-            self.permit(Asked::No);
-        }
         if on_air == OnAir::Preview {
             // Searches in vain have made it patient.
             self.in_vain = 0;
@@ -1691,9 +1677,7 @@ impl Guide {
     /// The look beside that a cut to this camera ends, if there is one.
     fn cut_look(&mut self) -> Option<Scan> {
         let cut = std::mem::take(&mut self.cut);
-        let unasked = cut && std::mem::take(&mut self.unasked);
-        self.scan
-            .take_if(|scan| cut && (scan.look && !scan.first || unasked))
+        self.scan.take_if(|scan| cut && scan.look && !scan.first)
     }
 
     /// A search cannot go on, because the face or the light went: back to where it began, whoever
