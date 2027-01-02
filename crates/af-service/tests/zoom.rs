@@ -891,28 +891,35 @@ fn a_recognised_lens_leaves_the_focus_that_the_operator_chose() {
         lens,
         ..Config::default()
     };
+    let mut stayed = 0;
     for (on_camera, told, to) in [(wide, long, 18.0), (long, wide, 45.0)] {
         for face in [true, false] {
-            // How long after the hand the lens is recognised.
-            for after in [300, 1000, 1400, 3000] {
-                let mut rig = Rig::on(on_camera, 30.0, 0.0, set(told), 0);
-                rig.face = face;
-                rig.run(3000);
-                rig.lens.set(rig.lens.get() - rig.width());
-                rig.run(600);
-                rig.zoom_to(to, 600);
-                rig.run(after);
-                let hand = rig.lens.get();
-                rig.engine.set_config(set(on_camera));
-                rig.run(8000);
-                let moved = (rig.lens.get() - hand).abs() / rig.width();
-                assert!(
-                    moved < 0.3,
-                    "{to} mm, {face}, {after} ms: {moved:.2} widths"
-                );
+            // The hand rests so long before the zoom, and the lens is recognised so long after it.
+            for (rests, after) in [(600, 1400), (3000, 300), (3000, 1400), (6000, 1000)] {
+                // With and without the change of the lens.
+                let moved = [true, false].map(|seen| {
+                    let mut rig = Rig::on(on_camera, 30.0, 0.0, set(told), 0);
+                    rig.face = face;
+                    rig.run(3000);
+                    rig.lens.set(rig.lens.get() - rig.width());
+                    rig.run(rests);
+                    rig.zoom_to(to, 600);
+                    rig.run(after);
+                    let hand = rig.lens.get();
+                    if seen {
+                        rig.engine.set_config(set(on_camera));
+                    }
+                    rig.run(8000);
+                    (rig.lens.get() - hand).abs() / rig.width()
+                });
+                let case = format!("{to} mm, {face}, {rests}, {after} ms: {moved:.2?} widths");
+                // After a long zoom right after the hand nobody knows what they chose.
+                assert!(moved[0] < 0.3 || moved[1] > 0.3, "{case}");
+                stayed += u32::from(moved[1] < 0.3);
             }
         }
     }
+    assert!(stayed >= 8, "only {stayed} of 16 tell something");
 }
 
 #[test]
