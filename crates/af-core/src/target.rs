@@ -328,6 +328,14 @@ impl Target {
         self.guess.iter_mut().for_each(|g| zoom(&mut g.face));
     }
 
+    /// Whether somebody else may be taken without the operator, when the held one is gone.
+    pub fn may_choose(&mut self, _may: bool) {}
+
+    /// Whether somebody else was taken that way since the last call.
+    pub fn has_chosen(&mut self) -> bool {
+        false
+    }
+
     /// The operator starts anew: whoever is nearest to the wish.
     pub fn forget(&mut self) {
         (self.last, self.head, self.held, self.followed) = (None, None, None, None);
@@ -1051,6 +1059,85 @@ mod tests {
             }
         }
         t
+    }
+
+    /// The held one is gone after 4000 ms and somebody else, who looks like `who`, is at `x`. Returns
+    /// when they were taken.
+    fn another_comes(t: &mut Target, may: bool, who: usize, x: f64) -> Option<u64> {
+        t.may_choose(may);
+        (4160..12_000).step_by(260).find(|&now| {
+            t.found(now, &[face(x, 320.0)], 960.0, 540.0);
+            let taken = t.is_found();
+            if !taken && let Some((id, _)) = t.wants(now) {
+                t.told(now + 100, id, Some(portrait(who)));
+            }
+            taken
+        })
+    }
+
+    #[test]
+    fn with_the_permission_the_next_singer_is_taken() {
+        let mut t = known();
+        let taken = another_comes(&mut t, true, 1, 700.0).expect("nobody is taken");
+        assert!((5000..7500).contains(&taken), "{taken}");
+        assert!(t.has_chosen() && !t.has_chosen(), "told once");
+        // From now on this one is held, and the first one is somebody else.
+        assert!(!t.knows_them());
+        let (id, _) = t.wants(taken).expect("they are learnt");
+        t.told(taken + 100, id, Some(portrait(1)));
+        assert!(t.knows_them());
+    }
+
+    #[test]
+    fn without_the_permission_nobody_is_taken() {
+        let mut t = known();
+        assert_eq!(another_comes(&mut t, false, 1, 700.0), None);
+        assert!(!t.has_chosen());
+    }
+
+    #[test]
+    fn with_the_permission_the_held_one_is_still_known_when_they_come_back() {
+        let mut t = known();
+        assert!(another_comes(&mut t, true, 0, 300.0).is_some());
+        assert!(!t.has_chosen() && t.knows_them());
+    }
+
+    #[test]
+    fn with_the_permission_nobody_is_taken_while_the_held_one_is_seen() {
+        let mut t = known();
+        t.may_choose(true);
+        for now in (4160..12_000).step_by(260) {
+            t.found(
+                now,
+                &[face(500.0, 300.0), face(1000.0, 300.0)],
+                400.0,
+                300.0,
+            );
+            if let Some((id, f)) = t.wants(now) {
+                t.told(now + 100, id, Some(portrait(usize::from(f.x < 800.0))));
+            }
+            assert_eq!(middle(&t, now), Some((1000, 300)), "{now}");
+        }
+        assert!(!t.has_chosen());
+    }
+
+    #[test]
+    fn with_the_permission_whoever_is_not_known_to_be_another_one_is_not_taken() {
+        // Blurred or from the side: it may be the held one.
+        let mut t = known();
+        t.may_choose(true);
+        for now in (4160..12_000).step_by(260) {
+            t.found(now, &[face(700.0, 320.0)], 960.0, 540.0);
+            if let Some((id, _)) = t.wants(now) {
+                let sharp = Portrait {
+                    sharp: false,
+                    good: false,
+                    ..portrait(1)
+                };
+                t.told(now + 100, id, Some(sharp));
+            }
+            assert!(!t.is_found(), "{now}");
+        }
     }
 
     /// Third review of 27.12.2026: the look was from before the jump, and proved whoever was there
