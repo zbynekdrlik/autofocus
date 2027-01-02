@@ -1,0 +1,75 @@
+passed
+commit 7e7ef46e68a0e4d96cbc93fb21da80345bebdffa, 2027-01-02T13:30Z
+blurred-start          play 0: on others 0.5 s, in one piece 0.5, held 88.9 %, 14 looks, 37.5 % of a core, at [19.0]
+blurred-start          play 1: on others 0.5 s, in one piece 0.5, held 86.1 %, 15 looks, 40.1 % of a core, at [19.0]
+blurred-start          play 2: on others 0.0 s, in one piece 0.0, held 66.7 %, 14 looks, 38.4 % of a core, at []
+blurred-start          play 3: on others 0.5 s, in one piece 0.5, held 97.2 %, 14 looks, 36.3 % of a core, at [19.0]
+blurred-start          play 4: on others 0.5 s, in one piece 0.5, held 83.3 %, 15 looks, 39.7 % of a core, at [19.0]
+blurred-start          on others at most  0.5 s ( 0.5), mean  0.4 ( 0.4), in one piece 0.5 (0.5) | held  84.4 % (at least  84.4), 66.7 (66.7) to 97.2
+crossing-heads         play 0: on others 0.5 s, in one piece 0.5, held 50.0 %, 29 looks, 41.3 % of a core, at [19.0]
+crossing-heads         play 1: on others 0.5 s, in one piece 0.5, held 56.2 %, 29 looks, 41.3 % of a core, at [18.5]
+crossing-heads         play 2: on others 1.5 s, in one piece 1.0, held 46.9 %, 28 looks, 41.0 % of a core, at [19.0, 19.5, 21.5]
+crossing-heads         play 3: on others 0.0 s, in one piece 0.0, held 59.4 %, 29 looks, 41.9 % of a core, at []
+crossing-heads         play 4: on others 0.0 s, in one piece 0.0, held 57.8 %, 29 looks, 41.9 % of a core, at []
+crossing-heads         on others at most  1.5 s ( 1.5), mean  0.5 ( 0.5), in one piece 1.0 (1.0) | held  54.1 % (at least  54.1), 46.9 (46.9) to 59.4
+another-comes          play 0: on others 3.0 s, in one piece 1.0, held 92.9 %, 49 looks, 36.1 % of a core, at [4.0, 4.5, 6.0, 13.0, 13.5, 14.5]
+another-comes          play 1: on others 2.5 s, in one piece 1.0, held 91.4 %, 38 looks, 30.4 % of a core, at [4.0, 4.5, 6.0, 13.0, 13.5]
+another-comes          play 2: on others 2.5 s, in one piece 1.0, held 84.3 %, 36 looks, 29.9 % of a core, at [4.0, 4.5, 6.0, 13.0, 13.5]
+another-comes          play 3: on others 1.5 s, in one piece 0.5, held 85.7 %, 36 looks, 30.1 % of a core, at [4.0, 12.0, 13.0]
+another-comes          play 4: on others 1.5 s, in one piece 0.5, held 84.3 %, 35 looks, 29.8 % of a core, at [4.0, 12.0, 13.0]
+another-comes          on others at most  3.0 s ( 3.0), mean  2.2 ( 2.2), in one piece 1.0 (1.0) | held  87.7 % (at least  87.7), 84.3 (84.3) to 92.9
+behind-the-boy         play 0: on others 6.0 s, in one piece 1.5, held 77.4 %, 36 looks, 36.2 % of a core, at [2.5, 3.0, 18.5, 19.5, 20.0, 27.0, 27.5, 28.0, 43.
+behind-the-boy         play 1: on others 5.5 s, in one piece 1.5, held 67.9 %, 36 looks, 36.1 % of a core, at [2.5, 3.0, 18.5, 19.5, 20.0, 27.0, 27.5, 28.0, 43.
+behind-the-boy         play 2: on others 7.0 s, in one piece 3.0, held 52.8 %, 30 looks, 33.3 % of a core, at [2.5, 3.0, 18.5, 19.5, 20.0, 20.5, 27.0, 27.5, 28.
+behind-the-boy         play 3: on others 7.0 s, in one piece 2.0, held 77.4 %, 28 looks, 32.1 % of a core, at [2.5, 3.0, 3.5, 10.0, 10.5, 11.5, 18.5, 19.5, 27.0
+behind-the-boy         play 4: on others 7.5 s, in one piece 2.5, held 64.2 %, 30 looks, 33.1 % of a core, at [2.5, 3.0, 3.5, 10.0, 10.5, 11.5, 18.5, 19.5, 27.0
+behind-the-boy         on others at most  7.5 s ( 7.5), mean  6.6 ( 6.6), in one piece 3.0 (3.0) | held  67.9 % (at least  67.9), 52.8 (52.8) to 77.4
+one-alone              play 0: on others 0.0 s, in one piece 0.0, held 100.0 %, 12 looks, 23.3 % of a core, at []
+one-alone              play 1: on others 0.0 s, in one piece 0.0, held 100.0 %, 12 looks, 23.3 % of a core, at []
+one-alone              play 2: on others 0.0 s, in one piece 0.0, held 100.0 %, 10 looks, 22.1 % of a core, at []
+one-alone              play 3: on others 0.0 s, in one piece 0.0, held 100.0 %, 12 looks, 23.2 % of a core, at []
+one-alone              play 4: on others 0.0 s, in one piece 0.0, held 100.0 %, 11 looks, 23.2 % of a core, at []
+one-alone              on others at most  0.0 s ( 0.0), mean  0.0 ( 0.0), in one piece 0.0 (0.0) | held 100.0 % (at least 100.0), 100.0 (100.0) to 100.0
+looks-down             play 0: on others 0.0 s, in one piece 0.0, held 96.3 %, 31 looks, 29.9 % of a core, at []
+looks-down             play 1: on others 0.0 s, in one piece 0.0, held 95.4 %, 31 looks, 30.1 % of a core, at []
+looks-down             play 2: on others 0.0 s, in one piece 0.0, held 94.4 %, 27 looks, 27.5 % of a core, at []
+looks-down             play 3: on others 0.0 s, in one piece 0.0, held 100.0 %, 27 looks, 28.3 % of a core, at []
+looks-down             play 4: on others 0.0 s, in one piece 0.0, held 99.1 %, 30 looks, 29.7 % of a core, at []
+looks-down             on others at most  0.0 s ( 0.0), mean  0.0 ( 0.0), in one piece 0.0 (0.0) | held  97.0 % (at least  97.0), 94.4 (94.4) to 100.0
+hidden-and-back        play 0: on others 0.0 s, in one piece 0.0, held 67.4 %, 43 looks, 39.9 % of a core, at []
+hidden-and-back        play 1: on others 0.0 s, in one piece 0.0, held 61.6 %, 44 looks, 39.9 % of a core, at []
+hidden-and-back        play 2: on others 0.0 s, in one piece 0.0, held 64.0 %, 42 looks, 40.1 % of a core, at []
+hidden-and-back        play 3: on others 0.0 s, in one piece 0.0, held 61.6 %, 42 looks, 40.3 % of a core, at []
+hidden-and-back        play 4: on others 0.0 s, in one piece 0.0, held 52.3 %, 42 looks, 40.0 % of a core, at []
+hidden-and-back        on others at most  0.0 s ( 0.0), mean  0.0 ( 0.0), in one piece 0.0 (0.0) | held  61.4 % (at least  61.4), 52.3 (52.3) to 67.4
+song-next-singer       play 0: on others 1.0 s, in one piece 0.5, held 98.2 %, 26 looks, 36.5 % of a core, at [5.5, 37.5]
+song-next-singer       play 1: on others 1.0 s, in one piece 0.5, held 96.4 %, 24 looks, 35.7 % of a core, at [5.5, 37.5]
+song-next-singer       play 2: on others 1.0 s, in one piece 0.5, held 98.2 %, 23 looks, 34.7 % of a core, at [5.5, 37.5]
+song-next-singer       play 3: on others 0.5 s, in one piece 0.5, held 96.4 %, 26 looks, 36.6 % of a core, at [37.5]
+song-next-singer       play 4: on others 0.5 s, in one piece 0.5, held 94.6 %, 25 looks, 37.1 % of a core, at [37.5]
+song-next-singer       on others at most  1.0 s ( 1.0), mean  0.8 ( 0.8), in one piece 0.5 (0.5) | held  96.8 % (at least  96.8), 94.6 (94.6) to 98.2
+song                   play 0: on others 0.5 s, in one piece 0.5, held 70.0 %, 57 looks, 38.3 % of a core, at [13.5]
+song                   play 1: on others 0.5 s, in one piece 0.5, held 70.0 %, 55 looks, 37.8 % of a core, at [13.5]
+song                   play 2: on others 0.5 s, in one piece 0.5, held 65.0 %, 50 looks, 36.1 % of a core, at [13.5]
+song                   play 3: on others 0.0 s, in one piece 0.0, held 67.5 %, 52 looks, 36.8 % of a core, at []
+song                   play 4: on others 0.0 s, in one piece 0.0, held 60.0 %, 52 looks, 36.5 % of a core, at []
+song                   on others at most  0.5 s ( 0.5), mean  0.3 ( 0.3), in one piece 0.5 (0.5) | held  66.5 % (at least  66.5), 60.0 (60.0) to 70.0
+turned-among-singers   play 0: on others 1.0 s, in one piece 0.5, held 63.1 %, 45 looks, 40.1 % of a core, at [6.0, 48.0]
+turned-among-singers   play 1: on others 1.5 s, in one piece 0.5, held 51.5 %, 44 looks, 39.9 % of a core, at [6.0, 44.5, 48.0]
+turned-among-singers   play 2: on others 0.0 s, in one piece 0.0, held 46.6 %, 43 looks, 39.8 % of a core, at []
+turned-among-singers   play 3: on others 0.5 s, in one piece 0.5, held 49.5 %, 45 looks, 39.9 % of a core, at [48.0]
+turned-among-singers   play 4: on others 0.5 s, in one piece 0.5, held 43.7 %, 47 looks, 40.0 % of a core, at [48.0]
+turned-among-singers   on others at most  1.5 s ( 1.5), mean  0.7 ( 0.7), in one piece 0.5 (0.5) | held  50.9 % (at least  50.9), 43.7 (43.7) to 63.1
+walks-behind-people    play 0: on others 0.0 s, in one piece 0.0, held 73.1 %, 25 looks, 41.8 % of a core, at []
+walks-behind-people    play 1: on others 0.0 s, in one piece 0.0, held 46.2 %, 25 looks, 40.8 % of a core, at []
+walks-behind-people    play 2: on others 0.0 s, in one piece 0.0, held 42.3 %, 24 looks, 40.0 % of a core, at []
+walks-behind-people    play 3: on others 1.0 s, in one piece 1.0, held 76.9 %, 24 looks, 41.3 % of a core, at [19.0]
+walks-behind-people    play 4: on others 0.0 s, in one piece 0.0, held 61.5 %, 23 looks, 40.1 % of a core, at []
+walks-behind-people    on others at most  1.0 s ( 1.0), mean  0.2 ( 0.2), in one piece 1.0 (1.0) | held  60.0 % (at least  60.0), 42.3 (42.3) to 76.9
+wide-cam3              play 0: on others 0.0 s, in one piece 0.0, held 94.7 %, 29 looks, 37.6 % of a core, at []
+wide-cam3              play 1: on others 0.0 s, in one piece 0.0, held 76.3 %, 29 looks, 37.3 % of a core, at []
+wide-cam3              play 2: on others 0.0 s, in one piece 0.0, held 86.8 %, 28 looks, 36.7 % of a core, at []
+wide-cam3              play 3: on others 0.0 s, in one piece 0.0, held 92.1 %, 28 looks, 37.2 % of a core, at []
+wide-cam3              play 4: on others 2.0 s, in one piece 1.0, held 57.9 %, 28 looks, 38.4 % of a core, at [19.0, 30.0]
+wide-cam3              on others at most  2.0 s ( 2.0), mean  0.4 ( 0.4), in one piece 1.0 (1.0) | held  81.6 % (at least  81.6), 57.9 (57.9) to 94.7
+12 clips, failed: []
