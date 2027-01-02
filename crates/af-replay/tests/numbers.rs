@@ -30,15 +30,23 @@ fn with_the_permission_to_choose_nobody_in_the_picture_is_left() {
     for name in Clip::all().unwrap() {
         let clip = Clip::load(&name).unwrap();
         let limits = match name.as_str() {
-            // There the camera goes on to the next one.
-            "song" | "worship-by-turns" => continue,
-            // Hands and heads are in front of the preacher for up to 14 s.
+            // There the held one really goes: the camera leaves them, or they leave.
+            "song" | "worship-by-turns" | "another-comes" => continue,
+            // Two sermons, where the permission never holds, and the camera is turned to and fro while the
+            // preacher is not found. This is what it costs there.
             "hidden-and-back" => Limits {
                 others: 3.0,
                 mean: 0.9,
                 longest: 1.5,
-                right: 56.0,
-                least: 23.0,
+                right: 53.0,
+                least: 8.0,
+            },
+            "turned-among-singers" => Limits {
+                others: 2.5,
+                mean: 2.0,
+                longest: 1.5,
+                right: 52.5,
+                least: 33.0,
             },
             _ => clip.numbers,
         };
