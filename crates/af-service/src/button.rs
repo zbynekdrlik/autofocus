@@ -164,11 +164,17 @@ fn switch(service: &Service, state: PowerState, button: &str) -> bool {
 /// Follow the buttons for good, on a thread of its own, and read the focal length with them.
 pub fn watch(service: &Service, relay: &Relay, focal_length: &FocalLength) -> Infallible {
     let mut buttons = Buttons::default();
+    let mut changed = Changed::default();
     loop {
         let read = relay.assist();
         let problem = match &read {
             Ok(camera) => {
                 focal_length.set(camera.focal_length);
+                if let Some(lens) =
+                    changed.read(service.lens(), camera.focal_length, Instant::now())
+                {
+                    service.set_lens(lens);
+                }
                 camera.problem().map(str::to_owned)
             }
             Err(e) => Some(e.clone()),
@@ -182,13 +188,30 @@ pub fn watch(service: &Service, relay: &Relay, focal_length: &FocalLength) -> In
 
 /// Sees which lens is on the camera: two of them are changed between the cameras (#29).
 #[derive(Debug, Default)]
-pub struct Changed;
+pub struct Changed {
+    /// The other lens that the focal length tells, since when, and when it was told last.
+    other: Option<(Lens, Instant, Instant)>,
+}
+
+/// It has to be told for so long, without a longer break than this.
+const LENS_SURE: Duration = Duration::from_secs(1);
+const LENS_BREAK: Duration = Duration::from_secs(2);
 
 impl Changed {
     /// Take one reading of the focal length. `set` is the lens that autofocus counts with. Returns
     /// another one when it is sure.
-    pub fn read(&mut self, _set: Lens, _focal_length: Option<f64>, _now: Instant) -> Option<Lens> {
-        None
+    pub fn read(&mut self, set: Lens, focal_length: Option<f64>, now: Instant) -> Option<Lens> {
+        let lens = set.at(focal_length?);
+        if lens == set {
+            self.other = None;
+            return None;
+        }
+        let since = match self.other {
+            Some((other, since, last)) if other == lens && now - last <= LENS_BREAK => since,
+            _ => now,
+        };
+        self.other = Some((lens, since, now));
+        (now - since >= LENS_SURE).then_some(lens)
     }
 }
 

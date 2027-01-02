@@ -308,6 +308,8 @@ impl<L: Lens> Engine<L> {
         self.pilot = Pilot::new(config);
         self.pilot.on_air(self.on_air);
         self.delay_ms = config.delay_ms;
+        // With the wrong lens nothing was found, so the search that switching on allows comes again.
+        self.fresh |= self.on && self.kind != config.lens;
         self.kind = config.lens;
         self.meter = Meter::default();
         self.start_over();

@@ -230,6 +230,7 @@ impl Panel {
             Some(mm) => self.text(762, 44.0, &format!("{mm} mm"), WHITE),
             None => self.text(762, 44.0, "–", GREY),
         }
+        self.text(795, 18.0, view.lens.millimetres(), GREY);
     }
 
     fn label(&mut self, y: usize, text: &str) {

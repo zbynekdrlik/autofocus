@@ -49,11 +49,33 @@ pub enum Lens {
     Canon16To35,
 }
 
+/// Below the first one only the 16-35 can be on the camera, above the second one only the 24-105.
+/// Each is a millimetre beside the end of the other lens, because the camera rounds.
+const ONLY_WIDE: f64 = 23.0;
+const ONLY_LONG: f64 = 36.0;
+
 impl Lens {
-    /// The lens that is on the camera when it tells this focal length. Nobody can tell most of them
-    /// apart, so they stay what they are set to.
-    pub fn at(self, _focal_length: f64) -> Self {
-        self
+    /// The lens that is on the camera when it tells this focal length. Two lenses of Poprad are
+    /// changed between their cameras, and a Pocket 6K tells no name (#29). Every other lens stays
+    /// what it is set to, and between the two limits these do too.
+    pub fn at(self, focal_length: f64) -> Self {
+        match self {
+            Self::Canon24To105 | Self::Canon16To35 if focal_length < ONLY_WIDE => Self::Canon16To35,
+            Self::Canon24To105 | Self::Canon16To35 if focal_length > ONLY_LONG => {
+                Self::Canon24To105
+            }
+            _ => self,
+        }
+    }
+
+    /// Its focal lengths, as written on it.
+    pub fn millimetres(self) -> &'static str {
+        match self {
+            Self::Lumix100To300 => "100–300",
+            Self::Canon24To105 | Self::Canon24To105Reduced => "24–105",
+            Self::Canon70To200 => "70–200",
+            Self::Canon16To35 => "16–35",
+        }
     }
 }
 
