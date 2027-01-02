@@ -854,6 +854,131 @@ fn switched_on_far_out_of_focus_before_a_visible_person_the_long_canon_comes_bac
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
+/// Poprad, 30.12.2026: switched on at 140 mm with the lens at 0.64 to 0.66 it never came back.
+#[test]
+fn switched_on_in_a_complete_blur_it_goes_where_somebody_can_be_sharp() {
+    let (canon, lumix) = (lens::Lens::Canon70To200, lens::Lens::Lumix100To300);
+    let mut slow = Vec::new();
+    for (on, mms, starts) in [
+        (canon, [100.0, 140.0, 200.0], [0.56, 0.65, 0.70, 0.86, 0.95]),
+        (lumix, [120.0, 188.0, 290.0], [0.70, 0.75, 0.80, 0.95, 0.98]),
+    ] {
+        let config = Config {
+            lens: on,
+            ..Config::default()
+        };
+        for (mm, start) in mms.into_iter().flat_map(|mm| starts.map(|s| (mm, s))) {
+            // The face is found in every blur, or only near the sharp place. And somebody was sharp
+            // before, or nobody yet.
+            for (vanishes, ms) in [(f64::INFINITY, 2500), (12.0, 6000)] {
+                for known in [true, false] {
+                    let mut rig = Rig::on(on, mm, 0.0, config, 0);
+                    rig.engine.set_on(false);
+                    if !known {
+                        rig.engine = Engine::new(Handle(rig.lens.clone()), config);
+                    }
+                    rig.vanishes = vanishes;
+                    rig.lens.set(start);
+                    rig.run(3000);
+                    rig.engine.set_on(true);
+                    rig.run(ms);
+                    if rig.away() > 0.7 {
+                        slow.push(format!("{mm} from {start}, {vanishes}, {known}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(slow.is_empty(), "{} of 60: {slow:#?}", slow.len());
+}
+
+/// Third review of pull request 44: somebody who stands much nearer than usual was not found any more.
+#[test]
+fn switched_on_in_a_complete_blur_it_finds_somebody_far_from_the_usual_place_too() {
+    let mut lost = Vec::new();
+    let all = [
+        (lens::Lens::Canon70To200, 140.0),
+        (lens::Lens::Canon70To200, 100.0),
+        (lens::Lens::Canon24To105, 105.0),
+    ];
+    for (on, mm) in all {
+        let config = Config {
+            lens: on,
+            ..Config::default()
+        };
+        for nearer in [0.08, 0.12, 0.16] {
+            // From before them, where the lens stands before everything that is usual, it gets only as
+            // near as 0.09 before the usual place: that limit is older.
+            let starts: &[f64] = if nearer < 0.1 {
+                &[-8.0, -5.0, 5.0, 8.0]
+            } else {
+                &[5.0, 8.0]
+            };
+            for widths in starts {
+                let mut rig = Rig::on(on, mm, 0.0, config, 0);
+                rig.engine.set_on(false);
+                rig.engine = Engine::new(Handle(rig.lens.clone()), config);
+                rig.offset = -nearer;
+                rig.lens.set(rig.best() + widths * rig.width());
+                rig.run(3000);
+                rig.engine.set_on(true);
+                rig.run(16_000);
+                if rig.away() > 0.7 {
+                    lost.push(format!("{mm} mm, {nearer}, {widths}: {:.0}", rig.away()));
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} of 24: {lost:#?}", lost.len());
+}
+
+/// Fourth review of pull request 44: the face is found only near the sharp place, and the lens left it
+/// for the usual place.
+#[test]
+fn a_face_that_goes_on_the_way_to_the_usual_place_brings_the_lens_back() {
+    let mut lost = Vec::new();
+    for (on, mm) in [
+        (lens::Lens::Lumix100To300, 290.0),
+        (lens::Lens::Lumix100To300, 200.0),
+        (lens::Lens::Canon70To200, 200.0),
+        (lens::Lens::Canon70To200, 140.0),
+    ] {
+        let config = Config {
+            lens: on,
+            ..Config::default()
+        };
+        for off in [-0.04, 0.04] {
+            for widths in [-8.0, -4.0, 4.0, 8.0] {
+                if mm == 290.0 && f64::abs(widths) > 5.0 {
+                    // It was never found there: eight widths are 0.03 of the travel, and the face is lost
+                    // at once.
+                    continue;
+                }
+                for again in [false, true] {
+                    let mut rig = Rig::on(on, mm, 0.0, config, 0);
+                    rig.engine.set_on(false);
+                    rig.engine = Engine::new(Handle(rig.lens.clone()), config);
+                    rig.vanishes = 12.0;
+                    rig.offset = off;
+                    rig.lens.set(rig.best() + widths * rig.width());
+                    rig.run(3000);
+                    rig.engine.set_on(true);
+                    rig.run(1600);
+                    if again {
+                        // HFR in the middle of the search.
+                        rig.engine.look_again();
+                    }
+                    rig.run(18_000);
+                    if rig.away() > 0.7 {
+                        lost.push(format!("{on:?} {mm}, {off}, {widths}, {again}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{} of 56: {lost:#?}", lost.len());
+}
+
 #[test]
 fn a_lens_that_is_recognised_right_after_switching_on_still_may_search() {
     // Switching on allows one search over the whole way, and only the operator can allow another.

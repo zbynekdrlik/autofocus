@@ -30,6 +30,8 @@ struct World {
     /// The zoom is known, so the face has a size and a percentage.
     sized: AtomicBool,
     pressed: AtomicBool,
+    /// Somebody else is taken without the button.
+    itself: AtomicBool,
     /// How far the lens is from the sharp place, and how far it was at most.
     away: Mutex<f64>,
     most: Mutex<f64>,
@@ -66,6 +68,10 @@ impl Drop for Source {
 impl Frames for Source {
     fn another_person(&mut self) -> bool {
         self.0.pressed.load(Ordering::SeqCst)
+    }
+
+    fn another_by_itself(&mut self) -> bool {
+        self.0.itself.load(Ordering::SeqCst)
     }
 
     fn is_unknown(&self) -> bool {
@@ -217,6 +223,10 @@ async fn the_loop_follows_the_operator_and_survives_lost_frames() {
         world.pressed.store(true, Ordering::SeqCst);
         until("another person", || service.report().quality.is_none());
         world.pressed.store(false, Ordering::SeqCst);
+        until("a percentage again", || service.report().quality.is_some());
+        world.itself.store(true, Ordering::SeqCst);
+        until("another by itself", || service.report().quality.is_none());
+        world.itself.store(false, Ordering::SeqCst);
         world.sized.store(false, Ordering::SeqCst);
         until("holding without a size", || activity() == Activity::Holding);
 

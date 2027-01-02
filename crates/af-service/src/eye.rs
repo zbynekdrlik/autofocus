@@ -131,6 +131,7 @@ pub struct Eye {
     /// Presses of the button that wait for a picture.
     presses: u32,
     another: bool,
+    by_itself: bool,
     again: bool,
     face_worth: f64,
     next_find: u64,
@@ -166,6 +167,7 @@ impl Eye {
             missing: None,
             presses: 0,
             another: false,
+            by_itself: false,
             again: false,
             face_worth: FACE_WORTH,
             next_find: 0,
@@ -264,6 +266,11 @@ impl Eye {
         std::mem::take(&mut self.another)
     }
 
+    /// Whether another person was taken without the button since the last call.
+    pub fn another_by_itself(&mut self) -> bool {
+        std::mem::take(&mut self.by_itself)
+    }
+
     /// Whether the button was pressed since the last call and nobody else could be chosen.
     pub fn look_again(&mut self) -> bool {
         std::mem::take(&mut self.again)
@@ -336,11 +343,13 @@ impl Eye {
         if std::mem::take(&mut self.starts) {
             self.who.switched_on(now);
         }
+        self.who.may_choose(self.faces.may_choose());
         self.presses += self.faces.pressed();
         if self.presses > 0 && config.follow_face {
             // The others may be known from a second ago, and they walk. A late picture fails here,
             // and the press waits for the next one.
             self.who.look_everywhere();
+            self.who.may_choose(false);
             self.wide = None;
             self.find(now, picture, config, true)?;
         }
@@ -447,6 +456,10 @@ impl Eye {
             spend(replay, BODIES_MS);
             find_people(people, whole(small, picture)?)
         })?;
+        if self.who.has_chosen() {
+            tracing::info!("the followed person is gone, and another one is taken");
+            self.by_itself = true;
+        }
         if let Some(face) = untied {
             self.tie(now, &face, picture)?;
         }

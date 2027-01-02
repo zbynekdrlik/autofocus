@@ -1,6 +1,7 @@
-//! What goes on in the hall: the scene and the microphones. It is logged and shown. Nothing that
-//! moves the lens reads it (issue #32).
+//! What goes on in the hall: the scene and the microphones. They are logged and shown, and the scene
+//! tells when another person may be followed without a press of the button (issue #32).
 
+use af_core::controller::OnAir;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -12,6 +13,9 @@ use tokio::time::Instant;
 const BEGINS: Duration = Duration::from_millis(900);
 /// Breaths and the pauses between sentences are shorter.
 const ENDS: Duration = Duration::from_secs(3);
+
+/// The scene of the songs, as Companion calls it.
+const WORSHIP: &str = "chvaly";
 
 /// A program that is listened to.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -86,6 +90,13 @@ pub struct Hall {
 }
 
 impl Hall {
+    /// Whether autofocus may go on to another person by itself when the held one is gone: from singer to
+    /// singer, while nobody on air sees it (the owner, 29.12.2026).
+    pub fn may_choose(&self, on_air: OnAir) -> bool {
+        let worship = self.scene.as_deref() == Some(WORSHIP);
+        worship && matches!(on_air, OnAir::Preview | OnAir::No)
+    }
+
     /// For the status.
     pub fn shown(&self) -> Value {
         json!({"scene": self.scene, "microphones": self.microphones})
@@ -129,6 +140,20 @@ impl Voices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_person_may_be_chosen_only_in_worship_off_air() {
+        for scene in [None, Some(""), Some("kazen"), Some("chvaly")] {
+            let hall = Hall {
+                scene: scene.map(str::to_owned),
+                ..Hall::default()
+            };
+            for on_air in [OnAir::Program, OnAir::Preview, OnAir::No, OnAir::Unknown] {
+                let may = scene == Some("chvaly") && matches!(on_air, OnAir::Preview | OnAir::No);
+                assert_eq!(hall.may_choose(on_air), may, "{scene:?} {on_air:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_pause_between_sentences_and_a_cough_change_nothing() {

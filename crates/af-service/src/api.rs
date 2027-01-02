@@ -127,6 +127,12 @@ impl Service {
         });
     }
 
+    /// Tell the eye whether it may go on to another person by itself now.
+    pub fn allow_choice(&self) {
+        let may = self.hall.borrow().may_choose(self.on_air());
+        self.faces.allow_choice(may);
+    }
+
     /// The faces in the picture, and the button that picks the next one.
     pub fn faces(&self) -> &Faces {
         &self.faces

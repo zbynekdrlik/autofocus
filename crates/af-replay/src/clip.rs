@@ -44,6 +44,9 @@ pub struct Clip {
     pub held: char,
     /// The button is pressed then, and this one is held from then on.
     pub presses: Vec<(f64, char)>,
+    /// The camera is on the next one then, and nobody presses: this one should be held from then on.
+    /// With any of these, another person may be taken without the button.
+    pub goes: Vec<(f64, char)>,
     /// Where somebody is chosen at first.
     pub wish: (f64, f64),
     /// The width of a head, in pixels.
@@ -96,6 +99,7 @@ impl Clip {
             name: name.to_owned(),
             held: '-',
             presses: Vec::new(),
+            goes: Vec::new(),
             wish: (960.0, 300.0),
             head: 0.0,
             step: 0.0,
@@ -123,6 +127,7 @@ impl Clip {
         match first {
             "held" => self.held = value(words)?,
             "press" => self.presses.push((value(words)?, value(words)?)),
+            "goes" => self.goes.push((value(words)?, value(words)?)),
             "wish" => self.wish = (value(words)?, value(words)?),
             "head" => self.head = value(words)?,
             "step" => self.step = value(words)?,
@@ -162,18 +167,29 @@ impl Clip {
         Ok(())
     }
 
+    /// Whether another person may be taken without the button.
+    pub fn may_choose(&self) -> bool {
+        !self.goes.is_empty()
+    }
+
+    /// From when on somebody else should be held, with the button and without it.
+    pub fn changes(&self) -> impl Iterator<Item = (f64, char)> {
+        self.presses.iter().chain(&self.goes).copied()
+    }
+
     /// Who should be held at this time.
     pub fn held_at(&self, at: f64) -> char {
-        let last = self.presses.iter().rfind(|p| p.0 <= at);
-        last.map_or(self.held, |p| p.1)
+        let last = self.changes().filter(|c| c.0 <= at);
+        let last = last.max_by(|a, b| a.0.total_cmp(&b.0));
+        last.map_or(self.held, |c| c.1)
     }
 
     /// Everybody who should be held at some time, in this order.
     pub fn all_held(&self) -> Vec<char> {
         let mut all = vec![self.held];
-        for (_, who) in &self.presses {
-            if !all.contains(who) {
-                all.push(*who);
+        for (_, who) in self.changes() {
+            if !all.contains(&who) {
+                all.push(who);
             }
         }
         all

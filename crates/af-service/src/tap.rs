@@ -201,6 +201,10 @@ impl Frames for Tap {
         self.eye.borrow_mut().another_person()
     }
 
+    fn another_by_itself(&mut self) -> bool {
+        self.eye.borrow_mut().another_by_itself()
+    }
+
     fn look_again(&mut self) -> bool {
         self.eye.borrow_mut().look_again()
     }

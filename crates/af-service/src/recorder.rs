@@ -72,6 +72,8 @@ pub enum Event {
     Hfr {
         another: bool,
     },
+    /// Another person was taken without the button.
+    Another,
     Search {
         begins: bool,
     },
@@ -286,6 +288,7 @@ impl Noted {
             Event::Off => ("off", None, None, None),
             Event::Hfr { another: true } => ("hfrAnotherPerson", None, None, None),
             Event::Hfr { another: false } => ("hfrSamePerson", None, None, None),
+            Event::Another => ("anotherPerson", None, None, None),
             Event::Search { begins } => {
                 let what = ends(*begins, ["searchBegins", "searchEnds"]);
                 (what, None, None, None)

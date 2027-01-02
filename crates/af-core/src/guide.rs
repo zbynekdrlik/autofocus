@@ -220,6 +220,8 @@ const SIZE_SMOOTH_MS: f64 = 600.0;
 /// Standing farther than this before the usual place, the lens is astray, however near a person
 /// could be sharp: from there it would not find its way back to one at the usual distance.
 const ASTRAY: f64 = 0.146;
+/// Somebody very near is sharp so far before the usual place (70-200, 30.12.2026: 0.12 to 0.20).
+const FAR_FROM_USUAL: f64 = 0.2;
 /// The logarithm needs a number above 0.
 const LEAST: f64 = 1.0;
 /// Turned away the size is that of the body, and is smoothed at least this long.
@@ -377,6 +379,8 @@ struct Scan {
     /// How sharp the place was before, if it was measured, and since when the light is out.
     before: Option<f64>,
     dark_since: Option<u64>,
+    /// It began at the usual place: the offset where the lens stood before, and the anchor then.
+    stood: Option<(f64, f64)>,
 }
 
 /// The peak of a scan.
@@ -404,6 +408,7 @@ impl Scan {
             asked: Asked::No,
             before: None,
             dark_since: None,
+            stood: None,
         }
     }
 
@@ -565,6 +570,8 @@ pub struct Guide {
     chosen: bool,
     /// Nobody knows yet how sharp this person gets.
     stranger: bool,
+    /// Since the operator asked last it has looked from the usual place.
+    was_at_usual: bool,
     /// The part of the focus position that follows the face size.
     shift: f64,
     last: Option<u64>,
@@ -706,6 +713,7 @@ impl Guide {
             gap: None,
             chosen: false,
             stranger: false,
+            was_at_usual: false,
             shift: 0.0,
             last: None,
             now_seen: cfg.usual.ln(),
@@ -757,7 +765,9 @@ impl Guide {
         self.content = None;
         self.chosen = false;
         self.has_looked = false;
-        self.scan = None;
+        if let Some(scan) = self.scan.take() {
+            self.go_back(&scan);
+        }
         self.proven = None;
         self.forget();
         self.stranger = true;
@@ -771,6 +781,11 @@ impl Guide {
 
     /// The operator wants a sharp picture now: one whole search is allowed.
     pub fn ask(&mut self) {
+        // Asked in the middle of a search it begins anew, and the lens stands nowhere in particular.
+        if let Some(scan) = self.scan.take_if(|scan| scan.stood.is_some()) {
+            self.go_back(&scan);
+        }
+        self.was_at_usual = false;
         self.permit(Asked::Whole);
         self.tried = None;
         self.in_vain = 0;
@@ -876,6 +891,7 @@ impl Guide {
         self.chosen = false;
         self.started_astray = false;
         self.stranger = false;
+        self.was_at_usual = false;
         self.shift = 0.0;
         self.offset = focus - self.zoom.focus();
         self.sharp_offset = self.offset;
@@ -1029,6 +1045,8 @@ impl Guide {
                 blind.order.reverse();
                 // The last sharp place once more at the end: it stays there if nobody is found.
                 blind.order.splice(0..0, last);
+                // Where the lens stands says nothing, so first where somebody was or usually is sharp.
+                blind.order.extend(self.places.sharp.or(usual));
                 (self.asked, self.asked_at) = (Asked::Person, None);
             }
             blind.since = now;
@@ -1045,7 +1063,12 @@ impl Guide {
             next.clamp(nearest - reach, home + reach)
         });
         // A place is free of the zoom, so that it still holds after one.
-        self.send(now, next + self.zoom.focus())
+        let target = next + self.zoom.focus();
+        if (target - self.anchor).abs() > self.cfg.max_travel {
+            // Whoever is found there has to stay sharp.
+            self.anchor = target;
+        }
+        self.send(now, target)
     }
 
     /// Who sees the picture from now on. On air the lens makes no picture worse to find a better
@@ -1256,10 +1279,17 @@ impl Guide {
         (self.lost_since, self.soft_since, self.unsure) = (None, None, false);
         if !dark && self.may_search_whole() && (self.stranger || long >= PATIENCE_MS) {
             let first = std::mem::take(&mut self.stranger);
-            let middle = self.possible(self.sharp_offset);
+            let begin = self.begin();
+            let middle = self.possible(begin.unwrap_or(self.sharp_offset));
+            let stood = begin.map(|_| (self.offset, self.anchor));
+            if stood.is_some() {
+                // It may be farther from where it was switched on than the lens travels otherwise. When
+                // nobody is found there, the other place is next.
+                self.anchor = middle + self.shift + self.zoom.focus();
+            }
             let target = self.search(now, middle, first);
             if let Some(scan) = &mut self.scan {
-                scan.first = first;
+                (scan.first, scan.stood) = (first, stood);
             }
             return target;
         }
@@ -1270,6 +1300,16 @@ impl Guide {
         (now >= self.next_command)
             .then(|| self.command(now, target))
             .flatten()
+    }
+
+    /// Where to look for somebody of whom nothing can be measured: where the lens stands says nothing
+    /// then. Where somebody was sharp last says most, and where this lens usually is sharp.
+    fn begin(&self) -> Option<f64> {
+        if self.home.is_some() || self.chosen || self.was_at_usual {
+            return None;
+        }
+        let sharp = self.places.sharp.map(|place| place - self.shift);
+        Some(sharp.or(self.zoom.usual_place())? - self.zoom.focus())
     }
 
     /// How far a test move that began at `since` is beside the place now: one side, the other side,
@@ -1680,6 +1720,15 @@ impl Guide {
         self.scan.take_if(|scan| cut && scan.look && !scan.first)
     }
 
+    /// A search from the usual place is over: as it was before, where the lens stood.
+    fn go_back(&mut self, scan: &Scan) {
+        if let Some((offset, anchor)) = scan.stood {
+            self.anchor = anchor;
+            self.offset = self.possible(offset);
+            self.sharp_offset = self.offset;
+        }
+    }
+
     /// A search cannot go on, because the face or the light went: back to where it began, whoever
     /// sees the picture. At a test place nobody is sharp, and a cut would show the jump.
     fn leave(&mut self, now: u64, scan: &Scan) -> Option<f64> {
@@ -1694,6 +1743,13 @@ impl Guide {
         self.in_vain += 1;
         self.lost_on = Some(scan.way);
         self.offset = self.possible(scan.middle);
+        if scan.stood.is_some() {
+            // The face was seen only where the lens stood, so they are looked for there.
+            self.go_back(scan);
+            self.was_at_usual = true;
+            self.in_vain = 0;
+            self.permit(Asked::Person);
+        }
         self.forget();
         self.miss(now);
         self.command(now, self.offset + self.shift + self.zoom.focus())
@@ -1887,11 +1943,20 @@ impl Guide {
         self.command(now, self.offset + self.shift + self.zoom.focus())
     }
 
+    /// How far the lens may go from the anchor. While somebody is looked for from the usual place, as far
+    /// as a person can be from it.
+    fn travel(&self) -> f64 {
+        match self.scan.as_ref().and_then(|scan| scan.stood) {
+            Some(_) => self.cfg.max_travel.max(FAR_FROM_USUAL),
+            None => self.cfg.max_travel,
+        }
+    }
+
     /// Send the lens somewhere, if it is worth a move.
     fn command(&mut self, now: u64, target: f64) -> Option<f64> {
         // Where a face of this size can be sharp is known better than how far the lens may travel
         // from where it was switched on: that may have been out of focus.
-        let travel = self.cfg.max_travel;
+        let travel = self.travel();
         let target = match self.home() {
             Some(_) if self.content.is_none() => {
                 let rest = self.shift + self.zoom.focus();
@@ -2023,6 +2088,23 @@ impl Guide {
             }
             self.known = 0.0;
         }
+        if !found
+            && peak.sharpness < self.least()
+            && let Some((offset, anchor)) = scan.stood
+        {
+            // Somebody who is much nearer than usual: now from where the lens stood.
+            self.anchor = anchor;
+            self.permit(Asked::Person);
+            let target = self.search(now, self.possible(offset), scan.first);
+            if let Some(next) = &mut self.scan {
+                next.first = scan.first;
+            }
+            return target;
+        }
+        if scan.stood.is_some() {
+            // Where they were found they have to stay sharp.
+            self.anchor = self.offset + rest;
+        }
         if !found && peak.sharpness < self.least() {
             // Blurred everywhere, so none of it says anything: go where faces are sharp.
             // If that was the operator's choice, it is no use any more.
@@ -2145,7 +2227,7 @@ impl Guide {
             self.possible(next)
         } else {
             let rest = self.shift + self.zoom.focus();
-            let travel = self.cfg.max_travel;
+            let travel = self.travel();
             self.possible(next.clamp(self.anchor - travel - rest, self.anchor + travel - rest))
         };
     }
