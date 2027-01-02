@@ -27,11 +27,25 @@ const DARKEST: f64 = 30.0;
 /// Below this brightness there are only a few grey values, and their steps look like detail.
 const BLACK: f64 = 10.0;
 
+/// What a movement takes away sideways and not up and down is given back by this part (cam5,
+/// 31.12.2026: with the lens in place, the sharpness of a preacher scatters least so).
+const GIVEN_BACK: f64 = 0.5;
+
+/// Something counted along the rows and along the columns.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ways {
+    sideways: f64,
+    upright: f64,
+}
+
 /// Fine detail in percent of coarse detail, without the sensor noise.
 ///
 /// The amount of detail alone changes with every turn of a head and every change of light. Both
-/// cancel out here, blur does not. On cam5 (22.12.2026) a face in focus has 18 to 27, a little
-/// out of focus 5 to 15, and completely blurred 0 to 1.
+/// cancel out here, blur does not. On cam5 (31.12.2026) a face in focus has 22 to 27, and
+/// completely blurred 0 to 1.
+///
+/// People move sideways, and that smears only the detail along the rows. The lens blurs both ways
+/// alike. So the detail along the columns counts, and the difference tells the movement.
 ///
 /// `None` when the region is too small or does not fit into `luma` with the given `stride`.
 pub fn sharpness(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
@@ -45,13 +59,18 @@ pub fn sharpness(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
     if light < BLACK {
         return Some(0.0);
     }
-    let whole = (coarse - noise).max(0.0) + CONTRAST * light * light + DARKEST;
-    Some(100.0 * (fine - MARGIN * noise).max(0.0) / whole)
+    let least = (CONTRAST * light * light + DARKEST) / 2.0;
+    let part = |fine: f64, coarse: f64, noise: f64| {
+        100.0 * (fine - MARGIN * noise).max(0.0) / ((coarse - noise).max(0.0) + least)
+    };
+    let sideways = part(fine.sideways, coarse.sideways, noise.sideways);
+    let upright = part(fine.upright, coarse.upright, noise.upright);
+    Some(upright + GIVEN_BACK * (upright - sideways).max(0.0))
 }
 
 /// The gradient that the sensor noise alone makes in this region.
-fn noise(luma: &[u8], stride: usize, region: Region) -> f64 {
-    let mut blocks = Vec::new();
+fn noise(luma: &[u8], stride: usize, region: Region) -> Ways {
+    let (mut sideways, mut upright) = (Vec::new(), Vec::new());
     for y in (region.y..(region.y + region.height).saturating_sub(BLOCK)).step_by(BLOCK) {
         for x in (region.x..(region.x + region.width).saturating_sub(BLOCK)).step_by(BLOCK) {
             let block = Region {
@@ -60,16 +79,25 @@ fn noise(luma: &[u8], stride: usize, region: Region) -> f64 {
                 width: BLOCK,
                 height: BLOCK,
             };
-            blocks.extend(gradient(luma, stride, block, 1));
+            if let Some(here) = gradient(luma, stride, block, 1) {
+                sideways.push(here.sideways);
+                upright.push(here.upright);
+            }
         }
     }
-    blocks.sort_by(f64::total_cmp);
-    let smooth = blocks.get((blocks.len() as f64 * SMOOTHEST) as usize);
-    WHOLE_NOISE * smooth.copied().unwrap_or(0.0)
+    let smooth = |mut blocks: Vec<f64>| {
+        blocks.sort_by(f64::total_cmp);
+        let at = (blocks.len() as f64 * SMOOTHEST) as usize;
+        WHOLE_NOISE * blocks.get(at).copied().unwrap_or(0.0)
+    };
+    Ways {
+        sideways: smooth(sideways),
+        upright: smooth(upright),
+    }
 }
 
-/// Mean squared difference of pixels `reach` apart, horizontal plus vertical.
-fn gradient(luma: &[u8], stride: usize, region: Region, reach: usize) -> Option<f64> {
+/// Mean squared difference of pixels `reach` apart.
+fn gradient(luma: &[u8], stride: usize, region: Region, reach: usize) -> Option<Ways> {
     let Region {
         x,
         y,
@@ -94,14 +122,14 @@ fn gradient(luma: &[u8], stride: usize, region: Region, reach: usize) -> Option<
             .map(|(&p, &q)| u64::from(p.abs_diff(q)).pow(2))
             .sum()
     };
-    let horizontal: u64 = (0..height).map(|r| squares(row(r), &row(r)[reach..])).sum();
-    let vertical: u64 = (reach..height)
+    let sideways: u64 = (0..height).map(|r| squares(row(r), &row(r)[reach..])).sum();
+    let upright: u64 = (reach..height)
         .map(|r| squares(row(r), row(r - reach)))
         .sum();
-    Some(
-        horizontal as f64 / ((width - reach) * height) as f64
-            + vertical as f64 / (width * (height - reach)) as f64,
-    )
+    Some(Ways {
+        sideways: sideways as f64 / ((width - reach) * height) as f64,
+        upright: upright as f64 / (width * (height - reach)) as f64,
+    })
 }
 
 #[cfg(test)]
@@ -110,7 +138,7 @@ mod tests {
 
     /// The fine gradient, as the tests below count it.
     fn fine(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
-        gradient(luma, stride, region, FINE)
+        gradient(luma, stride, region, FINE).map(|ways| ways.sideways + ways.upright)
     }
 
     const WHOLE: Region = Region {
