@@ -49,6 +49,11 @@ impl Pilot {
         self.keep(focus);
     }
 
+    /// Whether the lens stays where the operator has set it.
+    pub fn keeps_choice(&self) -> bool {
+        self.guided && self.guide.keeps_choice()
+    }
+
     /// The lens is at this position, but nobody wanted it there: it was zoomed.
     pub fn lens_is_at(&mut self, now: u64, focus: f64) {
         if self.guided {

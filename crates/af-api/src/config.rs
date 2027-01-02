@@ -34,7 +34,7 @@ impl From<Area> for Region {
 }
 
 /// The lens on the camera, see [`lens::Lens`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Lens {
     #[default]
     #[serde(rename = "lumix_100_300")]
@@ -47,6 +47,38 @@ pub enum Lens {
     Canon70To200,
     #[serde(rename = "canon_16_35")]
     Canon16To35,
+}
+
+/// In the first range only the 16-35 can be on the camera, above the second one only the 24-105.
+/// Each is a millimetre beside the end of the other lens, because the camera rounds.
+const ONLY_WIDE: std::ops::Range<f64> = 15.0..23.0;
+const ONLY_LONG: f64 = 36.0;
+
+impl Lens {
+    /// The lens that is on the camera when it tells this focal length. Two lenses of Poprad are
+    /// changed between their cameras, and a Pocket 6K tells no name (#29). Every other lens stays
+    /// what it is set to, and between the two limits these do too.
+    pub fn at(self, focal_length: f64) -> Self {
+        match self {
+            Self::Canon24To105 | Self::Canon16To35 if ONLY_WIDE.contains(&focal_length) => {
+                Self::Canon16To35
+            }
+            Self::Canon24To105 | Self::Canon16To35 if focal_length > ONLY_LONG => {
+                Self::Canon24To105
+            }
+            _ => self,
+        }
+    }
+
+    /// Its focal lengths, as written on it.
+    pub fn millimetres(self) -> &'static str {
+        match self {
+            Self::Lumix100To300 => "100–300",
+            Self::Canon24To105 | Self::Canon24To105Reduced => "24–105",
+            Self::Canon70To200 => "70–200",
+            Self::Canon16To35 => "16–35",
+        }
+    }
 }
 
 impl From<Lens> for lens::Lens {
@@ -209,6 +241,36 @@ mod tests {
         }
         let schema = Config::schema();
         assert_eq!(schema["properties"]["picture_delay_ms"]["maximum"], 500);
+    }
+
+    #[test]
+    fn the_two_lenses_of_poprad_are_told_apart_by_the_focal_length() {
+        let (wide, long) = (Lens::Canon16To35, Lens::Canon24To105);
+        for set in [wide, long] {
+            for mm in [16.0, 20.0, 22.0] {
+                assert_eq!(set.at(mm), wide, "{mm}");
+            }
+            for mm in [37.0, 56.0, 105.0] {
+                assert_eq!(set.at(mm), long, "{mm}");
+            }
+            // Both can be there, also when the camera rounds. And no lens of ours tells 1 mm.
+            for mm in [1.0, 10.0, 23.0, 24.0, 30.0, 35.0, 36.0] {
+                assert_eq!(set.at(mm), set, "{mm}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_lens_is_never_changed_by_the_focal_length() {
+        for set in [
+            Lens::Lumix100To300,
+            Lens::Canon24To105Reduced,
+            Lens::Canon70To200,
+        ] {
+            for mm in [1.0, 16.0, 30.0, 105.0, 300.0] {
+                assert_eq!(set.at(mm), set, "{mm}");
+            }
+        }
     }
 
     #[test]

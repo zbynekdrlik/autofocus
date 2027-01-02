@@ -855,6 +855,74 @@ fn switched_on_far_out_of_focus_before_a_visible_person_the_long_canon_comes_bac
 }
 
 #[test]
+fn a_lens_that_is_recognised_right_after_switching_on_still_may_search() {
+    // Switching on allows one search over the whole way, and only the operator can allow another.
+    let (wide, long) = (lens::Lens::Canon16To35, lens::Lens::Canon24To105);
+    let set = |lens| Config {
+        lens,
+        ..Config::default()
+    };
+    let mut lost = Vec::new();
+    for (on_camera, told, mm) in [(long, wide, 50.0), (long, wide, 105.0)] {
+        for away in [-4.0, 4.0] {
+            for after in [33, 500, 1000] {
+                let mut rig = Rig::on(on_camera, mm, 0.0, set(told), 0);
+                rig.engine.set_on(false);
+                let start = rig.best() + away * rig.width();
+                rig.lens.set(start.clamp(0.1, 0.97));
+                rig.run(1000);
+                rig.engine.set_on(true);
+                rig.run(after);
+                rig.engine.set_config(set(on_camera));
+                rig.run(12_000);
+                if rig.away() > 0.7 {
+                    lost.push(format!("{mm} mm, {away}, {after} ms: {:.1}", rig.away()));
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
+fn a_recognised_lens_leaves_the_focus_that_the_operator_chose() {
+    let (wide, long) = (lens::Lens::Canon16To35, lens::Lens::Canon24To105);
+    let set = |lens| Config {
+        lens,
+        ..Config::default()
+    };
+    let mut stayed = 0;
+    for (on_camera, told, to) in [(wide, long, 18.0), (long, wide, 45.0)] {
+        for face in [true, false] {
+            // The hand rests so long before the zoom, and the lens is recognised so long after it.
+            for (rests, after) in [(600, 1400), (3000, 300), (3000, 1400), (6000, 1000)] {
+                // With and without the change of the lens.
+                let moved = [true, false].map(|seen| {
+                    let mut rig = Rig::on(on_camera, 30.0, 0.0, set(told), 0);
+                    rig.face = face;
+                    rig.run(3000);
+                    rig.lens.set(rig.lens.get() - rig.width());
+                    rig.run(rests);
+                    rig.zoom_to(to, 600);
+                    rig.run(after);
+                    let hand = rig.lens.get();
+                    if seen {
+                        rig.engine.set_config(set(on_camera));
+                    }
+                    rig.run(8000);
+                    (rig.lens.get() - hand).abs() / rig.width()
+                });
+                let case = format!("{to} mm, {face}, {rests}, {after} ms: {moved:.2?} widths");
+                // After a long zoom right after the hand nobody knows what they chose.
+                assert!(moved[0] < 0.3 || moved[1] > 0.3, "{case}");
+                stayed += u32::from(moved[1] < 0.3);
+            }
+        }
+    }
+    assert!(stayed >= 8, "only {stayed} of 16 tell something");
+}
+
+#[test]
 fn the_canon_is_never_sent_to_an_end() {
     // At an end the scale of the lens shifts. Here the person walks until they would be sharp there.
     for (start, nearer) in [(0.96, -0.8), (0.05, 4.0)] {

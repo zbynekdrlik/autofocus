@@ -14,6 +14,7 @@ fn main() -> std::io::Result<()> {
         sharpness,
         focus: (activity != Activity::Off).then_some((893, 860, 920)),
         millimetres: Some(171),
+        lens: af_api::config::Lens::Lumix100To300,
         hfr_switches: false,
     };
     for (name, view) in [
