@@ -2,9 +2,11 @@
 //! tells when another person may be followed without a press of the button (issue #32).
 
 use af_core::controller::OnAir;
+use af_core::target::May;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -16,6 +18,13 @@ const ENDS: Duration = Duration::from_secs(3);
 
 /// The scene of the songs, as Companion calls it.
 const WORSHIP: &str = "chvaly";
+/// From then on, and so long after it began, a new scene may bring another person. Sooner it may have
+/// been pressed by mistake (27.12.2026: taken back after 4 s). In the services of 27. and 31.12.2026 the
+/// next one was there within 16 s.
+const NEW_SCENE: Range<Duration> = Duration::from_secs(3)..Duration::from_secs(20);
+
+/// The one before is pressed again so soon after a new one: that was a mistake, and the time goes on.
+const TAKEN_BACK: Duration = Duration::from_secs(10);
 
 /// A program that is listened to.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -84,6 +93,10 @@ pub struct Microphones {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Hall {
     pub scene: Option<String>,
+    /// The last one with a name since Companion was found, and when it began, if that was seen.
+    last_scene: Option<String>,
+    scene_before: Option<String>,
+    scene_began: Option<Instant>,
     pub companion: Contact,
     pub microphones: Option<Microphones>,
     pub fohmixer: Contact,
@@ -91,10 +104,40 @@ pub struct Hall {
 
 impl Hall {
     /// Whether autofocus may go on to another person by itself when the held one is gone: from singer to
-    /// singer, while nobody on air sees it (the owner, 29.12.2026).
-    pub fn may_choose(&self, on_air: OnAir) -> bool {
+    /// singer, while nobody on air sees it (the owner, 29.12.2026), and for a while after a new scene,
+    /// whoever sees it (28.12.2026).
+    pub fn may_choose(&self, on_air: OnAir, now: Instant) -> May {
         let worship = self.scene.as_deref() == Some(WORSHIP);
-        worship && matches!(on_air, OnAir::Preview | OnAir::No)
+        let off_air = matches!(on_air, OnAir::Preview | OnAir::No);
+        let new = |began| NEW_SCENE.contains(&now.saturating_duration_since(began));
+        if worship && off_air {
+            May::Left
+        } else if self.scene_began.is_some_and(new) {
+            May::Gone
+        } else {
+            May::No
+        }
+    }
+
+    /// The scene as Companion tells it, twice a second.
+    pub fn scene_is(&mut self, scene: String, now: Instant) {
+        if !scene.is_empty() && self.last_scene.as_ref() != Some(&scene) {
+            let before = self.last_scene.replace(scene.clone());
+            let lately = |at| now.saturating_duration_since(at) < TAKEN_BACK;
+            let back = self.scene_before.as_ref() == Some(&scene);
+            if !(back && self.scene_began.is_some_and(lately)) {
+                // Of the first one nobody knows how old it is.
+                self.scene_began = before.as_ref().map(|_| now);
+            }
+            self.scene_before = before;
+        }
+        self.scene = Some(scene);
+    }
+
+    /// Companion does not tell it any more.
+    pub fn scene_is_lost(&mut self) {
+        (self.scene, self.last_scene, self.scene_began) = (None, None, None);
+        self.scene_before = None;
     }
 
     /// For the status.
@@ -149,10 +192,65 @@ mod tests {
                 ..Hall::default()
             };
             for on_air in [OnAir::Program, OnAir::Preview, OnAir::No, OnAir::Unknown] {
-                let may = scene == Some("chvaly") && matches!(on_air, OnAir::Preview | OnAir::No);
-                assert_eq!(hall.may_choose(on_air), may, "{scene:?} {on_air:?}");
+                let off_air = matches!(on_air, OnAir::Preview | OnAir::No);
+                let may = if scene == Some("chvaly") && off_air {
+                    May::Left
+                } else {
+                    May::No
+                };
+                assert_eq!(
+                    hall.may_choose(on_air, Instant::now()),
+                    may,
+                    "{scene:?} {on_air:?}"
+                );
             }
         }
+    }
+
+    /// What happens second by second, and when another person may be chosen on air.
+    fn allowed(heard: &[Option<&str>]) -> Vec<usize> {
+        let (mut hall, began) = (Hall::default(), Instant::now());
+        let mut may = Vec::new();
+        for (second, scene) in heard.iter().enumerate() {
+            let now = began + Duration::from_secs(second as u64);
+            match scene {
+                Some(scene) => hall.scene_is((*scene).to_owned(), now),
+                None => hall.scene_is_lost(),
+            }
+            if hall.may_choose(OnAir::Program, now) != May::No {
+                may.push(second);
+            }
+        }
+        may
+    }
+
+    #[test]
+    fn a_new_scene_allows_another_person_for_a_while_also_on_air() {
+        let mut heard = vec![Some("oznamy"); 10];
+        heard.extend([Some("zbierka"); 40]);
+        assert_eq!(allowed(&heard), (13..30).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn what_is_no_new_scene_allows_nobody() {
+        // The first one that is heard, nobody knows how old it is.
+        assert!(allowed(&[Some("kazen"); 30]).is_empty());
+        // No scene for a moment, and the same again.
+        let mut heard = vec![Some("kazen"); 5];
+        heard.extend([Some(""); 3]);
+        heard.extend([Some("kazen"); 30]);
+        assert!(allowed(&heard).is_empty());
+        // Companion was away, and it may have changed long ago.
+        let mut heard = vec![Some("oznamy"); 5];
+        heard.extend([None; 3]);
+        heard.extend([Some("kazen"); 30]);
+        assert!(allowed(&heard).is_empty());
+        // Pressed by mistake and taken back at once (27.12.2026, 11:10:09): only the last one counts.
+        let mut heard = vec![Some("oznamy"); 5];
+        heard.extend([Some("zbierka"); 2]);
+        heard.extend([Some("oznamy"); 30]);
+        // The time goes on from the first one and does not begin anew.
+        assert_eq!(allowed(&heard), (8..25).collect::<Vec<_>>());
     }
 
     #[test]

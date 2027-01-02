@@ -8,7 +8,7 @@ use af_core::body::{BINS, Look};
 use af_core::budget::Budget;
 use af_core::controller::Frame;
 use af_core::sharpness::{Region, sharpness};
-use af_core::target::Face;
+use af_core::target::{Face, May};
 use af_face::known::Cut;
 use af_face::person::People;
 use af_face::{Detector, Found, SHRINK, View};
@@ -349,7 +349,7 @@ impl Eye {
             // The others may be known from a second ago, and they walk. A late picture fails here,
             // and the press waits for the next one.
             self.who.look_everywhere();
-            self.who.may_choose(false);
+            self.who.may_choose(May::No);
             self.wide = None;
             self.find(now, picture, config, true)?;
         }

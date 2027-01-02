@@ -1,5 +1,6 @@
 //! Every clip as numbers, in every `cargo test`. The pictures are played by scripts/recordings.sh.
 
+use af_core::target::May;
 use af_replay::clip::{Clip, Limits};
 use af_replay::numbers;
 
@@ -7,7 +8,7 @@ use af_replay::numbers;
 fn everyone_is_held_as_well_as_before() {
     let mut faults = Vec::new();
     let names = Clip::all().unwrap();
-    assert!(names.len() >= 14, "{names:?}");
+    assert!(names.len() >= 17, "{names:?}");
     for name in names {
         let clip = Clip::load(&name).unwrap();
         let plays = numbers::play(&clip).unwrap();
@@ -31,7 +32,7 @@ fn with_the_permission_to_choose_nobody_in_the_picture_is_left() {
         let clip = Clip::load(&name).unwrap();
         let limits = match name.as_str() {
             // There the held one really goes: the camera leaves them, or they leave.
-            "song" | "worship-by-turns" | "another-comes" => continue,
+            "song" | "worship-by-turns" | "another-comes" | "scene-collection" => continue,
             // Two sermons, where the permission never holds, and the camera is turned to and fro while the
             // preacher is not found. This is what it costs there.
             "hidden-and-back" => Limits {
@@ -50,8 +51,38 @@ fn with_the_permission_to_choose_nobody_in_the_picture_is_left() {
             },
             _ => clip.numbers,
         };
-        let plays = numbers::play_with(&clip, true).unwrap();
+        let plays = numbers::play_with(&clip, |_| May::Left).unwrap();
         faults.extend(plays.faults(&limits).iter().map(|f| format!("{name}: {f}")));
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// After a new scene everybody may see it, in a sermon too. So there nothing may be worse than without
+/// the permission, although it holds for the whole clip here.
+#[test]
+fn after_a_new_scene_nobody_in_the_picture_is_left() {
+    let mut faults = Vec::new();
+    for name in Clip::all().unwrap() {
+        // There the held one really goes.
+        if [
+            "song",
+            "worship-by-turns",
+            "another-comes",
+            "scene-collection",
+        ]
+        .contains(&name.as_str())
+        {
+            continue;
+        }
+        let clip = Clip::load(&name).unwrap();
+        let plays = numbers::play_with(&clip, |_| May::Gone).unwrap();
+        let mut limits = clip.numbers;
+        if name == "blurred-start" {
+            // One play of ten more at its beginning, and the right one is held longer.
+            limits.mean = 0.4;
+        }
+        let told = plays.faults(&limits);
+        faults.extend(told.iter().map(|f| format!("{name}: {f}")));
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }

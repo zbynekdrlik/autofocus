@@ -129,7 +129,10 @@ impl Service {
 
     /// Tell the eye whether it may go on to another person by itself now.
     pub fn allow_choice(&self) {
-        let may = self.hall.borrow().may_choose(self.on_air());
+        let may = self
+            .hall
+            .borrow()
+            .may_choose(self.on_air(), tokio::time::Instant::now());
         self.faces.allow_choice(may);
     }
 

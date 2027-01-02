@@ -1,6 +1,7 @@
 //! What is known about a clip: `clips/<name>.txt`, first what it is and its limits, then who is
 //! where. Places are those of the middle of the head in the full picture.
 
+use af_core::target::May;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -47,6 +48,8 @@ pub struct Clip {
     /// The camera is on the next one then, and nobody presses: this one should be held from then on.
     /// With any of these, another person may be taken without the button.
     pub goes: Vec<(f64, char)>,
+    /// A new scene begins then, and allows another person for a while.
+    pub scenes: Vec<f64>,
     /// Where somebody is chosen at first.
     pub wish: (f64, f64),
     /// The width of a head, in pixels.
@@ -100,6 +103,7 @@ impl Clip {
             held: '-',
             presses: Vec::new(),
             goes: Vec::new(),
+            scenes: Vec::new(),
             wish: (960.0, 300.0),
             head: 0.0,
             step: 0.0,
@@ -128,6 +132,7 @@ impl Clip {
             "held" => self.held = value(words)?,
             "press" => self.presses.push((value(words)?, value(words)?)),
             "goes" => self.goes.push((value(words)?, value(words)?)),
+            "scene" => self.scenes.push(value(words)?),
             "wish" => self.wish = (value(words)?, value(words)?),
             "head" => self.head = value(words)?,
             "step" => self.step = value(words)?,
@@ -167,9 +172,18 @@ impl Clip {
         Ok(())
     }
 
-    /// Whether another person may be taken without the button.
-    pub fn may_choose(&self) -> bool {
-        !self.goes.is_empty()
+    /// Whether another person may be taken without the button at this time.
+    pub fn may_choose(&self, at: f64) -> May {
+        // As in `Hall::may_choose`.
+        let new = |began: &f64| (began + 3.0..began + 20.0).contains(&at);
+        let worship = self.scenes.is_empty() && !self.goes.is_empty();
+        if self.scenes.iter().any(new) {
+            May::Gone
+        } else if worship {
+            May::Left
+        } else {
+            May::No
+        }
     }
 
     /// From when on somebody else should be held, with the button and without it.
