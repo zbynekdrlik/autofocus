@@ -27,11 +27,26 @@ const DARKEST: f64 = 30.0;
 /// Below this brightness there are only a few grey values, and their steps look like detail.
 const BLACK: f64 = 10.0;
 
+/// What a movement takes away one way and not the other is given back by this part (cam5,
+/// 31.12.2026: with the lens in place, the sharpness of a preacher scatters least so).
+const GIVEN_BACK: f64 = 0.5;
+
+/// Something counted along the rows and along the columns.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ways {
+    sideways: f64,
+    upright: f64,
+}
+
 /// Fine detail in percent of coarse detail, without the sensor noise.
 ///
 /// The amount of detail alone changes with every turn of a head and every change of light. Both
-/// cancel out here, blur does not. On cam5 (22.12.2026) a face in focus has 18 to 27, a little
-/// out of focus 5 to 15, and completely blurred 0 to 1.
+/// cancel out here, blur does not. On cam5 (31.12.2026) a face in focus has 22 to 27, and
+/// completely blurred 0 to 1.
+///
+/// People move sideways, and that smears only the detail along the rows. The lens blurs both ways
+/// alike. So the detail along the columns counts, and the difference tells the movement. Also the
+/// other way round: of a nod, or of a curtain with upright edges only, half of the rest counts.
 ///
 /// `None` when the region is too small or does not fit into `luma` with the given `stride`.
 pub fn sharpness(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
@@ -45,13 +60,18 @@ pub fn sharpness(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
     if light < BLACK {
         return Some(0.0);
     }
-    let whole = (coarse - noise).max(0.0) + CONTRAST * light * light + DARKEST;
-    Some(100.0 * (fine - MARGIN * noise).max(0.0) / whole)
+    let least = (CONTRAST * light * light + DARKEST) / 2.0;
+    let part = |fine: f64, coarse: f64, noise: f64| {
+        100.0 * (fine - MARGIN * noise).max(0.0) / ((coarse - noise).max(0.0) + least)
+    };
+    let sideways = part(fine.sideways, coarse.sideways, noise.sideways);
+    let upright = part(fine.upright, coarse.upright, noise.upright);
+    Some(upright + GIVEN_BACK * (upright - sideways).abs())
 }
 
 /// The gradient that the sensor noise alone makes in this region.
-fn noise(luma: &[u8], stride: usize, region: Region) -> f64 {
-    let mut blocks = Vec::new();
+fn noise(luma: &[u8], stride: usize, region: Region) -> Ways {
+    let (mut sideways, mut upright) = (Vec::new(), Vec::new());
     for y in (region.y..(region.y + region.height).saturating_sub(BLOCK)).step_by(BLOCK) {
         for x in (region.x..(region.x + region.width).saturating_sub(BLOCK)).step_by(BLOCK) {
             let block = Region {
@@ -60,16 +80,25 @@ fn noise(luma: &[u8], stride: usize, region: Region) -> f64 {
                 width: BLOCK,
                 height: BLOCK,
             };
-            blocks.extend(gradient(luma, stride, block, 1));
+            if let Some(here) = gradient(luma, stride, block, 1) {
+                sideways.push(here.sideways);
+                upright.push(here.upright);
+            }
         }
     }
-    blocks.sort_by(f64::total_cmp);
-    let smooth = blocks.get((blocks.len() as f64 * SMOOTHEST) as usize);
-    WHOLE_NOISE * smooth.copied().unwrap_or(0.0)
+    let smooth = |mut blocks: Vec<f64>| {
+        blocks.sort_by(f64::total_cmp);
+        let at = (blocks.len() as f64 * SMOOTHEST) as usize;
+        WHOLE_NOISE * blocks.get(at).copied().unwrap_or(0.0)
+    };
+    Ways {
+        sideways: smooth(sideways),
+        upright: smooth(upright),
+    }
 }
 
-/// Mean squared difference of pixels `reach` apart, horizontal plus vertical.
-fn gradient(luma: &[u8], stride: usize, region: Region, reach: usize) -> Option<f64> {
+/// Mean squared difference of pixels `reach` apart.
+fn gradient(luma: &[u8], stride: usize, region: Region, reach: usize) -> Option<Ways> {
     let Region {
         x,
         y,
@@ -94,14 +123,14 @@ fn gradient(luma: &[u8], stride: usize, region: Region, reach: usize) -> Option<
             .map(|(&p, &q)| u64::from(p.abs_diff(q)).pow(2))
             .sum()
     };
-    let horizontal: u64 = (0..height).map(|r| squares(row(r), &row(r)[reach..])).sum();
-    let vertical: u64 = (reach..height)
+    let sideways: u64 = (0..height).map(|r| squares(row(r), &row(r)[reach..])).sum();
+    let upright: u64 = (reach..height)
         .map(|r| squares(row(r), row(r - reach)))
         .sum();
-    Some(
-        horizontal as f64 / ((width - reach) * height) as f64
-            + vertical as f64 / (width * (height - reach)) as f64,
-    )
+    Some(Ways {
+        sideways: sideways as f64 / ((width - reach) * height) as f64,
+        upright: upright as f64 / (width * (height - reach)) as f64,
+    })
 }
 
 #[cfg(test)]
@@ -110,7 +139,7 @@ mod tests {
 
     /// The fine gradient, as the tests below count it.
     fn fine(luma: &[u8], stride: usize, region: Region) -> Option<f64> {
-        gradient(luma, stride, region, FINE)
+        gradient(luma, stride, region, FINE).map(|ways| ways.sideways + ways.upright)
     }
 
     const WHOLE: Region = Region {
@@ -178,17 +207,32 @@ mod tests {
         }
     }
 
-    /// Stripes of the given width and strength around grey.
-    fn stripes(width: usize, strength: u8) -> Vec<u8> {
+    /// Checks of the given width and strength around grey: detail both ways, as a face has.
+    fn checks(width: usize, strength: u8) -> Vec<u8> {
         (0..64 * 64)
             .map(|i| {
-                if (i % 64 / width).is_multiple_of(2) {
+                if (i % 64 / width + i / 64 / width).is_multiple_of(2) {
                     120 - strength
                 } else {
                     120 + strength
                 }
             })
             .collect()
+    }
+
+    /// The mean of so many pixels on each side: what moves sideways while the shutter is open.
+    fn smeared(luma: &[u8], reach: usize) -> Vec<u8> {
+        (0..64 * 64)
+            .map(|i| {
+                let row = &luma[i / 64 * 64..][..64];
+                let near = &row[(i % 64).saturating_sub(reach)..(i % 64 + reach + 1).min(64)];
+                (near.iter().map(|&p| u32::from(p)).sum::<u32>() / near.len() as u32) as u8
+            })
+            .collect()
+    }
+
+    fn turned(luma: &[u8]) -> Vec<u8> {
+        (0..64 * 64).map(|i| luma[i % 64 * 64 + i / 64]).collect()
     }
 
     const BIG: Region = Region {
@@ -200,8 +244,8 @@ mod tests {
 
     #[test]
     fn contrast_and_light_cancel_out() {
-        let low = sharpness(&stripes(6, 30), 64, BIG).unwrap();
-        let high = sharpness(&stripes(6, 60), 64, BIG).unwrap();
+        let low = sharpness(&checks(6, 30), 64, BIG).unwrap();
+        let high = sharpness(&checks(6, 60), 64, BIG).unwrap();
         // Little contrast counts a little less: a blurred face has none at all.
         assert!((0.85..1.0).contains(&(low / high)), "{low} {high}");
     }
@@ -242,23 +286,20 @@ mod tests {
         // passed for sharp.
         let blurred: Vec<u8> = (0..64 * 64).map(|i| 80 + (i % 64) as u8 / 2).collect();
         for strength in [0, 2, 4, 6, 8] {
-            let s = sharpness(&noisy(&blurred, strength), 64, BIG).unwrap();
-            assert!(s < 2.0, "{strength}: {s}");
-            let edges = sharpness(&noisy(&stripes(12, 40), strength), 64, BIG).unwrap();
+            for picture in [&blurred, &turned(&blurred)] {
+                let s = sharpness(&noisy(picture, strength), 64, BIG).unwrap();
+                assert!(s < 2.0, "{strength}: {s}");
+            }
+            let edges = sharpness(&noisy(&checks(12, 40), strength), 64, BIG).unwrap();
             assert!(edges > 12.0, "{strength}: {edges}");
         }
     }
 
     #[test]
     fn blur_lowers_it() {
-        let sharp = stripes(12, 60);
-        let blurred: Vec<u8> = (0..64 * 64)
-            .map(|i| {
-                let row = &sharp[i / 64 * 64..][..64];
-                let near = &row[(i % 64).saturating_sub(3)..(i % 64 + 4).min(64)];
-                (near.iter().map(|&p| u32::from(p)).sum::<u32>() / near.len() as u32) as u8
-            })
-            .collect();
+        let sharp = checks(12, 60);
+        // The lens blurs both ways.
+        let blurred = turned(&smeared(&turned(&smeared(&sharp, 3)), 3));
         let (a, b) = (
             sharpness(&sharp, 64, BIG).unwrap(),
             sharpness(&blurred, 64, BIG).unwrap(),
@@ -267,7 +308,52 @@ mod tests {
     }
 
     #[test]
+    fn a_face_that_moves_sideways_is_not_out_of_focus() {
+        // On 31.12.2026 the lens stood right on cam5 and went to and fro, because the preacher moved.
+        let sharp = checks(12, 60);
+        let read = |luma: &[u8]| sharpness(luma, 64, BIG).unwrap();
+        let moving = read(&smeared(&sharp, 3)) / read(&sharp);
+        assert!((0.85..1.4).contains(&moving), "{moving}");
+        // Out of focus it reads as blurred, whether it moves or not.
+        let blurred = turned(&smeared(&turned(&smeared(&sharp, 3)), 3));
+        for picture in [&blurred, &smeared(&blurred, 3)] {
+            let part = read(picture) / read(&sharp);
+            assert!(part < 0.6, "{part}");
+        }
+    }
+
+    #[test]
+    fn a_nod_costs_no_more_than_half() {
+        // It smears the other way, and then only the detail sideways is left.
+        let sharp = checks(12, 60);
+        let read = |luma: &[u8]| sharpness(luma, 64, BIG).unwrap();
+        let nodding = read(&turned(&smeared(&turned(&sharp), 3))) / read(&sharp);
+        assert!(nodding > 0.55, "{nodding}");
+    }
+
+    #[test]
+    fn a_curtain_has_a_sharpness_too() {
+        // A fixed area may show only upright edges, and the lens must find them.
+        let stripes: Vec<u8> = (0..64 * 64)
+            .map(|i| 60 + 120 * (i % 64 / 12 % 2) as u8)
+            .collect();
+        let read = |luma: &[u8]| sharpness(luma, 64, BIG).unwrap();
+        let (sharp, blurred) = (read(&stripes), read(&smeared(&stripes, 3)));
+        assert!(sharp > 10.0 && blurred < 0.6 * sharp, "{sharp} {blurred}");
+    }
+
+    #[test]
+    fn a_movement_of_a_blurred_face_does_not_make_it_sharp() {
+        // Nearly nothing is left sideways, so the difference of both ways is as large as it gets.
+        let sharp = checks(12, 60);
+        let blurred = turned(&smeared(&turned(&sharp), 5));
+        let read = |luma: &[u8]| sharpness(luma, 64, BIG).unwrap();
+        let part = read(&smeared(&blurred, 9)) / read(&sharp);
+        assert!(part < 0.5, "{part}");
+    }
+
+    #[test]
     fn sensor_noise_alone_is_not_sharp() {
-        assert_eq!(sharpness(&stripes(1, 2), 64, BIG), Some(0.0));
+        assert_eq!(sharpness(&checks(1, 2), 64, BIG), Some(0.0));
     }
 }
