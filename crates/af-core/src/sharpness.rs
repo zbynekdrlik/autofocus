@@ -285,8 +285,10 @@ mod tests {
         // passed for sharp.
         let blurred: Vec<u8> = (0..64 * 64).map(|i| 80 + (i % 64) as u8 / 2).collect();
         for strength in [0, 2, 4, 6, 8] {
-            let s = sharpness(&noisy(&blurred, strength), 64, BIG).unwrap();
-            assert!(s < 2.0, "{strength}: {s}");
+            for picture in [&blurred, &turned(&blurred)] {
+                let s = sharpness(&noisy(picture, strength), 64, BIG).unwrap();
+                assert!(s < 2.0, "{strength}: {s}");
+            }
             let edges = sharpness(&noisy(&checks(12, 40), strength), 64, BIG).unwrap();
             assert!(edges > 12.0, "{strength}: {edges}");
         }
@@ -320,13 +322,33 @@ mod tests {
     }
 
     #[test]
+    fn a_nod_costs_no_more_than_half() {
+        // It smears the other way, and then only the detail sideways is left.
+        let sharp = checks(12, 60);
+        let read = |luma: &[u8]| sharpness(luma, 64, BIG).unwrap();
+        let nodding = read(&turned(&smeared(&turned(&sharp), 3))) / read(&sharp);
+        assert!(nodding > 0.55, "{nodding}");
+    }
+
+    #[test]
+    fn a_curtain_has_a_sharpness_too() {
+        // A fixed area may show only upright edges, and the lens must find them.
+        let stripes: Vec<u8> = (0..64 * 64)
+            .map(|i| 60 + 120 * (i % 64 / 12 % 2) as u8)
+            .collect();
+        let read = |luma: &[u8]| sharpness(luma, 64, BIG).unwrap();
+        let (sharp, blurred) = (read(&stripes), read(&smeared(&stripes, 3)));
+        assert!(sharp > 10.0 && blurred < 0.6 * sharp, "{sharp} {blurred}");
+    }
+
+    #[test]
     fn a_movement_of_a_blurred_face_does_not_make_it_sharp() {
         // Nearly nothing is left sideways, so the difference of both ways is as large as it gets.
         let sharp = checks(12, 60);
         let blurred = turned(&smeared(&turned(&sharp), 5));
         let read = |luma: &[u8]| sharpness(luma, 64, BIG).unwrap();
         let part = read(&smeared(&blurred, 9)) / read(&sharp);
-        assert!(part < 0.75, "{part}");
+        assert!(part < 0.5, "{part}");
     }
 
     #[test]
