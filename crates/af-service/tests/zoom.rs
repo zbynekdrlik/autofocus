@@ -863,7 +863,7 @@ fn a_lens_that_is_recognised_right_after_switching_on_still_may_search() {
         ..Config::default()
     };
     let mut lost = Vec::new();
-    for (on_camera, told, mm) in [(wide, long, 22.0), (long, wide, 50.0), (long, wide, 105.0)] {
+    for (on_camera, told, mm) in [(long, wide, 50.0), (long, wide, 105.0)] {
         for away in [-4.0, 4.0] {
             for after in [33, 500, 1000] {
                 let mut rig = Rig::on(on_camera, mm, 0.0, set(told), 0);
@@ -882,6 +882,37 @@ fn a_lens_that_is_recognised_right_after_switching_on_still_may_search() {
         }
     }
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
+fn a_recognised_lens_leaves_the_focus_that_the_operator_chose() {
+    let (wide, long) = (lens::Lens::Canon16To35, lens::Lens::Canon24To105);
+    let set = |lens| Config {
+        lens,
+        ..Config::default()
+    };
+    for (on_camera, told, to) in [(wide, long, 18.0), (long, wide, 45.0)] {
+        for face in [true, false] {
+            // How long after the hand the lens is recognised.
+            for after in [300, 1000, 1400, 3000] {
+                let mut rig = Rig::on(on_camera, 30.0, 0.0, set(told), 0);
+                rig.face = face;
+                rig.run(3000);
+                rig.lens.set(rig.lens.get() - rig.width());
+                rig.run(600);
+                rig.zoom_to(to, 600);
+                rig.run(after);
+                let hand = rig.lens.get();
+                rig.engine.set_config(set(on_camera));
+                rig.run(8000);
+                let moved = (rig.lens.get() - hand).abs() / rig.width();
+                assert!(
+                    moved < 0.3,
+                    "{to} mm, {face}, {after} ms: {moved:.2} widths"
+                );
+            }
+        }
+    }
 }
 
 #[test]

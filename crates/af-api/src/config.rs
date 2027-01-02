@@ -251,8 +251,8 @@ mod tests {
             for mm in [37.0, 56.0, 105.0] {
                 assert_eq!(set.at(mm), long, "{mm}");
             }
-            // Both can be there, also when the camera rounds.
-            for mm in [23.0, 24.0, 30.0, 35.0, 36.0] {
+            // Both can be there, also when the camera rounds. And no lens of ours tells 1 mm.
+            for mm in [1.0, 10.0, 23.0, 24.0, 30.0, 35.0, 36.0] {
                 assert_eq!(set.at(mm), set, "{mm}");
             }
         }

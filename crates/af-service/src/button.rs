@@ -170,10 +170,9 @@ pub fn watch(service: &Service, relay: &Relay, focal_length: &FocalLength) -> In
         let problem = match &read {
             Ok(camera) => {
                 focal_length.set(camera.focal_length);
-                if let Some(lens) =
-                    changed.read(service.lens(), camera.focal_length, Instant::now())
-                {
-                    service.set_lens(lens);
+                let set = service.lens();
+                if let Some(lens) = changed.read(set, camera.focal_length, Instant::now()) {
+                    service.set_lens(set, lens);
                 }
                 camera.problem().map(str::to_owned)
             }

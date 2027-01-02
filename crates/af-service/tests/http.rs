@@ -276,7 +276,7 @@ async fn the_schema_names_every_setting() {
 
 #[test]
 fn a_recognised_lens_is_saved_and_changes_nothing_else() {
-    use af_api::config::Lens::{Canon16To35, Canon24To105};
+    use af_api::config::Lens::{Canon16To35, Canon24To105, Canon70To200};
     let dir = Dir::new("lens");
     let before = Config {
         lens: Canon24To105,
@@ -285,7 +285,10 @@ fn a_recognised_lens_is_saved_and_changes_nothing_else() {
     };
     Store::new(&dir.0).save_config(&before).unwrap();
     let first = service(&dir);
-    first.set_lens(Canon16To35);
+    // Judged by a setting that somebody has changed meanwhile, it says nothing.
+    first.set_lens(Canon70To200, Canon16To35);
+    assert_eq!(first.wanted().borrow().config, before);
+    first.set_lens(Canon24To105, Canon16To35);
     let after = Config {
         lens: Canon16To35,
         ..before
