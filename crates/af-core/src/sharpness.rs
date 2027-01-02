@@ -277,6 +277,31 @@ mod tests {
     }
 
     #[test]
+    fn a_face_that_moves_sideways_is_not_out_of_focus() {
+        // On 31.12.2026 the lens stood right on cam5 and went to and fro, because the preacher moved.
+        let sharp = checks(12, 60);
+        let read = |luma: &[u8]| sharpness(luma, 64, BIG).unwrap();
+        let moving = read(&smeared(&sharp, 3)) / read(&sharp);
+        assert!((0.85..1.4).contains(&moving), "{moving}");
+        // Out of focus it reads as blurred, whether it moves or not.
+        let blurred = turned(&smeared(&turned(&smeared(&sharp, 3)), 3));
+        for picture in [&blurred, &smeared(&blurred, 3)] {
+            let part = read(picture) / read(&sharp);
+            assert!(part < 0.6, "{part}");
+        }
+    }
+
+    #[test]
+    fn a_movement_of_a_blurred_face_does_not_make_it_sharp() {
+        // Nearly nothing is left sideways, so the difference of both ways is as large as it gets.
+        let sharp = checks(12, 60);
+        let blurred = turned(&smeared(&turned(&sharp), 5));
+        let read = |luma: &[u8]| sharpness(luma, 64, BIG).unwrap();
+        let part = read(&smeared(&blurred, 9)) / read(&sharp);
+        assert!(part < 0.75, "{part}");
+    }
+
+    #[test]
     fn sensor_noise_alone_is_not_sharp() {
         assert_eq!(sharpness(&checks(1, 2), 64, BIG), Some(0.0));
     }
