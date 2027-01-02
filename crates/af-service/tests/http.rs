@@ -275,6 +275,26 @@ async fn the_schema_names_every_setting() {
 }
 
 #[test]
+fn a_recognised_lens_is_saved_and_changes_nothing_else() {
+    use af_api::config::Lens::{Canon16To35, Canon24To105};
+    let dir = Dir::new("lens");
+    let before = Config {
+        lens: Canon24To105,
+        picture_delay_ms: 120,
+        ..Config::default()
+    };
+    Store::new(&dir.0).save_config(&before).unwrap();
+    let first = service(&dir);
+    first.set_lens(Canon16To35);
+    let after = Config {
+        lens: Canon16To35,
+        ..before
+    };
+    assert_eq!(first.wanted().borrow().config, after);
+    assert_eq!(service(&dir).wanted().borrow().config, after, "restarted");
+}
+
+#[test]
 fn damaged_files_are_errors_and_not_defaults() {
     let dir = Dir::new("damaged");
     let store = Store::new(&dir.0);

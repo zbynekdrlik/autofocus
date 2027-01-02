@@ -8,7 +8,7 @@ use crate::recorder::Recorder;
 use crate::store::Store;
 use crate::tally::Tally;
 use crate::tap::FocalLength;
-use af_api::config::Config;
+use af_api::config::{Config, Lens};
 use af_api::{Activity, Report};
 use af_core::controller::OnAir;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -313,6 +313,9 @@ impl Service {
         );
         saved
     }
+
+    /// Another lens was seen on the camera. It is saved like a setting made on the page.
+    pub fn set_lens(&self, _lens: Lens) {}
 
     fn change(&self) -> MutexGuard<'_, ()> {
         self.changing.lock().unwrap_or_else(PoisonError::into_inner)

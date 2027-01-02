@@ -34,7 +34,7 @@ impl From<Area> for Region {
 }
 
 /// The lens on the camera, see [`lens::Lens`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Lens {
     #[default]
     #[serde(rename = "lumix_100_300")]
@@ -47,6 +47,14 @@ pub enum Lens {
     Canon70To200,
     #[serde(rename = "canon_16_35")]
     Canon16To35,
+}
+
+impl Lens {
+    /// The lens that is on the camera when it tells this focal length. Nobody can tell most of them
+    /// apart, so they stay what they are set to.
+    pub fn at(self, _focal_length: f64) -> Self {
+        self
+    }
 }
 
 impl From<Lens> for lens::Lens {
@@ -209,6 +217,36 @@ mod tests {
         }
         let schema = Config::schema();
         assert_eq!(schema["properties"]["picture_delay_ms"]["maximum"], 500);
+    }
+
+    #[test]
+    fn the_two_lenses_of_poprad_are_told_apart_by_the_focal_length() {
+        let (wide, long) = (Lens::Canon16To35, Lens::Canon24To105);
+        for set in [wide, long] {
+            for mm in [16.0, 20.0, 22.0] {
+                assert_eq!(set.at(mm), wide, "{mm}");
+            }
+            for mm in [37.0, 56.0, 105.0] {
+                assert_eq!(set.at(mm), long, "{mm}");
+            }
+            // Both can be there, also when the camera rounds.
+            for mm in [23.0, 24.0, 30.0, 35.0, 36.0] {
+                assert_eq!(set.at(mm), set, "{mm}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_lens_is_never_changed_by_the_focal_length() {
+        for set in [
+            Lens::Lumix100To300,
+            Lens::Canon24To105Reduced,
+            Lens::Canon70To200,
+        ] {
+            for mm in [1.0, 16.0, 30.0, 105.0, 300.0] {
+                assert_eq!(set.at(mm), set, "{mm}");
+            }
+        }
     }
 
     #[test]

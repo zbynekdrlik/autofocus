@@ -855,6 +855,36 @@ fn switched_on_far_out_of_focus_before_a_visible_person_the_long_canon_comes_bac
 }
 
 #[test]
+fn a_lens_that_is_recognised_right_after_switching_on_still_may_search() {
+    // Switching on allows one search over the whole way, and only the operator can allow another.
+    let (wide, long) = (lens::Lens::Canon16To35, lens::Lens::Canon24To105);
+    let set = |lens| Config {
+        lens,
+        ..Config::default()
+    };
+    let mut lost = Vec::new();
+    for (on_camera, told, mm) in [(wide, long, 22.0), (long, wide, 50.0), (long, wide, 105.0)] {
+        for away in [-4.0, 4.0] {
+            for after in [33, 500, 1000] {
+                let mut rig = Rig::on(on_camera, mm, 0.0, set(told), 0);
+                rig.engine.set_on(false);
+                let start = rig.best() + away * rig.width();
+                rig.lens.set(start.clamp(0.1, 0.97));
+                rig.run(1000);
+                rig.engine.set_on(true);
+                rig.run(after);
+                rig.engine.set_config(set(on_camera));
+                rig.run(12_000);
+                if rig.away() > 0.7 {
+                    lost.push(format!("{mm} mm, {away}, {after} ms: {:.1}", rig.away()));
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
 fn the_canon_is_never_sent_to_an_end() {
     // At an end the scale of the lens shifts. Here the person walks until they would be sharp there.
     for (start, nearer) in [(0.96, -0.8), (0.05, 4.0)] {

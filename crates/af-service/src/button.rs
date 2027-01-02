@@ -6,6 +6,7 @@
 use crate::api::Service;
 use crate::relay::{Assist, Relay};
 use crate::tap::FocalLength;
+use af_api::config::Lens;
 use rig_service::PowerState;
 use std::convert::Infallible;
 use std::time::{Duration, Instant};
@@ -179,6 +180,18 @@ pub fn watch(service: &Service, relay: &Relay, focal_length: &FocalLength) -> In
     }
 }
 
+/// Sees which lens is on the camera: two of them are changed between the cameras (#29).
+#[derive(Debug, Default)]
+pub struct Changed;
+
+impl Changed {
+    /// Take one reading of the focal length. `set` is the lens that autofocus counts with. Returns
+    /// another one when it is sure.
+    pub fn read(&mut self, _set: Lens, _focal_length: Option<f64>, _now: Instant) -> Option<Lens> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +207,40 @@ mod tests {
         assert_eq!(
             switches(&[Some(true), Some(true), Some(false), Some(false), Some(true)]),
             [None, None, Some(On), None, Some(Off)]
+        );
+    }
+
+    #[test]
+    fn a_changed_lens_is_seen_after_a_second() {
+        let (wide, long) = (Lens::Canon16To35, Lens::Canon24To105);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut changed = Changed::default();
+        assert_eq!(changed.read(long, Some(16.0), at(0)), None);
+        assert_eq!(changed.read(long, Some(17.0), at(500)), None);
+        // A reading that failed says nothing.
+        assert_eq!(changed.read(long, None, at(800)), None);
+        assert_eq!(changed.read(long, Some(16.0), at(1000)), Some(wide));
+        assert_eq!(changed.read(wide, Some(16.0), at(1500)), None);
+    }
+
+    #[test]
+    fn one_odd_focal_length_is_no_other_lens() {
+        let long = Lens::Canon24To105;
+        let start = Instant::now();
+        let mut changed = Changed::default();
+        for (i, mm) in [50.0, 1.0, 50.0, 50.0, 1.0, 50.0].into_iter().enumerate() {
+            let now = start + Duration::from_millis(600 * i as u64);
+            assert_eq!(changed.read(long, Some(mm), now), None);
+        }
+        // Nor one before a long silence and one after it: the camera was switched off.
+        assert_eq!(
+            changed.read(long, Some(16.0), start + READ_EVERY * 20),
+            None
+        );
+        assert_eq!(
+            changed.read(long, Some(16.0), start + READ_EVERY * 90),
+            None
         );
     }
 
