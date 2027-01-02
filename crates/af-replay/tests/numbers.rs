@@ -1,5 +1,6 @@
 //! Every clip as numbers, in every `cargo test`. The pictures are played by scripts/recordings.sh.
 
+use af_core::target::May;
 use af_replay::clip::{Clip, Limits};
 use af_replay::numbers;
 
@@ -7,7 +8,7 @@ use af_replay::numbers;
 fn everyone_is_held_as_well_as_before() {
     let mut faults = Vec::new();
     let names = Clip::all().unwrap();
-    assert!(names.len() >= 14, "{names:?}");
+    assert!(names.len() >= 17, "{names:?}");
     for name in names {
         let clip = Clip::load(&name).unwrap();
         let plays = numbers::play(&clip).unwrap();
@@ -31,7 +32,7 @@ fn with_the_permission_to_choose_nobody_in_the_picture_is_left() {
         let clip = Clip::load(&name).unwrap();
         let limits = match name.as_str() {
             // There the held one really goes: the camera leaves them, or they leave.
-            "song" | "worship-by-turns" | "another-comes" => continue,
+            "song" | "worship-by-turns" | "another-comes" | "scene-collection" => continue,
             // Two sermons, where the permission never holds, and the camera is turned to and fro while the
             // preacher is not found. This is what it costs there.
             "hidden-and-back" => Limits {
@@ -48,10 +49,19 @@ fn with_the_permission_to_choose_nobody_in_the_picture_is_left() {
                 right: 52.5,
                 least: 33.0,
             },
+            // Here it holds the right one 82 % of the time with the permission, instead of 66 %.
+            "blurred-start" => Limits {
+                mean: 0.5,
+                ..clip.numbers
+            },
             _ => clip.numbers,
         };
-        let plays = numbers::play_with(&clip, |_| true).unwrap();
-        faults.extend(plays.faults(&limits).iter().map(|f| format!("{name}: {f}")));
+        // As in songs off air, and as after a new scene, but for the whole clip.
+        for may in [May::Left, May::Gone] {
+            let plays = numbers::play_with(&clip, |_| may).unwrap();
+            let told = plays.faults(&limits);
+            faults.extend(told.iter().map(|f| format!("{name}, {may:?}: {f}")));
+        }
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }

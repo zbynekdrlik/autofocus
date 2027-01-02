@@ -5,7 +5,7 @@ use af_core::across::Across;
 use af_core::body::{Body, Look};
 use af_core::memory::Portrait;
 use af_core::sharpness::Region;
-use af_core::target::{Face, Target};
+use af_core::target::{Face, May, Target};
 
 /// A face that is not found again is kept this long.
 const KEEP_MS: u64 = 600;
@@ -24,7 +24,7 @@ pub struct Who {
     doubtful: bool,
     across: Across,
     /// The next person may be taken without the operator, and was.
-    may_choose: bool,
+    may_choose: May,
     has_chosen: bool,
 }
 
@@ -38,7 +38,7 @@ impl Who {
             focal_length: None,
             doubtful: false,
             across: Across::default(),
-            may_choose: false,
+            may_choose: May::No,
             has_chosen: false,
         }
     }
@@ -82,7 +82,7 @@ impl Who {
     }
 
     /// Whether somebody else may be taken without the operator, when the held one is gone.
-    pub fn may_choose(&mut self, may: bool) {
+    pub fn may_choose(&mut self, may: May) {
         self.may_choose = may;
     }
 
@@ -104,7 +104,8 @@ impl Who {
         self.target.somebody_beside(self.body.is_beside(now));
         // Turned away they are not gone.
         let gone = self.body.head_in_sight(now).is_none();
-        self.target.may_choose(self.may_choose && gone);
+        self.target
+            .may_choose(if gone { self.may_choose } else { May::No });
         let held = self.target.is_held();
         if self.turned && self.body.is_followed() {
             let people = people()?;

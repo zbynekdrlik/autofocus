@@ -1,6 +1,7 @@
 //! What is known about a clip: `clips/<name>.txt`, first what it is and its limits, then who is
 //! where. Places are those of the middle of the head in the full picture.
 
+use af_core::target::May;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -172,11 +173,17 @@ impl Clip {
     }
 
     /// Whether another person may be taken without the button at this time.
-    pub fn may_choose(&self, at: f64) -> bool {
+    pub fn may_choose(&self, at: f64) -> May {
         // As in `Hall::may_choose`.
         let new = |began: &f64| (began + 3.0..began + 20.0).contains(&at);
         let worship = self.scenes.is_empty() && !self.goes.is_empty();
-        worship || self.scenes.iter().any(new)
+        if self.scenes.iter().any(new) {
+            May::Gone
+        } else if worship {
+            May::Left
+        } else {
+            May::No
+        }
     }
 
     /// From when on somebody else should be held, with the button and without it.

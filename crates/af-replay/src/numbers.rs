@@ -9,7 +9,7 @@ use crate::{PICTURES_PER_SECOND, time};
 use af_api::config::{HEIGHT, WIDTH};
 use af_core::body::{BINS, Look};
 use af_core::memory::{Portrait, Print};
-use af_core::target::Face;
+use af_core::target::{Face, May};
 use af_face::known::{Cut, Recogniser};
 use af_face::person::People;
 use af_face::{Detector, SHRINK, View};
@@ -282,7 +282,7 @@ pub fn play(clip: &Clip) -> Result<Plays, String> {
 }
 
 /// The same with this permission to take another person without the button.
-pub fn play_with(clip: &Clip, may: impl Fn(f64) -> bool) -> Result<Plays, String> {
+pub fn play_with(clip: &Clip, may: impl Fn(f64) -> May) -> Result<Plays, String> {
     let path = path(&clip.name);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{path:?}: {e}"))?;
     let moments = read(&text).map_err(|e| format!("{path:?}: {e}"))?;
@@ -295,7 +295,7 @@ fn play_once(
     clip: &Clip,
     moments: &[Moment],
     (answer_ms, begins): (u64, usize),
-    may: &impl Fn(f64) -> bool,
+    may: &impl Fn(f64) -> May,
 ) -> Vec<State> {
     let mut who = Who::new(WIDTH, HEIGHT);
     let mut presses = clip.presses.iter().peekable();

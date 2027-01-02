@@ -3,7 +3,7 @@
 
 use af_api::Activity;
 use af_api::config::{HEIGHT, WIDTH};
-use af_core::target::Face;
+use af_core::target::{Face, May};
 use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -90,7 +90,7 @@ struct Shared {
     found: Option<Found>,
     held: Option<Held>,
     pressed: u32,
-    may_choose: bool,
+    may_choose: May,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -162,12 +162,12 @@ impl Faces {
     }
 
     /// Whether the next person may be taken without a press, when the held one is gone.
-    pub fn allow_choice(&self, may: bool) {
+    pub fn allow_choice(&self, may: May) {
         self.shared().may_choose = may;
     }
 
     /// For the engine's thread.
-    pub fn may_choose(&self) -> bool {
+    pub fn may_choose(&self) -> May {
         self.shared().may_choose
     }
 

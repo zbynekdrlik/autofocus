@@ -2,6 +2,7 @@
 //! tells when another person may be followed without a press of the button (issue #32).
 
 use af_core::controller::OnAir;
+use af_core::target::May;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -101,11 +102,17 @@ impl Hall {
     /// Whether autofocus may go on to another person by itself when the held one is gone: from singer to
     /// singer, while nobody on air sees it (the owner, 29.12.2026), and for a while after a new scene,
     /// whoever sees it (28.12.2026).
-    pub fn may_choose(&self, on_air: OnAir, now: Instant) -> bool {
+    pub fn may_choose(&self, on_air: OnAir, now: Instant) -> May {
         let worship = self.scene.as_deref() == Some(WORSHIP);
         let off_air = matches!(on_air, OnAir::Preview | OnAir::No);
         let new = |began| NEW_SCENE.contains(&now.saturating_duration_since(began));
-        worship && off_air || self.scene_began.is_some_and(new)
+        if self.scene_began.is_some_and(new) {
+            May::Gone
+        } else if worship && off_air {
+            May::Left
+        } else {
+            May::No
+        }
     }
 
     /// The scene as Companion tells it, twice a second.
@@ -174,7 +181,12 @@ mod tests {
                 ..Hall::default()
             };
             for on_air in [OnAir::Program, OnAir::Preview, OnAir::No, OnAir::Unknown] {
-                let may = scene == Some("chvaly") && matches!(on_air, OnAir::Preview | OnAir::No);
+                let off_air = matches!(on_air, OnAir::Preview | OnAir::No);
+                let may = if scene == Some("chvaly") && off_air {
+                    May::Left
+                } else {
+                    May::No
+                };
                 assert_eq!(
                     hall.may_choose(on_air, Instant::now()),
                     may,
@@ -194,7 +206,7 @@ mod tests {
                 Some(scene) => hall.scene_is((*scene).to_owned(), now),
                 None => hall.scene_is_lost(),
             }
-            if hall.may_choose(OnAir::Program, now) {
+            if hall.may_choose(OnAir::Program, now) != May::No {
                 may.push(second);
             }
         }
