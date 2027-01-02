@@ -2993,6 +2993,34 @@ fn asked_after_a_long_time_without_anybody_it_finds_the_person() {
     assert!(rig.away() < 0.6, "{:.2} away", rig.away());
 }
 
+/// Another person was taken without the button, and a moment later everybody sees the camera.
+#[test]
+fn a_cut_ends_the_search_that_nobody_has_asked_for() {
+    for after in [0, 100, 300, 600] {
+        let wanders_when = |asked: bool| {
+            let mut rig = Rig::new(150.0, 0.0);
+            rig.engine.set_on_air(OnAir::Preview);
+            rig.run(4000);
+            // Blurred, so that it looks far.
+            rig.offset = 6.0 * rig.width();
+            if asked {
+                rig.engine.another_person();
+            } else {
+                rig.engine.another_by_itself();
+            }
+            rig.run(after);
+            rig.engine.set_on_air(OnAir::Program);
+            rig.run(150);
+            wanders(&mut rig, 900).0
+        };
+        let (itself, asked) = (wanders_when(false), wanders_when(true));
+        assert!(
+            itself <= 0.5 && asked > 1.0,
+            "{after}: {itself:.1} {asked:.1}"
+        );
+    }
+}
+
 #[test]
 fn new_settings_do_not_forget_who_sees_the_camera() {
     let mut rig = soft(OnAir::Program, 1.0);

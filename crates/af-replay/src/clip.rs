@@ -167,6 +167,11 @@ impl Clip {
         Ok(())
     }
 
+    /// Whether another person may be taken without the button.
+    pub fn may_choose(&self) -> bool {
+        !self.goes.is_empty()
+    }
+
     /// From when on somebody else should be held, with the button and without it.
     pub fn changes(&self) -> impl Iterator<Item = (f64, char)> {
         self.presses.iter().chain(&self.goes).copied()

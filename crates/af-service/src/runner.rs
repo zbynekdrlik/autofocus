@@ -172,7 +172,7 @@ pub fn run<S: Source>(service: &Arc<Service>, lens: impl Lens, mut camera: S) ->
                     }
                 }
                 if source.another_by_itself() {
-                    engine.another_person();
+                    engine.another_by_itself();
                     if is_on {
                         record.event(at, Event::Another);
                     }

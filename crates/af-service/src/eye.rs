@@ -349,6 +349,7 @@ impl Eye {
             // The others may be known from a second ago, and they walk. A late picture fails here,
             // and the press waits for the next one.
             self.who.look_everywhere();
+            self.who.may_choose(false);
             self.wide = None;
             self.find(now, picture, config, true)?;
         }
