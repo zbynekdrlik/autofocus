@@ -92,9 +92,19 @@ pub struct Hall {
 impl Hall {
     /// Whether autofocus may go on to another person by itself when the held one is gone: from singer to
     /// singer, while nobody on air sees it (the owner, 29.12.2026).
-    pub fn may_choose(&self, on_air: OnAir) -> bool {
+    pub fn may_choose(&self, on_air: OnAir, _now: Instant) -> bool {
         let worship = self.scene.as_deref() == Some(WORSHIP);
         worship && matches!(on_air, OnAir::Preview | OnAir::No)
+    }
+
+    /// The scene as Companion tells it, twice a second.
+    pub fn scene_is(&mut self, scene: String, _now: Instant) {
+        self.scene = Some(scene);
+    }
+
+    /// Companion does not tell it any more.
+    pub fn scene_is_lost(&mut self) {
+        self.scene = None;
     }
 
     /// For the status.
@@ -150,9 +160,58 @@ mod tests {
             };
             for on_air in [OnAir::Program, OnAir::Preview, OnAir::No, OnAir::Unknown] {
                 let may = scene == Some("chvaly") && matches!(on_air, OnAir::Preview | OnAir::No);
-                assert_eq!(hall.may_choose(on_air), may, "{scene:?} {on_air:?}");
+                assert_eq!(
+                    hall.may_choose(on_air, Instant::now()),
+                    may,
+                    "{scene:?} {on_air:?}"
+                );
             }
         }
+    }
+
+    /// What happens second by second, and when another person may be chosen on air.
+    fn allowed(heard: &[Option<&str>]) -> Vec<usize> {
+        let (mut hall, began) = (Hall::default(), Instant::now());
+        let mut may = Vec::new();
+        for (second, scene) in heard.iter().enumerate() {
+            let now = began + Duration::from_secs(second as u64);
+            match scene {
+                Some(scene) => hall.scene_is((*scene).to_owned(), now),
+                None => hall.scene_is_lost(),
+            }
+            if hall.may_choose(OnAir::Program, now) {
+                may.push(second);
+            }
+        }
+        may
+    }
+
+    #[test]
+    fn a_new_scene_allows_another_person_for_a_while_also_on_air() {
+        let mut heard = vec![Some("oznamy"); 10];
+        heard.extend([Some("zbierka"); 40]);
+        assert_eq!(allowed(&heard), (13..30).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn what_is_no_new_scene_allows_nobody() {
+        // The first one that is heard, nobody knows how old it is.
+        assert!(allowed(&[Some("kazen"); 30]).is_empty());
+        // No scene for a moment, and the same again.
+        let mut heard = vec![Some("kazen"); 5];
+        heard.extend([Some(""); 3]);
+        heard.extend([Some("kazen"); 30]);
+        assert!(allowed(&heard).is_empty());
+        // Companion was away, and it may have changed long ago.
+        let mut heard = vec![Some("oznamy"); 5];
+        heard.extend([None; 3]);
+        heard.extend([Some("kazen"); 30]);
+        assert!(allowed(&heard).is_empty());
+        // Pressed by mistake and taken back at once (27.12.2026, 11:10:09): only the last one counts.
+        let mut heard = vec![Some("oznamy"); 5];
+        heard.extend([Some("zbierka"); 2]);
+        heard.extend([Some("oznamy"); 30]);
+        assert!(!allowed(&heard).contains(&8));
     }
 
     #[test]

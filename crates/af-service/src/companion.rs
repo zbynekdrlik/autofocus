@@ -27,7 +27,7 @@ pub async fn follow(service: &Service, base: &str) -> Infallible {
             Err(why) => why,
         };
         service.change_hall(|hall| {
-            hall.scene = None;
+            hall.scene_is_lost();
             hall.companion.lost("Companion", why);
         });
         sleep(RETRY_AFTER).await;
@@ -56,7 +56,7 @@ async fn listen(
         }
         service.change_hall(|hall| {
             hall.companion.found("Companion");
-            hall.scene = Some(scene);
+            hall.scene_is(scene, Instant::now());
         });
         sleep(EVERY).await;
     }
